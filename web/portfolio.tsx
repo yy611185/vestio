@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react'
-import type { Account, AccountPosition, Amount, AssetKind, Portfolio, Position, Quote } from './api'
+import { ledgerPath, query } from './api'
+import { useTrades } from './use-trades'
+import type { Account, AccountPosition, Amount, AssetKind, Client, Portfolio, Position, Quote, Trade } from './api'
 import { assetLabels, costLabels, Exact, money, numberText, sessionLabels, sign, sourceLabel, statusLabels, tradeLabels } from './format'
 
 export function Pnl({ value, hidden, currency }: { value: Amount; hidden: boolean; currency?: string }) {
@@ -14,7 +16,7 @@ export function Status({ quote }: { quote: Quote }) {
     {quote.status === 'stale_fallback' && quote.business_date ? '沿用 ' + quote.business_date.slice(5) : statusLabels[quote.status] ?? quote.status}
   </span>
 }
-const tags: Record<AssetKind, string> = { stock: '美股', qdii: 'QDII', fund: '公募', money: '货基' }
+const tags: Record<AssetKind, string> = { us_stock: '美股', hk_stock: '港股', qdii: 'QDII', fund: '公募', money: '货基' }
 function AssetTag({ kind }: { kind: AssetKind }) {
   return <span className={'asset-tag ' + kind} title={assetLabels[kind]}>{tags[kind]}</span>
 }
@@ -24,6 +26,7 @@ function ReturnBadge({ cost, pnl }: { cost: string; pnl: string }) {
   return <span className={'return' + (rate.gt(0) ? ' gain' : rate.lt(0) ? ' loss' : '')}
     title="未实现收益率" aria-label={'未实现收益率 ' + label}>{label}</span>
 }
+const priceDigits = (kind: AssetKind) => kind === 'hk_stock' ? 3 : kind === 'fund' || kind === 'qdii' ? 4 : 2
 const kinds = Object.keys(assetLabels) as AssetKind[]
 function Distribution({ portfolio }: { portfolio: Portfolio }) {
   const amounts = kinds.map(kind => portfolio.positions.filter(p => p.kind === kind).flatMap(p => p.accounts)
@@ -39,8 +42,8 @@ function Distribution({ portfolio }: { portfolio: Portfolio }) {
 }
 function valuationSummary(a: AccountPosition, p: Position, hidden: boolean) {
   return <div className="quote-line" key={a.account_id}><Status quote={a.valuation} />
-    <span>{money(a.valuation.value, hidden, p.currency, false, p.kind === 'money' || p.kind === 'stock' ? 2 : 4)} · {sourceLabel(a.valuation)} · {a.valuation.business_date ?? a.valuation.as_of ?? '—'}</span>
-    {p.currency === 'USD' && a.fx.status !== 'fresh' && <small>汇率 <Status quote={a.fx} /></small>}
+    <span>{money(a.valuation.value, hidden, p.currency, false, priceDigits(p.kind))} · {sourceLabel(a.valuation)} · {a.valuation.business_date ?? a.valuation.as_of ?? '—'}</span>
+    {p.currency !== 'CNY' && a.fx.status !== 'fresh' && <small>汇率 <Status quote={a.fx} /></small>}
   </div>
 }
 const DISMISSED_ALERTS_KEY = 'vestio.dismissed_alerts'
@@ -72,11 +75,12 @@ export function Overview({ report, accounts, hidden, toggleHidden, open, update 
     try { sessionStorage.setItem(DISMISSED_ALERTS_KEY, JSON.stringify(next)) } catch {}
     return next
   })
-  const { totals, positions, usd_cny: fx } = report
+  const { totals, positions, usd_cny: fx, hkd_cny: hk } = report
   const affected = positions.filter(p => p.accounts.some(a => [a.valuation, a.fx].some(q => ['stale_fallback', 'pending_valuation'].includes(q.status))))
   const visibleAffected = affected.filter(p => !dismissed.includes(alertKey(p)))
   const platforms = [...new Set([...accounts.map(a => a.platform), ...positions.flatMap(p => p.accounts.map(a => a.platform))])]
-  const shown = positions.map(p => ({ p, rows: p.accounts.filter(a => !platform || a.platform === platform) })).filter(row => row.rows.length)
+  const [category, setCategory] = useState<AssetKind | ''>('')
+  const shown = positions.filter(p => !category || p.kind === category).map(p => ({ p, rows: p.accounts.filter(a => !platform || a.platform === platform) })).filter(row => row.rows.length)
   return <>
     <section className="hero">
       <div className="split"><p>人民币总市值</p>
@@ -85,6 +89,7 @@ export function Overview({ report, accounts, hidden, toggleHidden, open, update 
       <strong className="hero-value">{totals.market_value_cny === null ? '部分资产待估值' : money(totals.market_value_cny, hidden)}</strong>
       {totals.market_value_cny === null && <p>已估值部分 {money(totals.known_market_value_cny, hidden)}</p>}
       <p className="hero-fx">美元兑人民币 {numberText(fx.value, hidden, 4)} · {fx.business_date ?? '—'} · {sourceLabel(fx)} <Status quote={fx} /></p>
+      {hk && <p className="hero-fx">港元兑人民币 {numberText(hk.value, hidden, 4)} · {hk.business_date ?? '—'} · {sourceLabel(hk)} <Status quote={hk} /></p>}
       <Metrics items={[
         ['未实现盈亏', <Pnl value={totals.unrealized_cny} hidden={hidden} />],
         ['已实现盈亏', <Pnl value={totals.realized_cny} hidden={hidden} />],
@@ -110,6 +115,10 @@ export function Overview({ report, accounts, hidden, toggleHidden, open, update 
     </div></div>
     <div className="platforms" aria-label="平台筛选">
       {['', ...platforms].map(value => <button key={value} aria-pressed={value === platform} onClick={() => setPlatform(value)}>{value || '全部平台'}</button>)}
+    </div>
+    <div className="platforms" aria-label="资产类别筛选">
+      <button aria-pressed={!category} onClick={() => setCategory('')}>全部类别</button>
+      {kinds.map(k => <button key={k} aria-pressed={k === category} onClick={() => setCategory(k)}>{assetLabels[k]}</button>)}
     </div>
     {!shown.length ? <div className="panel empty">当前筛选下没有持仓记录</div> : compact ?
       <div className="table-wrap panel"><table><thead><tr>
@@ -170,8 +179,8 @@ function Provenance({ title, quote, hidden, moneyCurrency, precision = 4, annual
     ]} />
   </section>
 }
-export function Detail({ positions, selected, select, hidden, record }: {
-  positions: Position[]; selected: number | null; select: (id: number) => void; hidden: boolean
+export function Detail({ client, version, positions, selected, select, hidden, record }: {
+  client: Client; version: number; positions: Position[]; selected: number | null; select: (id: number) => void; hidden: boolean
   record?: (id: number, accountId?: number) => void
 }) {
   const p = positions.find(row => row.product_id === selected) ?? positions[0]
@@ -181,6 +190,11 @@ export function Detail({ positions, selected, select, hidden, record }: {
     ['未实现盈亏', <Pnl value={row.unrealized_cny} hidden={hidden} />],
     ['已实现盈亏', <Pnl value={row.realized_cny} hidden={hidden} />],
     ['累计净分红', money(row.dividends_cny, hidden)], ['原币成本', money(row.cost, hidden, p.currency)],
+    ...(p.currency === 'CNY' ? [] : [
+      ['原币未实现盈亏', money(row.unrealized, hidden, p.currency, true)],
+      ['原币已实现盈亏', money(row.realized, hidden, p.currency, true)],
+      ['原币净分红', money(row.dividends, hidden, p.currency)],
+    ] as [string, ReactNode][]),
   ]
   return <>
     <div className="actions"><label>当前标的<select value={p.product_id} onChange={e => select(Number(e.target.value))}>
@@ -193,6 +207,7 @@ export function Detail({ positions, selected, select, hidden, record }: {
           {p.kind === 'money' ? '更新余额' : '＋ 记录该标的'}</button>}</div>
       <Metrics items={balanceItems(p)} />
     </section>
+    <InvestmentHistory key={p.product_id} position={p} client={client} version={version} hidden={hidden} />
     <h2>跨账户核对</h2>
     {p.accounts.map(a => <section className="panel" key={a.account_id}>
       <div className="split"><h3>{a.account_name} <small>{a.platform} · 账本 {a.ledger_id}</small></h3>
@@ -201,14 +216,14 @@ export function Detail({ positions, selected, select, hidden, record }: {
         [['累计货基收益', money(a.money_income, hidden)] as [string, ReactNode]] :
         [['持仓份额', numberText(a.quantity, hidden)], ['原币均价', money(a.average_cost, hidden, p.currency, false, 4)]] as [string, ReactNode][])]} />
       <div className="bento">
-        <Provenance title={p.kind === 'money' ? '最近手工校对' : '估值溯源'} quote={a.valuation} hidden={hidden} moneyCurrency={p.currency} precision={p.kind === 'fund' || p.kind === 'qdii' ? 4 : 2} />
+        <Provenance title={p.kind === 'money' ? '最近手工校对' : '估值溯源'} quote={a.valuation} hidden={hidden} moneyCurrency={p.currency} precision={priceDigits(p.kind)} />
         {p.currency === 'CNY' ? <section className="subpanel"><h3>人民币折算</h3><p>原币 CNY 无需折算</p></section> :
-          <Provenance title="人民币折算参考汇率" quote={a.fx} hidden={hidden} />}
+          <Provenance title={p.currency + "/CNY 折算参考汇率"} quote={a.fx} hidden={hidden} />}
         {a.public_yield && <Provenance title="公开万份收益" quote={a.public_yield} hidden={hidden} annualized />}
       </div>
-      {!!a.lots.length && <details open><summary>{p.kind === 'stock' ? 'FIFO 剩余成本批次' : '加权平均成本池'}</summary>
+      {!!a.lots.length && <details open><summary>{(p.kind === 'us_stock' || p.kind === 'hk_stock') ? 'FIFO 剩余成本批次' : '加权平均成本池'}</summary>
         <div className="table-wrap"><table><thead><tr><th>业务日 / 类型</th><th>剩余份额</th><th>原币单位成本</th><th>原币成本</th><th>业务日汇率</th><th>人民币成本</th></tr></thead>
-          <tbody>{a.lots.map((lot, index) => <tr key={index}><td>{lot.date} · {p.kind === 'stock' ? tradeLabels[lot.kind] : '加权平均成本'}</td>
+          <tbody>{a.lots.map((lot, index) => <tr key={index}><td>{lot.date} · {(p.kind === 'us_stock' || p.kind === 'hk_stock') ? tradeLabels[lot.kind] : '加权平均成本'}</td>
             <td>{numberText(lot.quantity, hidden)}</td><td>{money(lot.unit_cost, hidden, p.currency, false, 4)}</td>
             <td>{money(lot.cost, hidden, p.currency)}</td><td>{numberText(lot.fx_rate, hidden, 4)}</td><td>{money(lot.cost_cny, hidden)}</td></tr>)}</tbody>
         </table></div></details>}
@@ -219,4 +234,54 @@ export function Detail({ positions, selected, select, hidden, record }: {
       </table></div></details>}
     </section>)}
   </>
+}
+
+function tradeMetrics(t: Trade, hidden: boolean): [string, ReactNode][] {
+  const fields: [string, ReactNode][] = []
+  const add = (label: string, value: Amount) => {
+    if (value != null) fields.push([label, numberText(value, hidden)])
+  }
+  add('份额', t.quantity)
+  add('单价', t.price)
+  add(t.kind === 'opening' ? '期初总成本' : '分红金额', t.amount)
+  add('拆股倍数', t.ratio)
+  add('平台余额', t.balance)
+  add(t.income_mode === 'incremental' ? '新增收益' : '累计收益', t.income)
+  if (t.kind !== 'split' && t.kind !== 'money_update') {
+    add('费用 / 税费', t.fee)
+    add(t.kind === 'reinvest' ? '净再投金额' : '原币发生额', t.cash)
+    if (t.currency !== 'CNY') {
+      fields.push([t.currency + '/CNY', <>{numberText(t.fx_rate, hidden, 4)} <Status quote={t.business_fx} /></>])
+      fields.push(['人民币折算', money(t.cash_cny, hidden)])
+      if (t.kind === 'sell') fields.push(['人民币已实现盈亏', money(t.realized_cny, hidden, 'CNY', true)])
+    }
+  }
+  return fields
+}
+
+function InvestmentHistory({ position, client, version, hidden }: {
+  position: Position; client: Client; version: number; hidden: boolean
+}) {
+  const [limit, setLimit] = useState(5)
+  const ledgerIds = [...new Set(position.accounts.map(a => a.ledger_id))]
+  const paths = ledgerIds.map(id => ledgerPath(id) + '/trades' + query({ product_id: position.product_id }))
+  const result = useTrades(client, paths, version)
+  const accounts = new Map(position.accounts.map(a => [a.account_id, a]))
+  const rows = result?.rows?.filter(t => t.product_id === position.product_id && accounts.has(t.account_id))
+  return <section className="panel history" aria-label="投资历史">
+    <div className="split"><h2>投资历史</h2>{rows && <span className="muted">共 {rows.length} 笔 · 最新在前</span>}</div>
+    {result?.error ? <p className="banner error" role="alert">{result.error}</p> :
+      !rows ? <p role="status">正在加载投资历史…</p> : !rows.length ? <p>暂无交易记录</p> :
+      rows.slice(0, limit).map(t => {
+        const a = accounts.get(t.account_id)!
+        return <article key={t.id}>
+          <div>
+            <span className="badge">{tradeLabels[t.kind]}</span> <time>{t.date}</time> · {t.currency}
+            <small>{a.platform} / {a.account_name} · 账本 {a.ledger_id}</small>
+          </div>
+          <Metrics items={tradeMetrics(t, hidden)} />
+        </article>
+      })}
+    {rows && rows.length > limit && <button onClick={() => setLimit(limit + 20)}>查看更多交易（剩余 {rows.length - limit} 笔）</button>}
+  </section>
 }

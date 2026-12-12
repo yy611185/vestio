@@ -104,7 +104,7 @@ def exercise(browser, origin, root, invite):
     print("Vestio Chrome E2E passed: brand, template, preview, duplicate skip, commit, refresh, permissions")
 
 
-def main():
+def main(exercise=exercise):
     with TemporaryDirectory() as directory, socket.socket() as sock:
         root = Path(directory)
         app = create_app("sqlite:///" + (root / "ledger.db").as_posix())

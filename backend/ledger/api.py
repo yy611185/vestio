@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .imports import ImportPlan
 from .workbook import read_upload, template
-from .calc import portfolio, rebuild, replay, today, trades_for, wire
+from .calc import fx, portfolio, rebuild, replay, today, trades_for, wire
 from .db import Account, AuthWindow, initialize, Grant, Invite, Ledger, Login, Product, Snapshot, Trade, User, database, now, utc, write
 from .schema import AccountInput, Credentials, InviteCode, NameInput, ProductInput, Register, TradeInput, validated_trade
 
@@ -227,6 +227,13 @@ def create_account(ledger_id: int, data: AccountInput, uid=UID, db=DB):
         return model_data(row)
 
 
+@router.get("/fx")
+def reference_fx(currency: str, day: date, uid=UID, db=DB):
+    if currency not in {"USD", "HKD", "CNY"} or day > today():
+        fail(422, "请检查币种和业务日期")
+    return response(fx(db, currency, day, live=day == today()))
+
+
 @router.get("/products")
 def products(uid=UID, db=DB):
     return [model_data(row) for row in db.scalars(select(Product).order_by(Product.id))]
@@ -323,13 +330,14 @@ def delete_trade(ledger_id: int, trade_id: int, uid=UID, db=DB):
     return Response(status_code=204)
 
 
-def trade_rows(db, ledger_id, account_id=None, start=None, end=None, kind=None):
+def trade_rows(db, ledger_id, account_id=None, start=None, end=None, kind=None, product_id=None):
     if start and end and start > end:
         fail(422, "起始日期晚于结束日期")
     if account_id is not None:
         account_in(db, ledger_id, account_id)
     query = select(Trade).join(Account).where(Account.ledger_id == ledger_id)
     for value, condition in ((account_id, Trade.account_id == account_id),
+                             (product_id, Trade.product_id == product_id),
                              (start, Trade.date >= start if start else None),
                              (end, Trade.date <= end if end else None), (kind, Trade.kind == kind)):
         if value is not None:
@@ -347,9 +355,10 @@ def trade_rows(db, ledger_id, account_id=None, start=None, end=None, kind=None):
 
 @router.get("/ledgers/{ledger_id}/trades")
 def list_trades(ledger_id: int, account_id: int | None = None, start: date | None = None,
-                end: date | None = None, kind: str | None = None, uid=UID, db=DB):
+                end: date | None = None, kind: str | None = None,
+                product_id: int | None = None, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid)
-    return trade_rows(db, ledger_id, account_id, start, end, kind)
+    return trade_rows(db, ledger_id, account_id, start, end, kind, product_id)
 
 
 @router.get("/ledgers/{ledger_id}/portfolio")

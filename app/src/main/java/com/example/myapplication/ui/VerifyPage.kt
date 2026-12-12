@@ -5,6 +5,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
@@ -12,10 +15,12 @@ import com.example.myapplication.ui.theme.*
 
 @Composable
 internal fun VerifyPage(
-    portfolio: Portfolio, selectedId: Int?, hidden: Boolean, context: LedgerContext,
+    portfolio: Portfolio, trades: List<Trade>, selectedId: Int?, hidden: Boolean, context: LedgerContext,
     onSelect: (Int) -> Unit, onEdit: (Editor) -> Unit
 ) {
     val position = portfolio.positions.firstOrNull { it.product_id == selectedId } ?: portfolio.positions.firstOrNull()
+    val history = remember(position, trades) { position?.history(trades).orEmpty() }
+    val limit = rememberSaveable(position?.product_id) { mutableIntStateOf(5) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { SectionTitle("标的核对") }
@@ -45,6 +50,20 @@ internal fun VerifyPage(
                 }
             }
         }
+        item { SectionTitle("投资历史 · ${history.size} 笔") }
+        if (history.isEmpty()) item { Meta("暂无交易记录") }
+        items(history.take(limit.intValue), key = { "history-${it.first.id}" }) { (trade, account) ->
+            LedgerCard {
+                SectionTitle("${trade.input.kind.label} · ${trade.input.date} · ${trade.currency}")
+                Meta("${account.platform} / ${account.account_name} · 账本 ${account.ledger_id}")
+                trade.historyFields(hidden).forEach { (label, value) -> ValueRow(label, value) }
+            }
+        }
+        if (history.size > limit.intValue) item {
+            LedgerTextButton(onClick = { limit.intValue += 20 }) {
+                Text("查看更多交易（剩余 ${history.size - limit.intValue} 笔）")
+            }
+        }
         item { SectionTitle("跨账户持仓与成本") }
         items(position.accounts, key = { it.account_id }) { account ->
             LedgerCard {
@@ -63,6 +82,10 @@ internal fun VerifyPage(
                 ValueRow("未实现盈亏 · 人民币", formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true), pnlColor(amount.unrealized_cny))
                 ValueRow("已实现盈亏 · 原币", formatAmount(amount.realized, hidden, currency, signed = true), pnlColor(amount.realized))
                 ValueRow("已实现盈亏 · 人民币", formatAmount(amount.realized_cny, hidden, "CNY", signed = true), pnlColor(amount.realized_cny))
+                if (currency != "CNY") {
+                    ValueRow("净分红 · 原币", formatAmount(amount.dividends, hidden, currency))
+                    ValueRow("净分红 · 人民币", formatAmount(amount.dividends_cny, hidden, "CNY"))
+                }
                 if (position.kind == AssetKind.money) {
                     ValueRow("最近平台校对", account.valuation.business_date ?: "待校对")
                     ValueRow("累计收益", formatAmount(account.money_income, hidden, currency))
@@ -94,8 +117,12 @@ internal fun VerifyPage(
                 ValueRow("来源与所属时间", listOfNotNull(quote.session, quote.source?.let { if (it == "manual") "平台手填" else it },
                     quote.business_date, quote.as_of?.let(::displayTimestamp)).joinToString(" · ").ifBlank { "等待下次拉取" })
                 ValueRow("服务端获取时间", quote.fetched_at?.let(::displayTimestamp) ?: "待获取")
-                ValueRow("人民币折算汇率", if (position.currency == "CNY") "原币无需折算" else
+                ValueRow(if (position.currency == "CNY") "人民币折算汇率" else "${position.currency}/CNY", if (position.currency == "CNY") "原币无需折算" else
                     "${formatAmount(account.fx.value, false, digits = 4)} · ${account.fx.source ?: "等待参考汇率"} · ${account.fx.label}")
+                if (position.currency != "CNY") {
+                    ValueRow("汇率业务日", account.fx.business_date ?: "待获取")
+                    ValueRow("汇率获取时间", account.fx.fetched_at?.let(::displayTimestamp) ?: "待获取")
+                }
                 ValueRow("每日快照状态", if (account.snapshot_ready) "今日已记录" else "今日待记录")
                 if (quote.status != "fresh") StatusBanner(
                     if (quote.value == null) "待估值 · 正在等待下次行情或净值拉取" else "沿用历史有效值 · ${quote.business_date.orEmpty()}",
@@ -112,4 +139,36 @@ private fun displayTimestamp(value: String): String {
     if ('T' !in value) return value
     val zone = timeZoneSuffix.find(value)?.value
     return listOfNotNull(value.take(16).replace('T', ' '), zone).joinToString(" ")
+}
+
+// Both repositories return trades in descending date and id order.
+internal fun Position.history(trades: List<Trade>): List<Pair<Trade, AccountPosition>> {
+    val byAccount = accounts.associateBy { it.account_id }
+    return trades.mapNotNull { trade ->
+        if (trade.input.product_id != product_id) null
+        else byAccount[trade.input.account_id]?.let { trade to it }
+    }
+}
+
+internal fun Trade.historyFields(hidden: Boolean): List<Pair<String, String>> = buildList {
+    fun field(label: String, value: String?) {
+        if (value != null) add(label to formatQuantity(value, hidden))
+    }
+    with(input) {
+        field("份额", quantity)
+        field("单价", price)
+        field(if (kind == TradeKind.opening) "期初总成本" else "分红金额", amount)
+        field("拆股倍数", ratio)
+        field("平台余额", balance)
+        field(if (income_mode == "incremental") "新增收益" else "累计收益", income)
+        if (kind != TradeKind.split && kind != TradeKind.money_update) {
+            field("费用 / 税费", fee)
+            field(if (kind == TradeKind.reinvest) "净再投金额" else "原币发生额", cash)
+            if (currency != "CNY") {
+                add("$currency/CNY · ${business_fx.label}" to formatAmount(fx_rate, hidden, digits = 4))
+                add("人民币折算" to formatAmount(cash_cny, hidden, "CNY"))
+                if (kind == TradeKind.sell) add("人民币已实现盈亏" to formatAmount(realized_cny, hidden, "CNY", signed = true))
+            }
+        }
+    }
 }

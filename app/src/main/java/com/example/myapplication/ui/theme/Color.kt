@@ -46,7 +46,8 @@ data class LedgerExtendedColors(
     val muted: Color,
     val primaryHover: Color,
     val warnStripe: Color = Color(0xFFF59E0B),
-    val stock: Color = Color(0xFF3B82F6),
+    val hkStock: Color = Color(0xFF0E7490),
+    val usStock: Color = Color(0xFF3B82F6),
     val fund: Color = Color(0xFFF59E0B),
     val qdii: Color = Color(0xFF8B5CF6),
     val money: Color = Color(0xFF10B981)

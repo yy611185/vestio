@@ -35,7 +35,7 @@ class LedgerApi(private val transport: LedgerApiTransport) {
             .put("market", input.market).put("code", input.code).put("name", input.name)
             .put("kind", input.kind.name).put("currency", input.currency)).run {
             Product(getInt("id"), getString("market"), getString("code"), getString("name"),
-                AssetKind.valueOf(getString("kind")), getString("currency"))
+                AssetKind.fromWire(getString("kind")), getString("currency"))
         }
 
     fun deleteTrade(ledgerId: Int, tradeId: Int) {
@@ -61,9 +61,12 @@ class LedgerApi(private val transport: LedgerApiTransport) {
         obj("POST", "${LedgerPaths.ledger(ledgerId)}/accounts", JSONObject().put("name", name).put("platform", platform))
             .run { Account(getInt("id"), getInt("ledger_id"), getString("name"), getString("platform")) }
 
+    fun previewFx(currency: String, date: String): String? =
+        obj("GET", "${LedgerPaths.ROOT}/fx?currency=$currency&day=$date").string("value")
+
     fun products() = array(LedgerPaths.PRODUCTS) {
         Product(getInt("id"), getString("market"), getString("code"), getString("name"),
-            AssetKind.valueOf(getString("kind")), getString("currency"))
+            AssetKind.fromWire(getString("kind")), getString("currency"))
     }
 
     fun portfolio(ledgerId: Int?, accountId: Int? = null): Portfolio {
@@ -75,7 +78,8 @@ class LedgerApi(private val transport: LedgerApiTransport) {
             Totals(totals.string("cost_cny"), totals.string("market_value_cny"),
                 totals.decimal("known_market_value_cny"), totals.string("realized_cny"),
                 totals.string("unrealized_cny"), totals.string("dividends_cny"), totals.string("total_pnl_cny")),
-            json.getJSONObject("usd_cny").quote(), json.getJSONArray("positions").objects { position() })
+            json.getJSONObject("usd_cny").quote(), json.getJSONArray("positions").objects { position() },
+            json.optJSONObject("hkd_cny")?.quote())
     }
 
     fun trades(ledgerId: Int) = array("${LedgerPaths.ledger(ledgerId)}/trades") { trade() }
@@ -143,7 +147,7 @@ private fun JSONObject.metrics() = Metrics(
 
 private fun JSONObject.position() = Position(
     getInt("product_id"), getString("market"), getString("code"), getString("name"),
-    AssetKind.valueOf(getString("kind")), getString("currency"), metrics(),
+    AssetKind.fromWire(getString("kind")), getString("currency"), metrics(),
     getJSONArray("accounts").objects {
         AccountPosition(getInt("account_id"), getString("account_name"), getInt("ledger_id"),
             getString("platform"), metrics(), string("average_cost"), getString("cost_method"),

@@ -46,8 +46,8 @@ def test_template_and_access(fx):
     assert lookup["A2"].value == lookup["B2"].value == "IBKR"
     assert lookup["F2"].value == "000001"
     assert not check(send(fx, result.content))["can_commit"]
-    examples = list(guide.values)[-4:]
-    assert check(send(fx, xlsx(*examples)))["summary"]["valid_rows"] == 4
+    examples = list(guide.values)[-5:]
+    assert check(send(fx, xlsx(*examples)))["summary"]["valid_rows"] == 5
     viewer = fx.register("viewer", check(fx.ledger_call("POST", "/invites"), 201)["invite"])
     for action in ("template", "preview", "commit"):
         method = "GET" if action == "template" else "POST"
@@ -58,7 +58,7 @@ def test_template_and_access(fx):
 
 
 def test_reuse_and_skip_replays(fx):
-    product = fx.product("stock", "AAPL")
+    product = fx.product("us_stock", "AAPL")
     fx.add(product, "buy", 5, quantity="1", price="0.10")
     buy = stock("买入", 1, 0.1)
     data = xlsx(buy, [], buy, stock("sell", 2, "0.30"))
@@ -111,7 +111,7 @@ def test_multi_asset_rebuild(fx):
 
 
 def test_historical_conflict_and_same_day(fx):
-    product = fx.product("stock", "AAPL")
+    product = fx.product("us_stock", "AAPL")
     fx.add(product, "buy", 1, quantity="1", price="1")
     fx.add(product, "sell", 4, quantity="1", price="2")
     result = check(send(fx, xlsx(stock("sell", 1, 2, day=fx.days[3]))))

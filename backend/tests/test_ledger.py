@@ -53,8 +53,8 @@ class Fixture:
 
     def product(self, kind, code):
         return check(self.ledger_call("POST", "/products", json=dict(
-            kind=kind, code=code, name=code, currency="USD" if kind == "stock" else "CNY",
-            market="NASDAQ" if kind == "stock" else "FUND"
+            kind=kind, code=code, name=code, currency="USD" if kind == "us_stock" else "CNY",
+            market="NASDAQ" if kind == "us_stock" else "FUND"
         )), 201)["id"]
 
     def add(self, product, kind, index, account_id=None, **values):
@@ -67,7 +67,7 @@ class Fixture:
 
     def quote(self, market, code, kind, index, value, annualized=None):
         day = self.days[index]
-        target = market, code, kind, "USD" if kind == "price" else "CNY"
+        target = market, code, kind, "HKD" if market == "HK" else "USD" if kind == "price" else "CNY"
         data = dict(market=market, code=code, kind=kind, currency=target[3], value=Decimal(value),
                     annualized=Decimal(annualized) if annualized else None, as_of=daily(str(day)),
                     session=kind, fetched_at=daily(str(today())), business_date=day,
@@ -91,7 +91,7 @@ def amounts(row, **expected):
 
 
 def test_fifo_fx_dividend_split_and_correction(fx):
-    stock = fx.product("stock", "AAPL")
+    stock = fx.product("us_stock", "AAPL")
     for i, rate in enumerate(["6", "7", "8", "9", "10", "11"]):
         fx.quote("FX", "USD", "fx", i, rate)
     fx.quote("US", "AAPL", "price", 5, "40")
@@ -237,7 +237,7 @@ def test_empty_quote_and_worker_daily_gap(fx, monkeypatch):
 
 
 def test_current_fx_and_historical_cost_are_independent(fx):
-    stock = fx.product("stock", "AAPL")
+    stock = fx.product("us_stock", "AAPL")
     account2 = fx.add_account("长桥")
     fx.add(stock, "opening", 0, quantity="2", amount="10")
     fx.add(stock, "opening", 1, account_id=account2, quantity="1", amount="10")

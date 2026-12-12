@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Product, type Trade } from './api'
 import { AccountSelect, field, Form, Input } from './forms'
 import { errorText, money, numberText, sourceLabel, tradeLabels } from './format'
+import { useTrades } from './use-trades'
 import { Status } from './portfolio'
 
 export function useResource<T>(client: Client, path: string | null, version = 0): { data?: T; error?: string } {
@@ -61,16 +62,7 @@ export function Trades({ client, ledgers, accounts, products, owner, hidden, ver
   const [end, setEnd] = useState('')
   const filters = query({ account_id: account, kind, start, end })
   const paths = ledgers.filter(l => !account || accounts.some(a => a.ledger_id === l.id && String(a.id) === account)).map(l => ledgerPath(l.id) + '/trades' + filters)
-  const key = paths.join('|')
-  const [result, setResult] = useState<{ key: string; version: number; rows?: Trade[]; error?: string }>()
-  const current = result?.key === key && result.version === version ? result : undefined
-  useEffect(() => {
-    const controller = new AbortController()
-    Promise.all(key.split('|').filter(Boolean).map(path => client.request<Trade[]>(path, 'GET', undefined, controller.signal))).then(groups => {
-      if (!controller.signal.aborted) setResult({ key, version, rows: groups.flat().sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id) })
-    }).catch(error => { if (!controller.signal.aborted) setResult({ key, version, error: errorText(error) }) })
-    return () => controller.abort()
-  }, [client, key, version])
+  const current = useTrades(client, paths, version)
   return <>
     <section className="panel filters">
       <AccountSelect accounts={accounts} all value={account} onChange={setAccount} />

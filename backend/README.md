@@ -26,3 +26,8 @@ python -m venv .venv
 
 真实行情还通过独立 SQLite 试跑了定时任务入口。AAPL 单股期初持仓原币成本为 USD 100，股票行情和历史 USD/CNY 汇率加载后，人民币成本为 667.0600，当前人民币市值为 2349.138735，当日快照已生成。本机未运行 Docker Compose 容器。
 
+## 股票类别升级
+
+SQLite 开发服务启动或 PostgreSQL 部署的 `ledger.worker init` 在初始化事务里将 products.kind 从 `stock` 更新为 `us_stock`，可重复运行。原列为 VARCHAR，无需删表或修改类型。标的 ID、账户、交易、汇率和快照关联保持不变。SQLite 使用十进制文本，PostgreSQL 使用 NUMERIC。旧数据若把港股误记为 USD 美股，应先核对原币和交易明细，系统不会自动换币。
+
+升级前先备份并暂停旧 api、market，待 init 完成后使用同一版本服务和客户端。已有港股记录时旧版无法解释新类别，回滚需恢复升级前备份并核对升级后的新增记录。

@@ -7,8 +7,13 @@ import java.text.DecimalFormatSymbols
 import java.util.Locale
 
 enum class AssetKind(val label: String, val costLabel: String) {
-    stock("美股", "FIFO 先进先出"), fund("普通公募", "加权平均成本"),
-    qdii("QDII", "加权平均成本"), money("货币基金", "手填余额与收益")
+    us_stock("美股", "FIFO 先进先出"), hk_stock("港股", "FIFO 先进先出"),
+    fund("普通公募", "加权平均成本"),
+    qdii("QDII", "加权平均成本"), money("货币基金", "手填余额与收益");
+
+    companion object {
+        fun fromWire(value: String) = if (value == "stock") us_stock else valueOf(value)
+    }
 }
 
 enum class TradeKind(val label: String) {
@@ -65,7 +70,8 @@ data class Totals(
     val cost_cny: String?, val market_value_cny: String?, val known_market_value_cny: String,
     val realized_cny: String?, val unrealized_cny: String?, val dividends_cny: String?, val total_pnl_cny: String?
 )
-data class Portfolio(val role: String, val ledger_ids: List<Int>, val totals: Totals, val usd_cny: Quote, val positions: List<Position>)
+data class Portfolio(val role: String, val ledger_ids: List<Int>, val totals: Totals, val usd_cny: Quote, val positions: List<Position>,
+                     val hkd_cny: Quote? = null)
 
 data class TradeInput(
     val account_id: Int, val product_id: Int, val date: String, val kind: TradeKind,
@@ -142,6 +148,7 @@ fun formatAmount(
     }
     val symbol = when (currency) {
         "USD" -> "$"
+        "HKD" -> "HK$"
         "CNY" -> "¥"
         else -> ""
     }
@@ -151,7 +158,7 @@ fun formatAmount(
 fun formatQuantity(value: String, hidden: Boolean) = if (hidden) "****" else value
 fun Product.supports(kind: TradeKind): Boolean =
     (this.kind == AssetKind.money) == (kind == TradeKind.money_update) &&
-        (kind != TradeKind.split || this.kind == AssetKind.stock)
+        (kind != TradeKind.split || this.kind == AssetKind.us_stock || this.kind == AssetKind.hk_stock)
 
 fun TradeInput.validationError(today: String): String? {
     if (account_id <= 0 || product_id <= 0) return "请选择账户和标的"

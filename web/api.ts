@@ -1,7 +1,7 @@
 export type Role = 'owner' | 'viewer'
 export interface Ledger { id: number; owner_id: number; name: string; role: Role }
 export interface Account { id: number; ledger_id: number; name: string; platform: string }
-export type AssetKind = 'stock' | 'fund' | 'qdii' | 'money'
+export type AssetKind = 'us_stock' | 'hk_stock' | 'fund' | 'qdii' | 'money'
 export interface Product { id: number; market: string; code: string; name: string; kind: AssetKind; currency: string }
 export interface Auth { access_token: string; username: string; user_id: number }
 export interface Grant { user_id: number; username: string; role: Role }
@@ -43,7 +43,7 @@ export interface Position extends Balances, Omit<Product, 'id'> {
   product_id: number; accounts: AccountPosition[]
 }
 export interface Portfolio {
-  role: Role; ledger_ids: number[]; positions: Position[]; usd_cny: Quote
+  role: Role; ledger_ids: number[]; positions: Position[]; usd_cny: Quote; hkd_cny: Quote
   totals: Pick<Balances, 'market_value_cny' | 'realized_cny' | 'unrealized_cny' | 'dividends_cny'> & { known_market_value_cny: string }
 }
 

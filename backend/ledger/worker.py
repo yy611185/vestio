@@ -11,17 +11,17 @@ from sqlalchemy import delete, func, select, text
 
 from .calc import rebuild, today
 from .db import Account, AuthWindow, initialize, Invite, Ledger, Login, Probe, Product, Quote, Snapshot, Trade, database, now, write
-from .market import CN, TARGETS, collect_targets, daily, decimal_json, number, record
+from .market import CN, TARGETS, collect_targets, daily, decimal_json, number, product_target, record
 
 logger = logging.getLogger(__name__)
 
 
-def historical_usd(start, end):
+def historical_fx(currency, start, end):
     if start > end:
         return []
     with httpx.Client(timeout=15, transport=httpx.HTTPTransport(retries=1)) as client:
         data = decimal_json(client.get(
-            f"https://api.frankfurter.dev/v1/{start}..{end}", params={"base": "USD", "symbols": "CNY"}
+            f"https://api.frankfurter.dev/v1/{start}..{end}", params={"base": currency, "symbols": "CNY"}
         ))
     fetched = now()
     result = []
@@ -30,7 +30,7 @@ def historical_usd(start, end):
             timestamp = daily(label, ZoneInfo("Europe/Brussels"))
             if not start <= timestamp.date() <= min(end, today()) or timestamp > fetched:
                 continue
-            result.append(dict(market="FX", code="USD", kind="fx", currency="CNY",
+            result.append(dict(market="FX", code=currency, kind="fx", currency="CNY",
                                value=number(rates["CNY"]), as_of=timestamp, business_date=timestamp.date(),
                                session="daily_reference", source="Frankfurter ECB", fetched_at=fetched,
                                status="fresh"))
@@ -41,35 +41,36 @@ def run_cycle(sessions):
     with sessions() as db:
         cycle_start = now()
         products = db.scalars(select(Product)).all()
-        history_key = ("FX", "USD", "fx_history")
-        last_check = db.get(Probe, history_key)
-        exact_rate = select(Quote.id).where(
-            Quote.market == "FX", Quote.code == "USD", Quote.kind == "fx", Quote.business_date == Trade.date
-        ).exists()
-        missing_dates = select(func.min(Trade.date), func.max(Trade.date)).where(Trade.currency == "USD", ~exact_rate)
-        if last_check and not last_check.failed and last_check.attempted_at.astimezone(CN).date() == today():
-            missing_dates = missing_dates.where(Trade.recorded_at > last_check.attempted_at)
-        first_missing, last_missing = db.execute(missing_dates).one()
+        gaps = {}
+        for currency in ("USD", "HKD"):
+            history_key = ("FX", currency, "fx_history")
+            last_check = db.get(Probe, history_key)
+            exact_rate = select(Quote.id).where(
+                Quote.market == "FX", Quote.code == currency, Quote.kind == "fx", Quote.business_date == Trade.date
+            ).exists()
+            missing_dates = select(func.min(Trade.date), func.max(Trade.date)).where(Trade.currency == currency, ~exact_rate)
+            if last_check and not last_check.failed and last_check.attempted_at.astimezone(CN).date() == today():
+                missing_dates = missing_dates.where(Trade.recorded_at > last_check.attempted_at)
+            first_missing, last_missing = db.execute(missing_dates).one()
+            if first_missing:
+                gaps[currency] = first_missing, last_missing
     targets = set(TARGETS)
-    targets.update(("US" if product.kind == "stock" else product.market, product.code,
-                    {"stock": "price", "fund": "nav", "qdii": "nav", "money": "money_yield"}[product.kind],
-                    product.currency) for product in products)
+    targets.update(product_target(product) for product in products)
     targets = sorted(targets)
     observations = collect_targets(targets)
     history = []
-    history_check = None
-    if first_missing:
-        history_check = cycle_start
+    failed_history = set()
+    for currency, (first_missing, last_missing) in gaps.items():
         first_day = date.fromordinal(max(1, first_missing.toordinal() - 7))
         try:
             cursor = first_day
             while cursor <= last_missing:
                 end = min(last_missing, cursor + timedelta(days=365))
-                history.extend(historical_usd(cursor, end))
+                history.extend(historical_fx(currency, cursor, end))
                 cursor = end + timedelta(days=1)
         except (httpx.HTTPError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError, OSError) as exc:
-            history = []
-            logger.warning("历史汇率补录失败 %s", type(exc).__name__)
+            failed_history.add(currency)
+            logger.warning("%s 历史汇率补录失败 %s", currency, type(exc).__name__)
     with sessions() as db, write(db):
         if db.bind.dialect.name == "postgresql":
             db.execute(text("SELECT pg_advisory_xact_lock(987410632)"))
@@ -78,13 +79,14 @@ def run_cycle(sessions):
         # Use the same ledger locks as API mutations before replacing snapshots.
         locked = db.scalars(select(Ledger.id).where(Ledger.id.in_(select(Account.ledger_id)))
                             .order_by(Ledger.id).with_for_update()).all()
-        if history_check:
-            db.merge(Probe(market="FX", code="USD", kind="fx_history", attempted_at=history_check,
-                           failed=int(not history)))
+        for currency in gaps:
+            db.merge(Probe(market="FX", code=currency, kind="fx_history", attempted_at=cycle_start,
+                           failed=int(currency in failed_history or not any(row["code"] == currency for row in history))))
         changed = {}
         for observation in history:
-            if record(db, ("FX", "USD", "fx", "CNY"), observation, probe=False):
-                changed["USD"] = min(changed.get("USD", today()), observation["business_date"])
+            currency = observation["code"]
+            if record(db, ("FX", currency, "fx", "CNY"), observation, probe=False):
+                changed[currency] = min(changed.get(currency, today()), observation["business_date"])
         for target, (observation, errors, _) in zip(targets, observations):
             if errors:
                 logger.info("%s %s", target, errors)
@@ -101,10 +103,9 @@ def run_cycle(sessions):
                      .where(Account.ledger_id.in_(locked))
                      .group_by(Trade.account_id, Trade.product_id, Product.id))
         for account_id, product, first_trade, last in db.execute(positions):
-            market = "US" if product.kind == "stock" else product.market
-            kind = {"stock": "price", "fund": "nav", "qdii": "nav", "money": "money_yield"}[product.kind]
+            market, code, kind, _ = product_target(product)
             day = min(today(), last + timedelta(days=1) if last else first_trade,
-                      changed.get((market, product.code, kind), today()),
+                      changed.get((market, code, kind), today()),
                       changed.get(product.currency, today()))
             rebuild(db, account_id, product.id, max(first_trade, day))
 

@@ -2,6 +2,10 @@
 
 以下为 Linux 服务器操作步骤和验收标准，尚未在本版执行。服务端压缩包包含构建源码，不含镜像、生产数据、Android 工程或签名密钥。
 
+## 美股与港股升级
+
+自动发布脚本检测到旧美股记录时会在 init 前短暂停止 api 和 market，数据库保持运行。若 init 失败，排查并重新发布成功后再开放写入。旧版 `stock` 改为 `us_stock`，港股使用 `hk_stock`。首次升级先备份，暂停旧版 api 和 market，执行新版 init，再启动同一版本的服务并更新 Android。初始化会重复安全地更新旧类别，不会更改产品 ID 或重写交易。升级后核对历史股票 FIFO 批次、交易笔数和快照。旧客户端不能解析新类别，回滚需先核对是否已有港股数据，详见 [后端升级说明](backend/README.md)。
+
 ## Excel 导入升级
 
 同步重建后端与 Web 镜像。后端通过 requirements.txt 安装 python-multipart、defusedxml 和 openpyxl，Web 镜像包含 nginx.conf 及 api-proxy.inc。额外配置反向代理时，为预检和入库路径预留至少 6 MB 请求体空间以容纳表单边界。文件上限由 API 校验，单个 .xlsx 不超过 5 MB。使用测试账本从「交易流水」下载模板、预检和确认，核对持仓与导出结果，再检查家人只读账本隐藏导入入口。
@@ -68,7 +72,7 @@ SQL
 docker compose up -d --build
 ```
 
-日常升级先备份，保留上一版文件、镜像和卷。执行 docker compose config --quiet 和 docker compose up -d --build，复核 init、健康、日志及持仓。初始化只补表和索引，不负责任意列迁移。失败时暂停写入，兼容时恢复上一版镜像，否则先恢复到独立库核对。禁止 down -v。修改已有数据库密码需先在 PostgreSQL 中同步轮换角色密码，再更新 .env 并重建相关容器。
+日常升级先备份，保留上一版文件、镜像和卷。执行 docker compose config --quiet 和 docker compose up -d --build，复核 init、健康、日志及持仓。初始化补表和索引，并迁移旧美股类别，不负责任意列迁移。失败时暂停写入，兼容时恢复上一版镜像，否则先恢复到独立库核对。禁止 down -v。修改已有数据库密码需先在 PostgreSQL 中同步轮换角色密码，再更新 .env 并重建相关容器。
 
 ## 每日备份及隔离恢复
 

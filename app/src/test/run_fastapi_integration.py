@@ -27,6 +27,8 @@ def main():
         invite = issue(db, None)["invite"]
         for target, value, source in [
             (("US", "AAPL", "price", "USD"), "40.125", "fixture-stock"),
+            (("HK", "00700", "price", "HKD"), "222.50", "fixture-hk"),
+            (("FX", "HKD", "fx", "CNY"), "0.91", "fixture-hkd"),
             (("FX", "USD", "fx", "CNY"), "7.25", "fixture-fx"),
         ]:
             market, code, kind, currency = target

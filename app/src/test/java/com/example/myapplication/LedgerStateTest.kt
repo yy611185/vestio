@@ -2,6 +2,8 @@ package com.example.myapplication
 
 import androidx.compose.ui.graphics.Color
 import com.example.myapplication.data.*
+import com.example.myapplication.ui.history
+import com.example.myapplication.ui.historyFields
 import com.example.myapplication.ui.theme.ledgerColors
 import org.junit.Assert.*
 import org.junit.Test
@@ -13,6 +15,35 @@ class LedgerStateTest {
     private val owner = LedgerContext("我的账本", 1, "owner")
     private val viewer = LedgerContext("配偶账本", 2, "viewer")
     private val family = LedgerContext("家庭总览", null, "viewer")
+
+    @Test fun hongKongHistory() {
+        val repo = DemoLedgerRepository("2026-12-12")
+        val input = ProductInput("HK", "0700.HK", "腾讯", AssetKind.hk_stock, "HKD")
+        val hk = repo.addProduct(owner, input)
+        assertEquals("00700", hk.code)
+        assertEquals(hk, repo.addProduct(owner, input.copy(code = "00700")))
+        repo.save(owner, TradeInput(1, hk.id, repo.today, TradeKind.buy, "2", "100"))
+        repo.save(owner, TradeInput(1, hk.id, repo.today, TradeKind.split, ratio = "2"))
+        val position = repo.portfolio(owner).positions.single { it.code == hk.code }
+        assertEquals(2, position.history(repo.trades(owner)).size)
+        assertEquals("HK$100.00", formatAmount("100", false, "HKD"))
+        assertEquals("0.9250", repo.previewFx("HKD", repo.today))
+    }
+
+    @Test fun historyUsesPositionAccountsAndPreservesOriginalValues() {
+        val repo = DemoLedgerRepository("2026-12-12")
+        val apple = repo.portfolio(owner).positions.first { it.code == "AAPL" }
+        val history = apple.history(repo.trades(owner))
+        assertEquals(listOf(TradeKind.sell, TradeKind.dividend, TradeKind.buy, TradeKind.opening, TradeKind.opening),
+            history.map { it.first.input.kind })
+        assertEquals(listOf(2, 1, 1, 2, 1), history.map { it.second.account_id })
+        val sale = history.first().first
+        assertEquals("USD", sale.currency)
+        assertEquals("1.00", sale.historyFields(false).toMap()["费用 / 税费"])
+        assertTrue(sale.historyFields(true).all { it.second == "****" })
+        val fund = repo.portfolio(viewer).positions.single()
+        assertEquals(listOf(5), fund.history(repo.trades(family)).map { it.second.account_id })
+    }
 
     @Test fun themeSwapsBothForegroundAndBackgroundInEachMode() {
         listOf(false, true).forEach { dark ->

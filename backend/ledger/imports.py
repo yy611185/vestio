@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from .calc import replay, today, trades_for
 from .db import Account, Product, Trade
-from .schema import AccountInput, ProductInput, TradeInput, validated_trade
+from .schema import AccountInput, ProductInput, TradeInput, hk_identity, validated_trade
 from .workbook import ASSETS, HEADERS, MODES, TRADES
 
 VALUES = ("quantity", "price", "amount", "fee", "ratio", "balance", "income", "income_mode")
@@ -17,6 +17,8 @@ LABELS = dict(zip(VALUES, HEADERS[9:17]), date="业务日期", platform="平台"
 
 
 def enum_key(options, value, label):
+    if options is ASSETS and value.lower() == "stock":
+        return "us_stock"
     for key, caption in options.items():
         if value.lower() == key or value == caption:
             return key
@@ -90,11 +92,13 @@ class ImportPlan:
             raise ValueError("同一平台有多个同名账户，无法唯一匹配，请先核对账本")
 
         kind = row["kind"] = enum_key(ASSETS, v[2], "资产类别")
-        stock = kind == "stock"
-        market = v[3].upper() or ("" if stock else "FUND")
-        currency = v[6].upper() or ("USD" if stock else "CNY")
+        us_stock = kind == "us_stock"
+        market = v[3].upper() or ("" if us_stock else "HK" if kind == "hk_stock" else "FUND")
+        currency = v[6].upper() or ("USD" if us_stock else "HKD" if kind == "hk_stock" else "CNY")
         code = "".join(v[4].split()).upper()
-        if not stock and re.fullmatch("[0-9]{1,5}", code):
+        if kind == "hk_stock":
+            market, code = hk_identity(market, code)
+        elif not us_stock and re.fullmatch("[0-9]{1,5}", code):
             code = code.zfill(6)
             row["warnings"].append(f"基金代码已补前导零为 {code}，请核对")
         row["product_code"] = code

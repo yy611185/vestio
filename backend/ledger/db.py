@@ -174,6 +174,8 @@ def initialize(engine):
         if conn.dialect.name == "postgresql":
             conn.execute(text("SELECT pg_advisory_xact_lock(987410632)"))
         Base.metadata.create_all(conn)
+        # Keep product IDs and all trade, quote and snapshot references intact.
+        conn.execute(Product.__table__.update().where(Product.kind == "stock").values(kind="us_stock"))
         for table in Base.metadata.sorted_tables:
             for index in table.indexes:
                 index.create(conn, checkfirst=True)

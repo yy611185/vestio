@@ -59,7 +59,7 @@ internal fun TradesPage(
                     if (context.permits(LedgerAction.Correct)) LedgerTextButton(onClick = { onEdit(Editor(trade = trade)) }) { Text("更正") }
                 }
                 input.quantity?.let { ValueRow("份额", formatQuantity(it, hidden)) }
-                input.price?.let { ValueRow("原币单价", formatAmount(it, hidden, trade.currency, digits = priceDigits(product?.kind ?: AssetKind.stock))) }
+                input.price?.let { ValueRow("原币单价", formatAmount(it, hidden, trade.currency, digits = priceDigits(product?.kind ?: AssetKind.us_stock))) }
                 input.ratio?.let { ValueRow("拆股比例", formatQuantity(it, hidden)) }
                 input.balance?.let { ValueRow("平台余额", formatAmount(it, hidden, trade.currency)) }
                 if (input.kind != TradeKind.split && input.kind != TradeKind.money_update) {
@@ -67,7 +67,7 @@ internal fun TradesPage(
                 }
                 if (trade.cash != null) {
                     ValueRow("原币发生额 · ${trade.currency}", formatAmount(trade.cash, hidden, trade.currency, signed = true))
-                    ValueRow("业务日汇率", formatAmount(trade.fx_rate, false, digits = 4) +
+                    ValueRow(if (trade.currency == "CNY") "业务日汇率" else "业务日 ${trade.currency}/CNY", formatAmount(trade.fx_rate, false, digits = 4) +
                         if (trade.business_fx.status == "stale_fallback") " · 沿用历史参考汇率" else "")
                     ValueRow("人民币折算金额", formatAmount(trade.cash_cny, hidden, "CNY", signed = true))
                 }

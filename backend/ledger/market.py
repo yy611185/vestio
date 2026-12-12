@@ -13,13 +13,22 @@ from .db import Probe, Quote, now, utc
 CN = ZoneInfo("Asia/Shanghai")
 US = ZoneInfo("America/New_York")
 TARGETS = [
+    ("HK", "00700", "price", "HKD"),
     ("US", "AAPL", "price", "USD"),
     ("FUND", "270002", "nav", "CNY"),
     ("FUND", "270048", "nav", "CNY"),
     ("FUND", "000179", "nav", "CNY"),
     ("FUND", "000198", "money_yield", "CNY"),
+    ("FX", "HKD", "fx", "CNY"),
     ("FX", "USD", "fx", "CNY"),
 ]
+
+
+def product_target(product):
+    market = "US" if product.kind == "us_stock" else product.market
+    kind = {"us_stock": "price", "hk_stock": "price", "fund": "nav",
+            "qdii": "nav", "money": "money_yield"}[product.kind]
+    return market, product.code, kind, product.currency
 
 
 def decimal_json(response):
@@ -133,15 +142,27 @@ def pingzhongdata(client, code, kind):
     return number(row["y"]), None, t, t.date(), kind, "Eastmoney fund public series"
 
 
-def frankfurter(client):
+def hong_kong(client, code):
+    symbol = f"{int(code):04d}.HK"
+    meta = decimal_json(client.get(
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+        params={"range": "1d", "interval": "1d"},
+    ))["chart"]["result"][0]["meta"]
+    if meta["currency"] != "HKD" or meta["symbol"] != symbol:
+        raise ValueError("unexpected HK quote")
+    t = timestamp(meta["regularMarketTime"]).astimezone(ZoneInfo("Asia/Hong_Kong"))
+    return number(meta["regularMarketPrice"]), None, t, t.date(), "regular", "Yahoo Finance HK"
+
+
+def frankfurter(client, currency):
     row = decimal_json(client.get("https://api.frankfurter.dev/v1/latest",
-                                  params={"base": "USD", "symbols": "CNY"}))
+                                  params={"base": currency, "symbols": "CNY"}))
     t = daily(row["date"], ZoneInfo("Europe/Brussels"))
     return number(row["rates"]["CNY"]), None, t, t.date(), "daily_reference", "Frankfurter ECB"
 
 
-def currency_chart(client):
-    row = decimal_json(client.get("https://open.er-api.com/v6/latest/USD"))
+def currency_chart(client, currency):
+    row = decimal_json(client.get(f"https://open.er-api.com/v6/latest/{currency}"))
     if row["result"] != "success":
         raise ValueError("no FX result")
     t = timestamp(row["time_last_update_unix"])
@@ -154,17 +175,19 @@ def collect(target):
     with httpx.Client(timeout=8, transport=httpx.HTTPTransport(retries=1), follow_redirects=False, headers={
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
     }) as client:
-        if kind == "price":
+        if kind == "price" and market == "HK":
+            providers = [(hong_kong, (code,))]
+        elif kind == "price":
             providers = [(alpaca, (code,)), (yahoo, (code,)), (nasdaq_close, (code,))]
         elif kind == "fx":
-            providers = [(frankfurter, ()), (currency_chart, ())]
+            providers = [(frankfurter, (code,)), (currency_chart, (code,))]
         else:
             providers = [(eastmoney, (code, kind)), (pingzhongdata, (code, kind))]
         for provider, args in providers:
             try:
                 value, annualized, as_of, day, session, source, *coverage = provider(client, *args)
                 fetched = now()
-                local_today = fetched.astimezone(US if kind == "price" else CN).date()
+                local_today = fetched.astimezone(US if market == "US" else CN).date()
                 if day > local_today or utc(as_of) > fetched:
                     raise ValueError("observation is in the future")
                 return dict(market=market, code=code, kind=kind, currency=currency,

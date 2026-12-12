@@ -13,9 +13,10 @@
 | POST `/auth/redeem` | 已注册用户提交 `invite`，得到 `ledger_id`、`role` |
 | GET / POST `/ledgers` | 可访问账本列表或用 `name` 创建，返回 `id`、`owner_id`、`name`、`role` |
 | GET / POST `/ledgers/{id}/accounts` | 投资账户列表或新增，字段 `id`、`ledger_id`、`name`、`platform` |
+| GET `/fx?currency=HKD&day=2026-12-11` | 登录后查询不晚于业务日的最近参考汇率，支持 HKD、USD、CNY。未来日期返回 422，无记录时返回待估值 |
 | GET `/products` | 全局标的目录，字段 `id`、`market`、`code`、`name`、`kind`、`currency` |
-| POST `/ledgers/{id}/products` | 所有者登记标的，`kind` 为 `stock/fund/qdii/money`。美股指定市场和 USD，例如 NASDAQ，基金固定 FUND 和 CNY |
-| GET / POST `/ledgers/{id}/trades` | 查看流水或新增。GET 支持 `account_id`、`start`、`end`、`kind` |
+| POST `/ledgers/{id}/products` | 所有者登记标的，`kind` 为 `us_stock/hk_stock/fund/qdii/money`。美股指定市场和 USD，例如 NASDAQ，港股固定 HK 和 HKD，基金固定 FUND 和 CNY |
+| GET / POST `/ledgers/{id}/trades` | 查看流水或新增。GET 支持 `account_id`、`product_id`、`start`、`end`、`kind` |
 | PUT / DELETE `/ledgers/{id}/trades/{trade_id}` | 完整更正或删除。原、新账户与标的组合从最早受影响日期重算。重算中发现超卖时返回 422 并回滚 |
 | GET `/ledgers/{id}/portfolio` | 账本持仓，可传 `account_id`、`product_id` |
 | GET `/family/portfolio` | 本人和授权账本汇总，账本 ID 去重，返回只读角色 |
@@ -32,7 +33,7 @@
 
 三条接口均要求账本所有者权限。家人只读账本、家庭总览（`/family/import/...`）返回 403。POST 使用 `multipart/form-data`，字段 `file` 为单个 .xlsx，`skip_duplicates` 为可选布尔值，默认 false。超过 5 MB 返回 413，超过 2,000 条非空数据、文件损坏或表头不匹配返回 422。工作簿解压后限 64 MB。
 
-保留「交易导入」的表头和列序，从第 2 行填写。支持中文和下方英文枚举，业务日期支持 Excel 日期、`YYYY-MM-DD`、`YYYY/MM/DD`。数量及金额等高精度值建议以文本填写，禁用公式。账户以当前账本的平台和名称匹配，多个同名匹配时拒绝。标的以市场和代码匹配，已有标的沿用系统名称，新标的必须填写名称。美股市场必填，默认 USD，基金默认 FUND、CNY。基金短数字代码补足六位并提示核对。
+保留「交易导入」的表头和列序，从第 2 行填写。支持中文和下方英文枚举，业务日期支持 Excel 日期、`YYYY-MM-DD`、`YYYY/MM/DD`。数量及金额等高精度值建议以文本填写，禁用公式。账户以当前账本的平台和名称匹配，多个同名匹配时拒绝。标的以市场和代码匹配，已有标的沿用系统名称，新标的必须填写名称。美股市场必填，默认 USD，港股默认 HK、HKD，基金默认 FUND、CNY。基金短数字代码补足六位并提示核对。
 
 预检成功返回 200，包含 `can_commit`、`skip_duplicates`、`new_accounts`（platform、name）、`new_products`（kind、market、code、name、currency）及以下字段。
 
@@ -43,6 +44,10 @@
 仅无错误且有待写入行时允许提交。提交时重新检查，未通过返回 422，`detail` 含预检结果。成功在同一事务内建档、写入并从每个账户和标的组合最早受影响日期重算，返回 `created_accounts`、`created_products`、`imported_trades`、`skipped_duplicates`。任一步失败整批回滚。
 
 ## 流水录入
+
+股票的类别标识采用 `<市场>_stock`。旧请求和 Excel 中的 `stock` 仍可作为美股输入，响应统一为 `us_stock`。港股接受 HK、HKEX、SEHK、XHKG，代码为 1 至 5 位非零正整数，可带 .HK 后缀。市场及代码统一大写，港股固定返回 HK 和五位代码。同一标的跨账户复用 ID，每个账户各自核算 FIFO。
+
+港股和美股都支持期初、买入、卖出、现金分红、分红再投和拆股。买入费用进入批次成本，卖出收入扣除费用，净分红扣税费，再投建立新批次，拆股保持总成本。人民币已实现盈亏使用卖出业务日净收入减对应批次历史人民币成本。当前市值使用最近行情与汇率。交易返回 `business_fx`、`fx_rate`、`cash`、`cash_cny`、`realized`、`realized_cny`，CSV 和 Excel 交易表保留币种及这些金额。历史更正或删除后重建受影响的账户持仓与每日快照。
 
 业务日期限定为 1900-01-01 至上海当天。各类型共用 `account_id`、`product_id`、`date`、`kind`，可传 `note`。交易币种取标的币种。相同业务日期按服务器交易 ID 顺序处理。
 
@@ -63,7 +68,7 @@
 
 账户明细额外返回 `account_id`、`account_name`、`ledger_id`、`platform`、`average_cost`、`cost_method`、`lots`、`reinvestments`、`valuation`、`fx`、`public_yield`、`snapshot_ready`。批次包含 `trade_id`、`date`、`kind`、`quantity`、`cost`、`unit_cost`、`cost_cny`、`fx_rate`。普通公募和 QDII 的成本批次为合并后的平均成本池。
 
-`valuation` 和外币 `fx` 含 `value`、`source`、`currency`、`as_of`、`business_date`、`session`、`fetched_at`、`status`。货基公开指标采用 `public_yield.value` 万份收益及 `public_yield.annualized` 七日年化百分数。无同一业务日数据时采用最近一条有效历史记录，状态为 `stale_fallback`。当日探测失败也显示沿用。首次缺值为 `pending_valuation`。USD/CNY 采用业务日参考汇率，非报价日沿用最近历史参考值。
+`valuation` 和外币 `fx` 含 `value`、`source`、`currency`、`as_of`、`business_date`、`session`、`fetched_at`、`status`。货基公开指标采用 `public_yield.value` 万份收益及 `public_yield.annualized` 七日年化百分数。无同一业务日数据时采用最近一条有效历史记录，状态为 `stale_fallback`。当日探测失败也显示沿用。首次缺值为 `pending_valuation`。组合和家庭总览均以 `usd_cny` 和 `hkd_cny` 返回最新参考汇率。USD/CNY 和 HKD/CNY 采用业务日参考汇率，非报价日沿用最近历史参考值。
 
 新注册密码 8–128 位，需包含小写字母和数字。兼容旧用户登录，最少 8 位。沿用输入首尾空白清理。会话有效期 30 天，邀请 7 天且一次有效，禁止兑换自己的账本邀请。登录和注册分别按用户名每自然分钟最多 10 次，生产入口另有来源限流。429 表示请求过频。导出提供 ASCII filename 和中文 UTF-8 filename*。手填余额跨日显示沿用前值。
 

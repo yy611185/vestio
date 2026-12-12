@@ -96,7 +96,17 @@ else
   echo "[5/7] 已按 SKIP_BACKUP=1 跳过升级前备份..."
 fi
 
-echo "[6/7] 执行初始化任务并平滑更新服务..."
+# Old workers cannot replay us_stock. Quiesce them before changing existing rows.
+HAS_PRODUCTS="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT to_regclass('public.products') IS NOT NULL")"
+if [[ "${HAS_PRODUCTS}" == "t" ]]; then
+  LEGACY_STOCK="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT EXISTS (SELECT 1 FROM public.products WHERE kind = 'stock')")"
+  if [[ "${LEGACY_STOCK}" == "t" ]]; then
+    echo "检测到旧版美股类别，迁移前暂停旧 API 和行情任务。"
+    "${COMPOSE[@]}" stop api market
+  fi
+fi
+
+echo "[6/7] 执行初始化任务并更新服务..."
 "${COMPOSE[@]}" run --rm --no-deps init
 "${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 api
 "${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 web

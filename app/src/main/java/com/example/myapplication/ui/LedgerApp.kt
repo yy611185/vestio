@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -132,6 +133,9 @@ fun LedgerApp(
     BackHandler(page != Page.Assets && editor == null && !switching && !operation.busy) { page = Page.Assets }
 
     MyApplicationTheme(darkTheme = dark, redUp = redUp) {
+        val configuration = LocalConfiguration.current
+        val compact = configuration.screenWidthDp < 384 * configuration.fontScale
+        val showRecord = canRecord && ready && page == Page.Assets
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
@@ -148,6 +152,7 @@ fun LedgerApp(
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween) {
                             LedgerTextButton(onClick = onConnection, enabled = !operation.busy) { Text(modeLabel) }
+                            if (compact && showRecord) PrimaryButton(onClick = { editor = Editor() }) { Text("+ 记一笔") }
                             LedgerTextButton(onClick = { revision++ }, enabled = !loading && !operation.busy) { Text("刷新") }
                         }
                         if (loading || operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -177,7 +182,7 @@ fun LedgerApp(
                 }
             },
             floatingActionButton = {
-                if (canRecord && ready && page == Page.Assets) ExtendedFloatingActionButton(
+                if (!compact && showRecord) ExtendedFloatingActionButton(
                     shape = MaterialTheme.shapes.small,
                     text = { Text("记一笔") }, icon = { Text("+", style = MaterialTheme.typography.titleLarge) },
                     onClick = { editor = Editor() }, containerColor = MaterialTheme.colorScheme.primary,
@@ -189,12 +194,12 @@ fun LedgerApp(
                 if (data != null) key(context.ledgerId, page) {
                     val editTrade: (Editor) -> Unit = { if (ready) editor = it }
                     when (page) {
-                        Page.Assets -> AssetsPage(context, data.portfolio, data.accounts, hidden,
+                        Page.Assets -> AssetsPage(context, data.portfolio, data.accounts, hidden, compact,
                             dismissedAlerts = dismissedAlerts.toSet(),
                             onDismissAlert = { key -> if (key !in dismissedAlerts) dismissedAlerts = dismissedAlerts + key },
                             onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
                             onAddAccount = { if (ready) setup = Setup.Account }, onRedeem = { if (ready) setup = Setup.Invite })
-                        Page.Verify -> VerifyPage(data.portfolio, selectedProduct, hidden, context,
+                        Page.Verify -> VerifyPage(data.portfolio, data.trades, selectedProduct, hidden, context,
                             onSelect = { selectedProduct = it }, onEdit = editTrade)
                         Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden, onEdit = editTrade)
                         Page.Family -> FamilyPage(repository, context, data.contexts, data.accounts, data.grants,
@@ -243,10 +248,10 @@ fun LedgerApp(
                             null
                         }
                         Setup.Product -> {
-                            val stock = kind == AssetKind.stock
+                            val usStock = kind == AssetKind.us_stock
                             repository.addProduct(context, ProductInput(
-                                if (stock) values[2].uppercase(Locale.ROOT) else "FUND",
-                                values[1].uppercase(Locale.ROOT), values[0], kind, if (stock) "USD" else "CNY"))
+                                if (kind == AssetKind.hk_stock) "HK" else if (usStock) values[2].uppercase(Locale.ROOT) else "FUND",
+                                values[1].uppercase(Locale.ROOT), values[0], kind, if (kind == AssetKind.hk_stock) "HKD" else if (usStock) "USD" else "CNY"))
                             null
                         }
                         Setup.Ledger -> repository.createLedger(values.single()).let { LedgerContext(it.name, it.id, it.role) }
@@ -280,15 +285,16 @@ private fun SetupDialog(
         Setup.Invite -> "填写家人邀请码" to listOf("邀请码")
     }
     val values = remember(action) { mutableStateListOf(*Array(labels.size) { "" }) }
-    var kind by remember(action) { mutableStateOf(AssetKind.stock) }
+    var kind by remember(action) { mutableStateOf(AssetKind.us_stock) }
     var error by remember(action) { mutableStateOf<String?>(null) }
     AlertDialog(onDismissRequest = { if (!operation.busy) onDismiss() }, title = { Text(title) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (action == Setup.Product) {
                 Chips(AssetKind.entries, kind, { it.label }, { kind = it })
-                Meta(if (kind == AssetKind.stock) "币种 USD" else "FUND · CNY · 六位基金代码")
+                Meta(if (kind == AssetKind.hk_stock) "HK · HKD · 00700 或 0700.HK"
+                    else if (kind == AssetKind.us_stock) "币种 USD" else "FUND · CNY · 六位基金代码")
             }
-            val visible = if (action == Setup.Product && kind != AssetKind.stock) labels.take(2) else labels
+            val visible = if (action == Setup.Product && kind != AssetKind.us_stock) labels.take(2) else labels
             visible.forEachIndexed { index, label -> InputField(label, values[index], { values[index] = it }) }
             error?.let { StatusBanner(it, warn = true) }
             if (operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())

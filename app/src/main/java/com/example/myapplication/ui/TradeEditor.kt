@@ -17,6 +17,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
 import com.example.myapplication.ui.theme.NumericTextStyles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 import java.math.MathContext
 
@@ -76,8 +78,15 @@ internal fun TradeEditor(
     )
     val current = portfolio.positions.firstOrNull { it.product_id == product?.id }
         ?.accounts?.firstOrNull { it.account_id == accountId }
-    val fx = if (product != null && validBusinessDate(input.date) && input.date <= repository.today)
-        repository.previewFx(product.currency, input.date) else null
+    val currency = product?.currency
+    var fx by remember(repository, currency, input.date) { mutableStateOf<String?>(null) }
+    LaunchedEffect(repository, currency, input.date) {
+        if (currency != null && validBusinessDate(input.date) && input.date <= repository.today) {
+            fx = withContext(Dispatchers.IO) {
+                runCatching { repository.previewFx(currency, input.date) }.getOrNull()
+            }
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = { if (!operation.busy) onDismiss() }) {
         Column(
@@ -168,7 +177,7 @@ private fun TradePreview(input: TradeInput, product: Product?, current: AccountP
     }
     val rule = when (input.kind) {
         TradeKind.buy -> "原币成本计入费用，人民币按业务日汇率折算。"
-        TradeKind.sell -> if (product?.kind == AssetKind.stock) "净收入扣除费用，美股按 FIFO 消耗最早批次。"
+        TradeKind.sell -> if (product?.kind == AssetKind.us_stock || product?.kind == AssetKind.hk_stock) "净收入扣除费用，股票按 FIFO 消耗最早批次。"
             else "净收入扣除费用，卖出成本按加权平均成本核算。"
         TradeKind.dividend -> "净分红为原币分红扣除税费，按到账日汇率折算。"
         TradeKind.reinvest -> "净分红同时计入分红和再投资成本。"

@@ -91,7 +91,7 @@ class LedgerHttpTest {
         httpError(404, "账本不存在") { owner.portfolio(context.copy(ledgerId = Int.MAX_VALUE)) }
         val account = owner.addAccount(context, "长桥证券", "长桥")
         assertEquals(account, owner.accounts(context).single())
-        val stock = owner.addProduct(context, ProductInput("NASDAQ", "AAPL", "苹果", AssetKind.stock, "USD"))
+        val stock = owner.addProduct(context, ProductInput("NASDAQ", "AAPL", "苹果", AssetKind.us_stock, "USD"))
         val fund = owner.addProduct(context, ProductInput("FUND", "270002", "普通公募", AssetKind.fund, "CNY"))
         val qdii = owner.addProduct(context, ProductInput("FUND", "000179", "QDII", AssetKind.qdii, "CNY"))
         val money = owner.addProduct(context, ProductInput("FUND", "000198", "货币基金", AssetKind.money, "CNY"))
@@ -157,6 +157,14 @@ class LedgerHttpTest {
             assertTrue(workbook.contains("交易"))
             assertTrue(members.getValue("xl/worksheets/sheet2.xml").decodeToString().contains(precision))
         }
+
+        val hk = owner.addProduct(context, ProductInput("HK", "0700.HK", "腾讯", AssetKind.hk_stock, "HKD"))
+        assertEquals("00700", hk.code)
+        assertEquals("0.91", owner.previewFx("HKD", date))
+        owner.save(context, TradeInput(account.id, hk.id, date, TradeKind.buy, "2", "100"))
+        val hkReport = owner.portfolio(context)
+        assertEquals("0.91", hkReport.hkd_cny?.value)
+        assertEquals("fixture-hk", hkReport.positions.single { it.product_id == hk.id }.accounts.single().valuation.source)
 
         val oversell = sell.input.copy(quantity = "500")
         httpError(422) { owner.save(context, oversell, sell.id) }

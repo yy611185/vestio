@@ -23,7 +23,7 @@ class DemoLedgerRepository(override val today: String = timestamp("yyyy-MM-dd"))
         Account(5, 2, "配偶 · 支付宝", "支付宝")
     )
     private val catalog = mutableListOf(
-        Product(1, "NASDAQ", "AAPL", "苹果", stock, "USD"),
+        Product(1, "NASDAQ", "AAPL", "苹果", us_stock, "USD"),
         Product(2, "FUND", "270002", "广发稳健增长", fund, "CNY"),
         Product(3, "FUND", "000179", "广发美国房地产指数", qdii, "CNY"),
         Product(4, "FUND", "000198", "天弘余额宝", money, "CNY"),
@@ -64,15 +64,19 @@ class DemoLedgerRepository(override val today: String = timestamp("yyyy-MM-dd"))
         require(input.name.length in 1..120) { "请填写标的名称（最多 120 字）" }
         require(input.market.matches(Regex("[A-Z0-9._-]{1,24}")) &&
             input.code.matches(Regex("[A-Z0-9._-]{1,40}"))) { "请检查市场与标的代码" }
-        require(if (input.kind == stock) input.market !in setOf("FUND", "FX") && input.currency == "USD"
+        val hk = input.kind == hk_stock
+        val code = if (hk) input.code.removeSuffix(".HK").padStart(5, '0') else input.code
+        require(if (hk) input.market == "HK" && input.currency == "HKD" &&
+            input.code.matches(Regex("[0-9]{1,5}([.]HK)?")) && code != "00000"
+            else if (input.kind == us_stock) input.market !in setOf("FUND", "FX", "HK", "HKEX", "XHKG", "SEHK") && !input.code.endsWith(".HK") && input.currency == "USD"
             else input.market == "FUND" && input.currency == "CNY" && input.code.matches(Regex("[0-9]{6}"))) {
-            "美股使用证券市场及 USD，基金使用 FUND、六位代码及 CNY"
+            "港股使用 HK、数字代码及 HKD，美股使用证券市场及 USD，基金使用 FUND、六位代码及 CNY"
         }
-        catalog.firstOrNull { it.market == input.market && it.code == input.code }?.let {
+        catalog.firstOrNull { it.market == input.market && it.code == code }?.let {
             require(it.kind == input.kind && it.currency == input.currency) { "标的类别或币种与已有记录不同" }
             return it
         }
-        return Product(catalog.maxOf { it.id } + 1, input.market, input.code, input.name, input.kind, input.currency)
+        return Product(catalog.maxOf { it.id } + 1, input.market, code, input.name, input.kind, input.currency)
             .also { catalog += it }
     }
 
@@ -159,7 +163,7 @@ class DemoLedgerRepository(override val today: String = timestamp("yyyy-MM-dd"))
             ledgerIds(context),
             Totals(combined.cost_cny, combined.market_value_cny, sum(known)!!,
                 combined.realized_cny, combined.unrealized_cny, combined.dividends_cny, combined.total_pnl_cny),
-            businessFx("USD", today, live = true), positions
+            businessFx("USD", today, live = true), positions, businessFx("HKD", today, live = true)
         )
     }
 
@@ -215,6 +219,7 @@ private fun timestamp(pattern: String, date: Date = Date()) = SimpleDateFormat(p
 private fun businessFx(currency: String, date: String, live: Boolean = false): Quote {
     if (currency == "CNY") return Quote("1", "CNY", "CNY")
     val value = when {
+        currency == "HKD" -> if (live || date >= "2026-12-01") "0.9250" else "0.9100"
         live -> "7.2480"
         date < "2026-11-01" -> "7.1860"
         date < "2026-12-01" -> "7.2110"
@@ -231,7 +236,7 @@ private fun valuation(product: Product, day: String, lastMoney: Entry?): Quote =
         minOf(day, "2026-12-05"), "正式净值", "${minOf(day, "2026-12-06")}T08:00:00+08:00", "stale_fallback")
     4 -> Quote(lastMoney?.input?.balance, "manual", "CNY", lastMoney?.input?.date,
         lastMoney?.input?.date, "平台校对", lastMoney?.recordedAt)
-    else -> Quote(null, null, "CNY", status = "pending_valuation")
+    else -> Quote(null, null, product.currency, status = "pending_valuation")
 }
 
 private fun replay(account: Account, product: Product, entries: List<Entry>, day: String): Replay {
@@ -335,7 +340,7 @@ private fun replay(account: Account, product: Product, entries: List<Entry>, day
     val position = AccountPosition(
         account.id, account.name, account.ledger_id, account.platform, metrics,
         quantity.takeIf { it.signum() > 0 }?.let { quotient(cost, it).wire() },
-        when (product.kind) { stock -> "fifo"; money -> "manual_balance"; else -> "weighted_average" },
+        when (product.kind) { us_stock, hk_stock -> "fifo"; money -> "manual_balance"; else -> "weighted_average" },
         lots.map { Lot(it.entry.id, it.entry.input.date, it.kind, it.quantity.wire(), it.cost.wire(),
             quotient(it.cost, it.quantity).wire(), (it.cost * it.rate).wire(), it.rate.wire()) },
         reinvestments, quote, liveFx,

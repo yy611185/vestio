@@ -23,6 +23,9 @@ class RemoteLedgerRepository(private val api: LedgerApi) : LedgerRepository {
     override fun addAccount(context: LedgerContext, name: String, platform: String) =
         api.addAccount(ledgerId(context), name, platform)
 
+    override fun previewFx(currency: String, date: String) =
+        if (currency == "CNY") "1" else api.previewFx(currency, date)
+
     override fun products() = api.products()
     override fun addProduct(context: LedgerContext, input: ProductInput) = api.addProduct(ledgerId(context), input)
     override fun portfolio(context: LedgerContext, accountId: Int?) = api.portfolio(context.ledgerId, accountId)

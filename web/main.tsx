@@ -161,7 +161,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
         </section>}
         {view === 0 && report.data && <Overview key={context} report={report.data} accounts={accounts} hidden={hidden} toggleHidden={toggleHidden}
           open={openProduct} update={canRecord ? record : undefined} />}
-        {view === 1 && report.data && <Detail positions={report.data.positions} selected={productId} select={setProductId}
+        {view === 1 && report.data && <Detail client={client} version={version} positions={report.data.positions} selected={productId} select={setProductId}
           hidden={hidden} record={canRecord ? record : undefined} />}
         {view === 2 && accountReady && ledgers.data && <Trades key={context} client={client} ledgers={scopedLedgers} accounts={accounts}
           products={products.data ?? []} owner={canRecord} hidden={hidden} version={version}

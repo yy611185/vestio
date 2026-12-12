@@ -26,15 +26,17 @@ import java.math.RoundingMode
 @Composable
 internal fun AssetsPage(
     context: LedgerContext, portfolio: Portfolio, accounts: List<Account>,
-    hidden: Boolean, dismissedAlerts: Set<String> = emptySet(), onDismissAlert: (String) -> Unit = {},
+    hidden: Boolean, compact: Boolean, dismissedAlerts: Set<String> = emptySet(), onDismissAlert: (String) -> Unit = {},
     onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
     onAddAccount: () -> Unit, onRedeem: () -> Unit
 ) {
     var platform by rememberSaveable { mutableStateOf<String?>(null) }
     val platforms = listOf(null) + accounts.map { it.platform }.distinct()
-    val visible = remember(portfolio, platform) {
+    var category by rememberSaveable { mutableStateOf<AssetKind?>(null) }
+    val visible = remember(portfolio, platform, category) {
+        val positions = portfolio.positions.filter { category == null || category == it.kind }
         val selected = platform
-        if (selected == null) portfolio.positions else portfolio.positions.mapNotNull { position ->
+        if (selected == null) positions else positions.mapNotNull { position ->
             val slices = position.accounts.filter { it.platform == selected }
             if (slices.isEmpty()) null else position.copy(accounts = slices, metrics = sumMetrics(slices.map { it.metrics }))
         }
@@ -47,10 +49,10 @@ internal fun AssetsPage(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (compact) 16.dp else 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { Hero(portfolio, hidden, onPrivacy) }
+        item { Hero(portfolio, hidden, compact, onPrivacy) }
         items(anomalies, key = { "status-${it.product_id}" }) { position ->
             val pending = position.accounts.any { it.valuation.value == null || it.fx.value == null }
             val key = alertKey(position)
@@ -60,12 +62,13 @@ internal fun AssetsPage(
         item {
             Column {
                 SectionTitle("持仓")
+                Chips(listOf(null) + AssetKind.entries, category, { it?.label ?: "全部类别" }, { category = it })
                 Chips(platforms, platform, { it ?: "全部平台" }, { platform = it })
             }
         }
         if (visible.isEmpty()) item {
             LedgerCard {
-                Text(if (platform == null) "这个账本还没有持仓" else "这个平台还没有持仓")
+                Text(if (category != null) "当前筛选下没有持仓" else if (platform == null) "这个账本还没有持仓" else "这个平台还没有持仓")
                 if (platform == null && context.permits(LedgerAction.Record)) {
                     LedgerTextButton(onClick = { onEdit(Editor(TradeKind.opening)) }) { Text("录入第一笔期初持仓") }
                     LedgerTextButton(onClick = onAddAccount) { Text("添加投资账户") }
@@ -155,7 +158,7 @@ private fun pnlPercent(values: Metrics): String? {
 }
 
 @Composable
-private fun Hero(portfolio: Portfolio, hidden: Boolean, onPrivacy: () -> Unit) {
+private fun Hero(portfolio: Portfolio, hidden: Boolean, compact: Boolean, onPrivacy: () -> Unit) {
     val colors = LocalLedgerColors.current
     val totals = portfolio.totals
     val known = totals.market_value_cny ?: totals.known_market_value_cny
@@ -178,14 +181,27 @@ private fun Hero(portfolio: Portfolio, hidden: Boolean, onPrivacy: () -> Unit) {
         NumberText(formatAmount(known, hidden, "CNY"), NumericTextStyles.Hero, MaterialTheme.colorScheme.onSurface)
         val fx = portfolio.usd_cny
         Meta("USD/CNY ${formatAmount(fx.value, false, digits = 4)} · ${fx.business_date ?: "等待参考汇率"}", secondary)
+        portfolio.hkd_cny?.let { rate ->
+            Meta("HKD/CNY ${formatAmount(rate.value, false, digits = 4)} · ${rate.business_date ?: "—"} · ${rate.label}", secondary)
+        }
         HorizontalDivider(color = colors.heroDivider)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("未实现盈亏" to totals.unrealized_cny, "已实现盈亏" to totals.realized_cny,
-                "累计净分红" to totals.dividends_cny).forEach { (label, value) ->
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Meta(label, secondary)
-                    NumberText(formatAmount(value, hidden, "CNY", signed = true), NumericTextStyles.Meta,
+        val summary = listOf("未实现盈亏" to totals.unrealized_cny, "已实现盈亏" to totals.realized_cny,
+            "累计净分红" to totals.dividends_cny)
+        if (compact) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                summary.forEach { (label, value) ->
+                    ValueRow(label, formatAmount(value, hidden, "CNY", signed = true),
                         if (hidden) Color.Unspecified else pnlColor(value))
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                summary.forEach { (label, value) ->
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Meta(label, secondary)
+                        NumberText(formatAmount(value, hidden, "CNY", signed = true), NumericTextStyles.Meta,
+                            if (hidden) Color.Unspecified else pnlColor(value))
+                    }
                 }
             }
         }
@@ -217,7 +233,8 @@ private fun Hero(portfolio: Portfolio, hidden: Boolean, onPrivacy: () -> Unit) {
 @Composable
 private fun AssetTag(kind: AssetKind) {
     val label = when (kind) {
-        AssetKind.stock -> "美股"
+        AssetKind.us_stock -> "美股"
+        AssetKind.hk_stock -> "港股"
         AssetKind.fund -> "公募"
         AssetKind.qdii -> "QDII"
         AssetKind.money -> "货基"
@@ -229,13 +246,18 @@ private fun AssetTag(kind: AssetKind) {
 }
 
 private fun assetColor(kind: AssetKind, colors: LedgerExtendedColors): Color = when (kind) {
-    AssetKind.stock -> colors.stock
+    AssetKind.us_stock -> colors.usStock
+    AssetKind.hk_stock -> colors.hkStock
     AssetKind.fund -> colors.fund
     AssetKind.qdii -> colors.qdii
     AssetKind.money -> colors.money
 }
 
-internal fun priceDigits(kind: AssetKind) = if (kind == AssetKind.fund || kind == AssetKind.qdii) 4 else 2
+internal fun priceDigits(kind: AssetKind) = when (kind) {
+    AssetKind.fund, AssetKind.qdii -> 4
+    AssetKind.hk_stock -> 3
+    else -> 2
+}
 
 @Composable
 internal fun pnlColor(amount: String?): Color {

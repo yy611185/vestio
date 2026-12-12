@@ -6,7 +6,7 @@
   --hero-divider: #F0F2F5; --warn-stripe: #F59E0B;
   --red: #E53935; --red-bg: #FEF2F2; --green: #00A870; --green-bg: #ECFDF5;
   --warn: #B45309; --warn-bg: #FFFBF2; --info: #1668FF; --info-bg: #EEF3FF;
-  --stock: #3B82F6; --fund: #F59E0B; --qdii: #8B5CF6; --money: #10B981;
+  --us_stock: #3B82F6; --fund: #F59E0B; --qdii: #8B5CF6; --money: #10B981;
   --gain: var(--red); --gain-bg: var(--red-bg); --loss: var(--green); --loss-bg: var(--green-bg);
   --sidebar: 216px;
   font-family: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -24,7 +24,7 @@
 }
 :root[data-pnl-scheme="us"] { --gain: var(--green); --gain-bg: var(--green-bg); --loss: var(--red); --loss-bg: var(--red-bg); }
 * { box-sizing: border-box; }
-body { margin: 0; }
+body { margin: 0; overflow-wrap: anywhere; }
 button, input, textarea, select { font: inherit; color: inherit; }
 input, textarea, select { border: 1px solid var(--border); background: var(--surface); }
 button { background: var(--subtle); border: 0; border-radius: 8px; padding: 7px 13px; cursor: pointer; font-weight: 600; }
@@ -59,6 +59,12 @@ main { max-width: 1470px; margin: auto; padding: 23px 24px 36px; display: grid; 
 .page-heading { min-height: 40px; margin-bottom: 2px; }
 .actions, .quote-line, .legend, .platforms { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .split { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.split > button, .split > .badge { flex: none; }
+.actions > label { max-width: 100%; }
+.history article { display: grid; grid-template-columns: minmax(200px, 1fr) 3fr; align-items: start; gap: 10px; border-top: 1px solid var(--border); padding-top: 12px; }
+.history small { margin-top: 4px; }
+.history .metrics { display: flex; flex-wrap: wrap; }
+.history .metrics > div { flex: 1 0 auto; min-width: min(100%, 115px); max-width: 100%; }
 .hero { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; display: grid; gap: 12px; min-width: 0; }
 .hero p, .legend { color: var(--secondary); }
 .hero .split { align-items: center; }
@@ -67,7 +73,8 @@ main { max-width: 1470px; margin: auto; padding: 23px 24px 36px; display: grid; 
 .hero .metrics { padding-top: 14px; border-top: 1px solid var(--hero-divider); }
 .hero .metrics dd { font-size: 18px; }
 .allocation { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: var(--subtle); }
-.stock { background: var(--stock); }
+.hk_stock { background: #0E7490; }
+.us_stock { background: var(--us_stock); }
 .fund { background: var(--fund); }
 .qdii { background: var(--qdii); }
 .money { background: var(--money); }
@@ -75,6 +82,8 @@ main { max-width: 1470px; margin: auto; padding: 23px 24px 36px; display: grid; 
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .legend i { width: 8px; height: 8px; border-radius: 2px; }
 .panel, .subpanel, dialog { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; min-width: 0; }
+/* Keep the intrinsic width of cost tables inside their scroll container. */
+.panel, .subpanel, .hero, label, fieldset, .settings { grid-template-columns: minmax(0, 1fr); }
 .panel, .subpanel { display: grid; align-content: start; gap: 12px; }
 .subpanel { background: var(--subtle); border-radius: 10px; }
 .empty { min-height: 100px; place-content: center; color: var(--secondary); }
@@ -120,7 +129,7 @@ main { max-width: 1470px; margin: auto; padding: 23px 24px 36px; display: grid; 
 .link { text-align: left; background: transparent; padding: 0; border: 0; border-radius: 4px; color: var(--soft-ink); }
 .asset-name { font-size: 17px; color: var(--ink); }
 .table-wrap { display: block; overflow: auto; max-width: 100%; padding: 0; }
-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+table { overflow-wrap: normal; width: 100%; border-collapse: collapse; font-size: 13.5px; }
 td, th { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { background: var(--subtle); color: var(--secondary); white-space: nowrap; font-weight: 600; }
 td:not(:first-child) { min-width: 100px; }
@@ -147,16 +156,22 @@ dialog::backdrop { background: #0B0D118c; }
 .auth-card code { overflow-wrap: anywhere; }
 @media (max-width: 1023px) {
   :root { --sidebar: 165px; }
-  .bento { grid-template-columns: 1fr; }
+  .bento { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 767px) {
+  input, textarea, select { font-size: 16px; }
+  .panel > .split:not(.holding-header), .grant-list li { flex-wrap: wrap; }
+  .history article { grid-template-columns: minmax(0, 1fr); }
+  .hero .metrics, .holding .metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 122px), 1fr)); }
   .sidebar { display: none; }
   .workspace { margin-left: 0; }
   main { padding: 16px 14px 88px; }
   .top-inner { padding: 8px 12px; min-height: 55px; flex-wrap: wrap; }
   .top-inner button { font-size: 12px; padding: 6px 8px; }
   .top-inner .actions { gap: 5px; }
-  .ledger-switch { max-width: 160px; }
+  .top-inner .actions:first-child { flex: 1; flex-wrap: nowrap; }
+  .top-inner .top-actions { margin-left: auto; }
+  .ledger-switch { max-width: 160px; font-size: 14px; }
   .mobile-brand { display: grid; width: auto; height: auto; background: none; color: var(--ink); line-height: 1.15; font-size: 16px; font-weight: 700; }
   .mobile-brand small { font-size: 10px; font-weight: 500; }
   .mobile-nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; z-index: 4; inset: auto 0 0; background: var(--surface); border-top: 1px solid var(--border); padding: 5px 8px max(5px, env(safe-area-inset-bottom)); }
@@ -168,6 +183,8 @@ dialog::backdrop { background: #0B0D118c; }
   dialog { margin: auto 0 0; width: 100%; height: auto; max-height: 90dvh; padding: 16px; border-radius: 12px 12px 0 0; }
 }
 @media (max-width: 380px) {
+  .top-inner .actions:first-child { flex-basis: 140px; }
+  .metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr)); }
   .hero, .panel { padding: 12px; }
   .panel.table-wrap { padding: 0; }
   .hero .metrics dd, .holding .metrics dd { font-size: 14px; }

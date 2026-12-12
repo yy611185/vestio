@@ -37,7 +37,7 @@ export function AccountSelect({ accounts, all, value, onChange }: {
 export function Maintenance({ client, path, mode, onDone }: {
   client: Client; path: string; mode: 'account' | 'product' | 'ledger'; onDone: (ledgerId?: number) => void
 }) {
-  const [kind, setKind] = useState('stock')
+  const [kind, setKind] = useState('us_stock')
   return <Form onSave={async data => {
     const name = field(data, 'name')
     if (mode === 'ledger') {
@@ -47,8 +47,8 @@ export function Maintenance({ client, path, mode, onDone }: {
     }
     if (mode === 'account') await client.request(path + '/accounts', 'POST', { name, platform: field(data, 'platform') })
     if (mode === 'product') await client.request(path + '/products', 'POST', {
-      name, kind, code: field(data, 'code').toUpperCase(), market: kind === 'stock' ? field(data, 'market').toUpperCase() : 'FUND',
-      currency: kind === 'stock' ? 'USD' : 'CNY',
+      name, kind, code: field(data, 'code').toUpperCase(), market: kind === 'hk_stock' ? 'HK' : kind === 'us_stock' ? field(data, 'market').toUpperCase() : 'FUND',
+      currency: kind === 'hk_stock' ? 'HKD' : kind === 'us_stock' ? 'USD' : 'CNY',
     })
     onDone()
   }}>
@@ -58,10 +58,10 @@ export function Maintenance({ client, path, mode, onDone }: {
       <label>资产类别<select value={kind} onChange={e => setKind(e.target.value)}>
         {Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
-      {kind === 'stock' && <Input name="market" label="证券市场" defaultValue="NASDAQ" required pattern={'[A-Za-z0-9._\\-]+'} maxLength={24} />}
-      <Input key={kind} name="code" label={kind === 'stock' ? '证券代码' : '六位基金份额代码'} required
-        pattern={kind === 'stock' ? '[A-Za-z0-9._\\-]+' : '[0-9]{6}'} maxLength={kind === 'stock' ? 40 : 6} />
-      <p className="muted">{kind === 'stock' ? '原币 USD' : 'FUND 市场 · 原币 CNY'}</p>
+      {kind === 'us_stock' && <Input name="market" label="证券市场" defaultValue="NASDAQ" required pattern={'[A-Za-z0-9._\\-]+'} maxLength={24} />}
+      <Input key={kind} name="code" label={kind === 'hk_stock' ? '港股代码（00700 或 0700.HK）' : kind === 'us_stock' ? '证券代码' : '六位基金份额代码'} required
+        pattern={kind === 'hk_stock' ? '[0-9]{1,5}([.][Hh][Kk])?' : kind === 'us_stock' ? '[A-Za-z0-9._\\-]+' : '[0-9]{6}'} maxLength={kind === 'us_stock' ? 40 : kind === 'hk_stock' ? 8 : 6} />
+      <p className="muted">{kind === 'us_stock' ? '原币 USD' : kind === 'hk_stock' ? 'HK 市场 · 原币 HKD' : 'FUND 市场 · 原币 CNY'}</p>
     </>}
   </Form>
 }
@@ -74,13 +74,13 @@ const fields: Record<TradeKind, DecimalField[]> = {
   dividend: ['amount', 'fee'], reinvest: ['amount', 'quantity', 'fee'], split: ['ratio'], money_update: ['balance', 'income'],
 }
 const allowed = (product?: Product) => (Object.keys(fields) as TradeKind[]).filter(kind =>
-  product?.kind === 'money' ? kind === 'money_update' : kind !== 'money_update' && (kind !== 'split' || product?.kind === 'stock'))
+  product?.kind === 'money' ? kind === 'money_update' : kind !== 'money_update' && (kind !== 'split' || product?.kind === 'us_stock' || product?.kind === 'hk_stock'))
 export interface TradeSeed { productId?: number; accountId?: number; trade?: Trade; kind?: TradeKind }
 const validDecimal = new RegExp('^' + exactPattern + '$')
 const previewHints: Record<TradeKind, string> = {
   opening: '期初份额和成本将记为后续交易的成本起点。',
   buy: '买入费用计入成本。',
-  sell: '卖出费用从收入扣除。美股按 FIFO 消耗最早批次。',
+  sell: '卖出费用从收入扣除。股票按 FIFO 消耗最早批次。',
   dividend: '税费从分红总额扣除。',
   reinvest: '净分红会同时计入分红收益和新增份额的成本。',
   split: '拆股调整份额和单位成本，持仓总成本保持不变。',
@@ -102,17 +102,17 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   const [date, setDate] = useState(trade?.date ?? today())
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [historicFx, setHistoricFx] = useState<{ key: string; value: string | null }>()
-  const historicKey = product?.currency === 'USD' && date && date < today() ? date : ''
+  const historicKey = product && product.currency !== 'CNY' && date && date < today() ? product.currency + date : ''
   useEffect(() => {
     if (!historicKey) return
     const controller = new AbortController()
-    client.request<Trade[]>(path + '/trades' + query({ start: historicKey, end: historicKey }), 'GET', undefined, controller.signal).then(rows => {
-      if (!controller.signal.aborted) setHistoricFx({ key: historicKey, value: rows.find(row => row.currency === 'USD' && row.fx_rate != null)?.fx_rate ?? null })
+    client.request<{ value: string | null }>('/fx' + query({ currency: product?.currency, day: date }), 'GET', undefined, controller.signal).then(rate => {
+      if (!controller.signal.aborted) setHistoricFx({ key: historicKey, value: rate.value })
     }).catch(() => {
       if (!controller.signal.aborted) setHistoricFx({ key: historicKey, value: null })
     })
     return () => controller.abort()
-  }, [client, path, historicKey])
+  }, [client, product?.currency, date, historicKey])
   const raw = (name: DecimalField) => inputs[kind + name] ?? (trade?.kind === kind ? trade[name] ?? '' : '')
   const parsed = (name: DecimalField) => validDecimal.test(raw(name)) ? new Exact(raw(name)) : null
   const quantity = parsed('quantity')
@@ -123,8 +123,8 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
     kind === 'sell' ? quantity && price && quantity.times(price).minus(fee) :
     kind === 'dividend' || kind === 'reinvest' ? amount?.minus(fee) ?? null :
     kind === 'opening' ? (openingMode === 'amount' ? amount : quantity && price && quantity.times(price))?.plus(fee) ?? null : null
-  const fx = product?.currency === 'CNY' ? '1' : date === trade?.date && trade.currency === product?.currency ? trade.fx_rate :
-    date === today() ? report.usd_cny.value : historicFx?.key === historicKey ? historicFx?.value : null
+  const fx = product?.currency === 'CNY' ? '1' : date === today() ? (product?.currency === 'HKD' ? report.hkd_cny : report.usd_cny)?.value : historicFx?.key === historicKey ? historicFx?.value :
+    date === trade?.date && trade.currency === product?.currency ? trade.fx_rate : null
   const position = report.positions.find(row => String(row.product_id) === productId)?.accounts.find(row => String(row.account_id) === accountId)
   const ratio = parsed('ratio')
   const splitPreview = kind === 'split' && !trade && date === today() && ratio?.gt(0) && position?.quantity != null

@@ -55,16 +55,40 @@ class AccountInput(NameInput):
     platform: Name
 
 
+HK_MARKETS = {"HK", "HKEX", "SEHK", "XHKG"}
+
+
+def hk_identity(market, code):
+    match = re.fullmatch(r"([0-9]{1,5})(?:[.]HK)?", code)
+    if market not in HK_MARKETS or not match or not int(match[1]):
+        raise ValueError("港股使用 HK 市场和 1 至 5 位数字代码，例如 00700 或 0700.HK")
+    return "HK", match[1].zfill(5)
+
+
 class ProductInput(NameInput):
-    kind: Literal["stock", "fund", "qdii", "money"]
+    kind: Literal["us_stock", "hk_stock", "fund", "qdii", "money"]
     market: Annotated[str, Field(min_length=1, max_length=24, pattern=r"^[A-Z0-9._-]+$")]
     code: Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[A-Z0-9._-]+$")]
-    currency: Literal["USD", "CNY"]
+    currency: Literal["USD", "HKD", "CNY"]
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def legacy_stock(cls, value):
+        return "us_stock" if value == "stock" else value
+
+    @field_validator("market", "code", mode="before")
+    @classmethod
+    def normalize_symbol(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def identity(self):
-        if self.kind == "stock":
-            if self.market in {"FUND", "FX"} or self.currency != "USD":
+        if self.kind == "hk_stock":
+            self.market, self.code = hk_identity(self.market, self.code)
+            if self.currency != "HKD":
+                raise ValueError("港股原币须为 HKD")
+        elif self.kind == "us_stock":
+            if self.market in {"FUND", "FX"} | HK_MARKETS or self.code.endswith(".HK") or self.currency != "USD":
                 raise ValueError("美股需指定证券市场及 USD")
         elif self.market != "FUND" or self.currency != "CNY" or not re.fullmatch(r"[0-9]{6}", self.code):
             raise ValueError("基金使用 FUND 市场、六位份额类别代码及 CNY")
@@ -132,7 +156,7 @@ def validated_trade(data, product):
     if data.date > today():
         raise ValueError("业务日期不能在未来")
     if (product.kind == "money") != (data.kind == "money_update") or (
-        data.kind == "split" and product.kind != "stock"
+        data.kind == "split" and product.kind not in {"us_stock", "hk_stock"}
     ):
         raise ValueError("此标的不支持该交易类型")
     return dict(**data.model_dump(), currency=product.currency)

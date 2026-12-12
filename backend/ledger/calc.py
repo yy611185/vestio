@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from sqlalchemy import delete, select
 
 from .db import Account, Product, Snapshot, Trade, now
-from .market import CN, latest
+from .market import CN, latest, product_target
 
 ZERO = Decimal(0)
 ONE = Decimal(1)
@@ -141,8 +141,7 @@ def calculate(db, product, trades, day, live, rates, on_oversell):
         value = balance
         cost = cost_cny = balance
     else:
-        valuation = latest(db, "US" if product.kind == "stock" else product.market, product.code,
-                           "price" if product.kind == "stock" else "nav", day, live=live)
+        valuation = latest(db, *product_target(product)[:3], day, live=live)
         value = convert(quantity, valuation["value"])
     value_cny = convert(value, rate["value"]) if value is not None else None
     unrealized = value - cost if value is not None else None
@@ -154,7 +153,7 @@ def calculate(db, product, trades, day, live, rates, on_oversell):
                 total_pnl_cny=add(realized_cny, unrealized_cny, dividends_cny),
                 average_cost=cost / quantity if quantity else None, valuation=valuation,
                 fx=rate, public_yield=public_yield, reinvestments=reinvestments, money_income=income if last_money else None,
-                cost_method={"stock": "fifo", "fund": "weighted_average", "qdii": "weighted_average",
+                cost_method={"us_stock": "fifo", "hk_stock": "fifo", "fund": "weighted_average", "qdii": "weighted_average",
                              "money": "manual_balance"}[product.kind],
                 lots=[dict(**vars(lot), cost_cny=lot.cost_cny, unit_cost=lot.cost / lot.quantity)
                       for lot in lots]), rows
@@ -225,7 +224,8 @@ def portfolio(db, ledger_ids, account_id=None, product_id=None):
         totals = {field: add(*(position[field] for position in positions)) for field in FIELDS if field.endswith("_cny")}
         totals["known_market_value_cny"] = add(*(a["market_value_cny"] or ZERO
                                                   for accounts in products.values() for a in accounts))
-        return dict(ledger_ids=ledger_ids, positions=positions, totals=totals, usd_cny=fx(db, "USD", day, True))
+        return dict(ledger_ids=ledger_ids, positions=positions, totals=totals, usd_cny=fx(db, "USD", day, True),
+                    hkd_cny=fx(db, "HKD", day, True))
 
 
 
