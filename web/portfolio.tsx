@@ -27,7 +27,7 @@ function ReturnBadge({ cost, pnl }: { cost: string; pnl: string }) {
   return <span className={'return' + (rate.gt(0) ? ' gain' : rate.lt(0) ? ' loss' : '')}
     title="未实现收益率" aria-label={'未实现收益率 ' + label}>{label}</span>
 }
-const priceDigits = (kind: AssetKind) => kind === 'hk_stock' ? 3 : kind === 'fund' || kind === 'qdii' ? 4 : 2
+export const priceDigits = (kind: AssetKind) => kind === 'hk_stock' ? 3 : kind === 'fund' || kind === 'qdii' ? 4 : 2
 const kinds = Object.keys(assetLabels) as AssetKind[]
 function Distribution({ portfolio }: { portfolio: Portfolio }) {
   const amounts = kinds.map(kind => portfolio.positions.filter(p => p.kind === kind).flatMap(p => p.accounts)

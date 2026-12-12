@@ -33,8 +33,9 @@ def exercise(browser, origin, root, invite):
     expect(page.locator(".sidebar .brand")).to_contain_text("维序")
     expect(page.locator(".sidebar small")).to_have_text("Vestio")
     page.locator(".sidebar").get_by_text("交易历史").click()
-    entry = page.get_by_role("button", name="批量导入")
-    entry.click()
+    add_btn = page.get_by_role("button", name="＋ 新增", exact=True)
+    add_btn.click()
+    page.get_by_role("menuitem", name="批量导入").click()
     with page.expect_download() as event:
         page.get_by_text("下载专属 Excel 模板").click()
     download = event.value
@@ -61,11 +62,17 @@ def exercise(browser, origin, root, invite):
         page.screenshot(path=os.environ["VESTIO_SCREENSHOT"])
     page.get_by_text("确认导入").click()
     expect(page.get_by_text("已导入 1 笔交易", exact=False)).to_be_visible()
+    expect(page.locator(".trade-card")).to_have_count(1)
+    expect(page.locator(".trade-card")).to_contain_text("海外基金")
+    expect(page.locator(".trade-card")).to_contain_text("长期")
+    page.get_by_role("button", name="紧凑对账表", exact=True).click()
     expect(page.locator("tbody tr")).to_have_count(1)
     expect(page.locator("tbody")).to_contain_text("长期 / 海外基金")
+    page.get_by_role("button", name="Bento 卡片", exact=True).click()
     page.locator(".sidebar").get_by_text("资产总览").click()
     expect(page.locator("main")).to_contain_text("海外基金")
     page.locator(".sidebar").get_by_text("家庭与导出").click()
+    entry = page.get_by_role("button", name="批量导入")
     entry.click()
     # Importing both buys again would cover this sale. Skipping them must block it.
     for col, value in enumerate(["测试平台", "长期", "QDII", "", "014978", "海外基金", "",
@@ -84,8 +91,12 @@ def exercise(browser, origin, root, invite):
     page.locator(".ledger-switch").select_option("family")
     expect(page.locator("main")).to_contain_text("当前为只读视角")
     expect(entry).to_have_count(0)
+    expect(add_btn).to_have_count(0)
     page.locator(".mobile-nav").get_by_text("历史").click()
     expect(entry).to_have_count(0)
+    expect(add_btn).to_have_count(0)
+    expect(page.locator(".trade-card")).to_have_count(1)
+    expect(page.locator(".trade-actions")).to_have_count(0)
 
     token = page.evaluate("JSON.parse(sessionStorage.getItem('wealth.auth')).access_token")
     api = origin + "/api/v1"
@@ -100,16 +111,22 @@ def exercise(browser, origin, root, invite):
     for label in ("历史", "家庭"):
         page.locator(".mobile-nav").get_by_text(label).click()
         expect(entry).to_have_count(0)
+        expect(add_btn).to_have_count(0)
+        if label == "历史":
+            expect(page.locator(".trade-card")).to_have_count(1)
+            expect(page.locator(".trade-actions")).to_have_count(0)
     assert not errors, errors
     print("Vestio Chrome E2E passed: brand, template, preview, duplicate skip, commit, refresh, permissions")
 
 
-def main(exercise=exercise):
+def main(exercise=exercise, seed=None):
     with TemporaryDirectory() as directory, socket.socket() as sock:
         root = Path(directory)
         app = create_app("sqlite:///" + (root / "ledger.db").as_posix())
         with app.state.sessions() as db, write(db):
             invite = issue(db, None)["invite"]
+            if seed:
+                seed(db)
         app.mount("/", StaticFiles(directory=Path(__file__).resolve().parents[2] / "web/dist", html=True))
         sock.bind(("127.0.0.1", 0))
         origin = "http://127.0.0.1:" + str(sock.getsockname()[1])

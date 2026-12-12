@@ -61,7 +61,7 @@ internal fun AssetsPage(
                         }
                     }
                     if (onValue != null) LedgerTextButton(onClick = onValue, enabled = !valuing) {
-                        Text(if (valuing) "估值中…" else "立即估值")
+                        Text(if (valuing) "估值中…" else "估值")
                     }
                 }
                 if (portfolio.positions.isNotEmpty()) {

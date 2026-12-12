@@ -9,6 +9,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
 import com.example.myapplication.ui.theme.*
@@ -22,13 +23,14 @@ private enum class TradeFilter(val label: String, vararg val kinds: TradeKind) {
 @Composable
 internal fun TradesPage(
     trades: List<Trade>, accounts: List<Account>, products: List<Product>,
-    context: LedgerContext, hidden: Boolean, closed: List<Position>,
+    context: LedgerContext, hidden: Boolean, compact: Boolean, closed: List<Position>,
     initialClosed: Boolean = false, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit
 ) {
     var filter by rememberSaveable { mutableStateOf(TradeFilter.All) }
     var accountId by rememberSaveable { mutableStateOf<Int?>(null) }
     var showClosed by rememberSaveable(initialClosed) { mutableStateOf(initialClosed) }
     var productId by rememberSaveable { mutableStateOf<Int?>(null) }
+    val bottomPadding = if (!compact && context.permits(LedgerAction.Record)) 92.dp else 16.dp
     val visible = trades.filter {
         (productId == null || it.input.product_id == productId) &&
             (filter == TradeFilter.All || it.input.kind in filter.kinds) &&
@@ -44,7 +46,8 @@ internal fun TradesPage(
                 { if (it) "已清仓标的 · ${closed.size}" else "全部交易" }, { showClosed = it })
         }
         if (showClosed) {
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (closed.isEmpty()) item { Meta("暂无已清仓标的") }
                 items(closed, key = { it.product_id }) { p ->
                     LedgerCard {
@@ -67,7 +70,7 @@ internal fun TradesPage(
             }
             return@Column
         }
-        TradeList(visible, context, hidden, accountNames, productNames, onEdit) {
+        TradeList(visible, context, hidden, bottomPadding, accountNames, productNames, onInspect, onEdit) {
             Chips(TradeFilter.entries, filter, { it.label }, { filter = it })
             Chips(listOf(null) + accounts.map { it.id }, accountId, { accountNames[it] ?: "全部账户" }, { accountId = it })
             val ids = trades.map { it.input.product_id }.distinct().sortedByDescending { it == productId }
@@ -87,17 +90,21 @@ internal fun HistoryAmounts(amount: Metrics, hidden: Boolean) {
 
 @Composable
 private fun TradeList(
-    visible: List<Trade>, context: LedgerContext, hidden: Boolean, accountNames: Map<Int, String>,
-    productNames: Map<Int, Product>, onEdit: (Editor) -> Unit, filters: @Composable () -> Unit
+    visible: List<Trade>, context: LedgerContext, hidden: Boolean, bottomPadding: androidx.compose.ui.unit.Dp,
+    accountNames: Map<Int, String>, productNames: Map<Int, Product>, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
+    filters: @Composable () -> Unit
 ) {
     val colors = LocalLedgerColors.current
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Column { filters() } }
         if (visible.isEmpty()) item { LedgerCard { Text("此筛选范围内暂无交易") } }
         items(visible, key = { it.id }) { trade ->
             val input = trade.input
             val product = productNames[input.product_id]
+            val note = input.note.trim()
+            val longNote = note.length > 36
+            var expanded by rememberSaveable(note) { mutableStateOf(false) }
             LedgerCard {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -107,27 +114,70 @@ private fun TradeList(
                         else -> MaterialTheme.colorScheme.onPrimaryContainer to MaterialTheme.colorScheme.primaryContainer
                     }
                     Badge(input.kind.label, ink, bg)
-                    Column(Modifier.weight(1f)) {
-                        SectionTitle(listOfNotNull(product?.code, product?.name).joinToString("  "))
-                        Meta("${accountNames[input.account_id].orEmpty()} · ${input.date}")
+                    Spacer(Modifier.weight(1f))
+                    when (input.kind) {
+                        TradeKind.sell -> Column(horizontalAlignment = Alignment.End) {
+                            Meta("人民币已实现盈亏")
+                            NumberText(
+                                formatAmount(trade.realized_cny, hidden, "CNY", signed = true),
+                                NumericTextStyles.Body,
+                                if (hidden) Color.Unspecified else pnlColor(trade.realized_cny)
+                            )
+                        }
+                        TradeKind.split -> Badge("${formatQuantity(input.ratio ?: "0", hidden)}×", colors.warn, colors.warnBg)
+                        TradeKind.money_update -> NumberText(formatAmount(input.balance, hidden, trade.currency), NumericTextStyles.Body)
+                        else -> NumberText(
+                            formatAmount(trade.cash_cny ?: trade.cash, hidden, if (trade.cash_cny != null) "CNY" else trade.currency),
+                            NumericTextStyles.Body
+                        )
                     }
-                    if (context.permits(LedgerAction.Correct)) LedgerTextButton(onClick = { onEdit(Editor(trade = trade)) }) { Text("更正") }
                 }
-                input.quantity?.let { ValueRow("份额", formatQuantity(it, hidden)) }
-                input.price?.let { ValueRow("原币单价", formatAmount(it, hidden, trade.currency, digits = priceDigits(product?.kind ?: AssetKind.us_stock))) }
-                input.ratio?.let { ValueRow("拆股比例", formatQuantity(it, hidden)) }
+                SectionTitle(product?.name ?: "标的 #${input.product_id}")
+                Meta(listOfNotNull(product?.code, accountNames[input.account_id], input.date).joinToString(" · "))
+                input.quantity?.let { qty ->
+                    val priceText = input.price?.let {
+                        " · ${formatAmount(it, hidden, trade.currency, digits = priceDigits(product?.kind ?: AssetKind.us_stock))}"
+                    }.orEmpty()
+                    ValueRow("份额 · 单价", formatQuantity(qty, hidden) + " 份" + priceText)
+                }
+                input.ratio?.let { ValueRow("拆股比例", formatQuantity(it, hidden) + " 倍") }
                 input.balance?.let { ValueRow("平台余额", formatAmount(it, hidden, trade.currency)) }
+                input.income?.let {
+                    ValueRow(if (input.income_mode == "incremental") "新增收益" else "累计收益",
+                        formatAmount(it, hidden, trade.currency, signed = true))
+                }
                 if (input.kind != TradeKind.split && input.kind != TradeKind.money_update) {
                     ValueRow("费用 / 税费", formatAmount(input.fee, hidden, trade.currency))
                 }
-                if (trade.cash != null) {
-                    ValueRow("原币发生额 · ${trade.currency}", formatAmount(trade.cash, hidden, trade.currency, signed = true))
-                    ValueRow(if (trade.currency == "CNY") "业务日汇率" else "业务日 ${trade.currency}/CNY", formatAmount(trade.fx_rate, false, digits = 4) +
-                        if (trade.business_fx.status == "stale_fallback") " · 沿用历史参考汇率" else "")
-                    ValueRow("人民币折算金额", formatAmount(trade.cash_cny, hidden, "CNY", signed = true))
+                if (trade.cash != null && input.kind != TradeKind.money_update) {
+                    val label = if (input.kind == TradeKind.reinvest) "净再投金额" else "原币发生额"
+                    ValueRow("$label · ${trade.currency}", formatAmount(trade.cash, hidden, trade.currency, signed = true))
+                    if (trade.currency != "CNY") {
+                        ValueRow("业务日 ${trade.currency}/CNY", formatAmount(trade.fx_rate, hidden, digits = 4) +
+                            if (trade.business_fx.status == "stale_fallback") " · 沿用" else "")
+                    }
+                    ValueRow("人民币折算", formatAmount(trade.cash_cny, hidden, "CNY", signed = true))
                 }
-                if (input.kind == TradeKind.sell) ValueRow("人民币已实现盈亏",
-                    formatAmount(trade.realized_cny, hidden, "CNY", signed = true), if (hidden) Color.Unspecified else pnlColor(trade.realized_cny))
+                if (note.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            note,
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = NumericTextStyles.Meta,
+                            maxLines = if (longNote && !expanded) 1 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (longNote) LedgerTextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起" else "展开")
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    LedgerTextButton(onClick = { onInspect(input.product_id) }) { Text("查看详情") }
+                    if (context.permits(LedgerAction.Correct)) LedgerTextButton(onClick = { onEdit(Editor(trade = trade)) }) { Text("更正") }
+                }
             }
         }
     }

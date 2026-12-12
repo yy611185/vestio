@@ -69,6 +69,7 @@ fun LedgerApp(
     var selectedProduct by rememberSaveable { mutableStateOf<Int?>(null) }
     var dismissedAlerts by rememberSaveable { mutableStateOf(listOf<String>()) }
     var switching by rememberSaveable { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var setup by rememberSaveable { mutableStateOf<Setup?>(null) }
     var editor by remember { mutableStateOf<Editor?>(null) }
     var revision by remember { mutableIntStateOf(0) }
@@ -125,6 +126,7 @@ fun LedgerApp(
         selectedExplicitly = true
         selectedProduct = null
         switching = false
+        adding = false
     }
     fun handleFailure(error: Exception, show: (String) -> Unit) {
         if (error is LedgerHttpException && error.status == 401) onExpired()
@@ -159,12 +161,12 @@ fun LedgerApp(
             valuing = false
         }
     }
-    BackHandler(page != Page.Assets && editor == null && !switching && !operation.busy) { page = Page.Assets }
+    BackHandler(page != Page.Assets && editor == null && !switching && !adding && !operation.busy) { page = Page.Assets }
 
     MyApplicationTheme(darkTheme = dark, redUp = redUp) {
         val configuration = LocalConfiguration.current
         val compact = configuration.screenWidthDp < 384 * configuration.fontScale
-        val showRecord = canRecord && ready && page == Page.Assets
+        val showAdd = canRecord && ready && (page == Page.Assets || page == Page.Trades)
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
@@ -191,9 +193,9 @@ fun LedgerApp(
                                     Badge(visibleAlerts.size.toString(), colors.warn, colors.warnBg)
                                 }
                             }
-                            if (compact && showRecord) PrimaryButton(
-                                onClick = { editor = Editor() }, contentPadding = PaddingValues(horizontal = 10.dp)
-                            ) { Text("+ 记一笔") }
+                            if (compact && showAdd) PrimaryButton(
+                                onClick = { adding = true }, contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) { Text("+ 新增") }
                             LedgerTextButton(onClick = { revision++ }, enabled = !loading && !operation.busy) { Text("刷新") }
                         }
                         if (loading || operation.busy || valuing) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -223,10 +225,10 @@ fun LedgerApp(
                 }
             },
             floatingActionButton = {
-                if (!compact && showRecord) ExtendedFloatingActionButton(
+                if (!compact && showAdd) ExtendedFloatingActionButton(
                     shape = MaterialTheme.shapes.small,
-                    text = { Text("记一笔") }, icon = { Text("+", style = MaterialTheme.typography.titleLarge) },
-                    onClick = { editor = Editor() }, containerColor = MaterialTheme.colorScheme.primary,
+                    text = { Text("新增") }, icon = { Text("+", style = MaterialTheme.typography.titleLarge) },
+                    onClick = { adding = true }, containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             }
@@ -242,7 +244,7 @@ fun LedgerApp(
                         Page.Verify -> VerifyPage(data.portfolio, data.trades, selectedProduct, hidden, context,
                             onSelect = { selectedProduct = it }, onEdit = editTrade)
                         Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden,
-                            data.portfolio.closed_positions, initialClosed = historyClosed, onInspect = ::inspect, onEdit = editTrade)
+                            compact, data.portfolio.closed_positions, initialClosed = historyClosed, onInspect = ::inspect, onEdit = editTrade)
                         Page.Family -> FamilyPage(repository, context, data.contexts, data.accounts, data.grants,
                             dark, redUp, hidden, { dark = it }, { redUp = it }, { hidden = it },
                             ::switchTo, owner, onChange = { revision++ }, notify = { notice = it },
@@ -260,6 +262,28 @@ fun LedgerApp(
             restore = { dismissedAlerts = dismissedAlerts - alerts.map { it.key }.toSet() },
             inspect = ::inspect, close = { showAlerts = false }
         )
+        if (adding && canRecord) ModalBottomSheet(
+            onDismissRequest = { adding = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 18.dp)) {
+                SectionTitle("新增")
+                listOf(
+                    Triple("记一笔", "记录买入、卖出、分红或货基更新") { editor = Editor() },
+                    Triple("新增标的", "登记美股、港股、基金或货基") { setup = Setup.Product },
+                    Triple("新增账户", "添加券商或基金平台账户") { setup = Setup.Account },
+                    Triple("新增账本", "创建独立的投资账本") { setup = Setup.Ledger }
+                ).forEachIndexed { index, (label, subtitle, act) ->
+                    ListItem(
+                        headlineContent = { Text(label) },
+                        supportingContent = { Text(subtitle) },
+                        modifier = Modifier.fillMaxWidth().clickable { adding = false; act() },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface)
+                    )
+                    if (index < 3) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        }
         if (switching) ModalBottomSheet(onDismissRequest = { switching = false }) {
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 18.dp)) {
                 SectionTitle("切换账本")

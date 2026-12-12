@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade } from './api'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade, type TradeKind } from './api'
 import { AccountSelect, field, Form, Input } from './forms'
-import { errorText, money, numberText, sourceLabel, tradeLabels } from './format'
+import { errorText, money, numberText, sign, sourceLabel, tradeLabels } from './format'
 import { useTrades } from './use-trades'
-import { AssetTag, Metrics, Pnl, Status } from './portfolio'
+import { AssetTag, Metrics, Pnl, priceDigits, Status } from './portfolio'
 
 export function useResource<T>(client: Client, path: string | null, version = 0): { data?: T; error?: string } {
   const [state, setState] = useState<{ path: string; version: number; data?: T; error?: string }>()
@@ -52,6 +52,75 @@ function DateFilters({ start, end, onStart, onEnd }: { start: string; end: strin
   return <><Input type="date" name="start" label="起始日期" value={start} onChange={e => onStart(e.target.value)} />
     <Input type="date" name="end" label="结束日期" value={end} onChange={e => onEnd(e.target.value)} /></>
 }
+function tradeTone(kind: TradeKind) {
+  if (kind === 'sell' || kind === 'split') return 'badge warn'
+  if (kind === 'dividend' || kind === 'reinvest') return 'badge info'
+  return 'badge'
+}
+function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit, remove }: {
+  trade: Trade; account?: Account; product?: Product; owner: boolean; hidden: boolean
+  open: (id: number) => void; edit: (trade: Trade) => void; remove: (trade: Trade) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const note = t.note?.trim() ?? ''
+  const longNote = note.length > 36
+  const digits = p ? priceDigits(p.kind) : t.currency === 'HKD' ? 3 : t.currency === 'USD' ? 2 : 4
+  const realizedDir = hidden ? 0 : sign(t.realized_cny)
+  const headline = t.kind === 'sell'
+    ? <span className={'return' + (realizedDir > 0 ? ' gain' : realizedDir < 0 ? ' loss' : '')}><small>人民币已实现盈亏</small>{money(t.realized_cny, hidden, 'CNY', true)}</span>
+    : t.kind === 'split'
+      ? <span className="badge">拆股 {numberText(t.ratio, hidden)}×</span>
+      : t.kind === 'money_update'
+        ? <strong className="trade-headline">{money(t.balance, hidden, t.currency)}</strong>
+        : <strong className="trade-headline">{t.cash_cny != null ? money(t.cash_cny, hidden) : money(t.cash ?? t.amount, hidden, t.currency)}</strong>
+  const metrics: [string, ReactNode][] = t.kind === 'split'
+    ? [['拆股比例', numberText(t.ratio, hidden) + ' 倍'], ['币种', t.currency], ['业务日期', t.date]]
+    : t.kind === 'money_update'
+      ? [['平台余额', money(t.balance, hidden, t.currency)],
+         [t.income_mode === 'incremental' ? '新增收益' : '累计收益', money(t.income, hidden, t.currency)],
+         ['收益折算', money(t.cash_cny, hidden)]]
+      : [
+          [t.kind === 'reinvest' ? '净再投金额' : '原币发生额', <>{money(t.cash ?? t.amount, hidden, t.currency)}
+            {t.quantity != null && <small>{numberText(t.quantity, hidden)} 份{t.price != null ? ' · ' + money(t.price, hidden, t.currency, false, digits) : ''}</small>}</>],
+          ['人民币折算', money(t.cash_cny, hidden)],
+          ['费用 / 税费', <>{money(t.fee, hidden, t.currency)}
+            {t.currency !== 'CNY' && <small>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)}</small>}</>],
+        ]
+  const showFx = t.currency !== 'CNY' && t.kind !== 'split' && t.kind !== 'money_update'
+  return <article className="panel trade-card">
+    <div className="split trade-header">
+      <div>
+        <div className="trade-title">
+          <span className={tradeTone(t.kind)}>{tradeLabels[t.kind]}</span>
+          <button type="button" className="link asset-name" onClick={() => open(t.product_id)}>{p?.name ?? ('标的 #' + t.product_id)}</button>
+        </div>
+        <small className="security-meta">
+          {p && <AssetTag kind={p.kind} />}
+          {p?.code && <span>{p.code}</span>}
+          <span>· {t.date} · {a ? `${a.platform} / ${a.name}` : `账户 ${t.account_id}`}</span>
+        </small>
+      </div>
+      {headline}
+    </div>
+    <Metrics items={metrics} />
+    {(showFx || note || owner) && <div className="trade-footer">
+      <div className="trade-meta">
+        {showFx && <div className="quote-line">
+          <Status quote={t.business_fx} />
+          <span>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)} · {sourceLabel(t.business_fx)} · {t.business_fx.business_date ?? '—'}</span>
+        </div>}
+        {note && <div className="trade-note-row">
+          <p className={'trade-note' + (longNote && !expanded ? ' clamped' : '')} title={longNote && !expanded ? note : undefined}>{note}</p>
+          {longNote && <button type="button" className="link note-toggle" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '展开'}</button>}
+        </div>}
+      </div>
+      {owner && <div className="actions trade-actions">
+        <button type="button" onClick={() => edit(t)}>更正</button>
+        <button type="button" className="danger" onClick={() => remove(t)}>删除</button>
+      </div>}
+    </div>}
+  </article>
+}
 export function Trades({ report, open, initialClosed = false, client, ledgers, accounts, products, owner, hidden, version, edit, remove }: {
   report?: Portfolio; open: (id: number) => void; initialClosed?: boolean
   client: Client; ledgers: Ledger[]; accounts: Account[]; products: Product[]; owner: boolean; hidden: boolean; version: number
@@ -63,6 +132,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const [end, setEnd] = useState('')
   const [product, setProduct] = useState('')
   const [showClosed, setShowClosed] = useState(initialClosed)
+  const [compact, setCompact] = useState(() => !window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.historyLayout') === 'table')
   const selector = useRef<HTMLSelectElement>(null)
   const closed = report?.closed_positions ?? []
   const held = new Set(report?.positions.map(p => p.product_id))
@@ -71,9 +141,17 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const paths = ledgers.filter(l => !account || accounts.some(a => a.ledger_id === l.id && String(a.id) === account)).map(l => ledgerPath(l.id) + '/trades' + filters)
   const current = useTrades(client, paths, version)
   return <>
-    <div className="segments">
-      <button aria-pressed={!showClosed} onClick={() => setShowClosed(false)}>全部交易记录</button>
-      <button aria-pressed={showClosed} onClick={() => setShowClosed(true)}>已清仓标的 · {closed.length}</button>
+    <div className="split history-bar">
+      <div className="segments">
+        <button aria-pressed={!showClosed} onClick={() => setShowClosed(false)}>全部交易记录</button>
+        <button aria-pressed={showClosed} onClick={() => setShowClosed(true)}>已清仓标的 · {closed.length}</button>
+      </div>
+      {!showClosed && <div className="segments" aria-label="交易历史布局">
+        {[false, true].map(value => <button key={String(value)} aria-pressed={compact === value} onClick={() => {
+          setCompact(value)
+          if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.historyLayout', value ? 'table' : 'cards')
+        }}>{value ? '紧凑对账表' : 'Bento 卡片'}</button>)}
+      </div>}
     </div>
     {showClosed ? <div className="bento">
       {!closed.length && <p className="panel empty">暂无已清仓标的</p>}
@@ -113,7 +191,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
       </select></label>
     </section>
     {current?.error ? <p className="banner error" role="alert">{current.error}</p> : !current?.rows ? <p role="status">正在加载流水…</p> :
-      !current.rows.length ? <div className="panel empty">没有符合筛选条件的交易</div> :
+      !current.rows.length ? <div className="panel empty">没有符合筛选条件的交易</div> : compact ?
       <div className="table-wrap panel"><table><thead><tr>
         <th>业务日期</th><th>账户 / 标的</th><th>交易类型</th><th>原币金额 / 费用</th><th>业务日汇率</th><th>人民币折算</th><th>人民币已实现盈亏</th>{owner && <th>操作</th>}
       </tr></thead><tbody>{current.rows.map(t => {
@@ -122,7 +200,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         return <tr key={t.id}><td className="date-cell">{t.date}</td>
           <td>{a?.name ?? t.account_id} / {p?.name ?? t.product_id}<small>{p?.code} {t.note}</small></td>
           <td>{tradeLabels[t.kind]}{t.quantity != null && <small>{numberText(t.quantity, hidden)} 份</small>}
-            {t.ratio != null && <small>拆股 {numberText(t.ratio, false)} 倍</small>}</td>
+            {t.ratio != null && <small>拆股 {numberText(t.ratio, hidden)} 倍</small>}</td>
           <td>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}
             <small>费用 {money(t.fee, hidden, t.currency)}</small>
             {t.kind === 'money_update' && <small>{t.income_mode === 'incremental' ? '新增收益' : '累计收益'} {money(t.income, hidden, t.currency)}</small>}</td>
@@ -131,7 +209,11 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
           <td>{t.kind === 'sell' ? <Pnl value={t.realized_cny} hidden={hidden} /> : '—'}</td>
           {owner && <td><div className="actions"><button onClick={() => edit(t)}>更正</button><button className="danger" onClick={() => remove(t)}>删除</button></div></td>}
         </tr>
-      })}</tbody></table></div>}
+      })}</tbody></table></div> :
+      <div className="bento">{current.rows.map(t => <TradeCard key={t.id} trade={t}
+        account={accounts.find(item => item.id === t.account_id)}
+        product={products.find(item => item.id === t.product_id)}
+        owner={owner} hidden={hidden} open={open} edit={edit} remove={remove} />)}</div>}
     </>}
   </>
 }

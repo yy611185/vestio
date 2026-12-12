@@ -33,6 +33,73 @@ function Dialog({ title, close, children, locked }: { locked?: boolean; title: s
     {children}
   </dialog>
 }
+function AddMenu({ canRecord, onSelect }: {
+  canRecord: boolean; onSelect: (action: 'trade' | 'import' | 'product' | 'account' | 'ledger') => void
+}) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const items = () => Array.from(wrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled') ?? [])
+  const fromEnd = useRef(false)
+  useEffect(() => {
+    if (!open) return
+    const options = items()
+    options[fromEnd.current ? options.length - 1 : 0]?.focus()
+    fromEnd.current = false
+    const onPointer = (e: PointerEvent) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        trigger.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey) }
+  }, [open])
+  const pick = (action: 'trade' | 'import' | 'product' | 'account' | 'ledger') => {
+    trigger.current?.focus()
+    setOpen(false)
+    onSelect(action)
+  }
+  return <div className="menu-wrap" ref={wrap}
+    onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false) }}
+    onKeyDown={e => {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+      if (!open && (e.key === 'Home' || e.key === 'End')) return
+      e.preventDefault()
+      if (!open) {
+        fromEnd.current = e.key === 'ArrowUp'
+        setOpen(true)
+        return
+      }
+      const options = items()
+      const index = options.indexOf(document.activeElement as HTMLButtonElement)
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1 :
+        e.key === 'ArrowUp' ? (index <= 0 ? options.length - 1 : index - 1) : (index + 1) % options.length
+      options[next]?.focus()
+    }}>
+    <button ref={trigger} type="button" className="primary" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}>＋ 新增</button>
+    {open && <div className="action-menu" role="menu" aria-label="新增操作">
+      <button type="button" role="menuitem" disabled={!canRecord} onClick={() => pick('trade')}>
+        <strong>记一笔</strong><small>买入、卖出、分红或货基更新</small>
+      </button>
+      <button type="button" role="menuitem" onClick={() => pick('import')}>
+        <strong>批量导入</strong><small>通过 Excel 模板导入交易</small>
+      </button>
+      <hr />
+      <button type="button" role="menuitem" onClick={() => pick('product')}>
+        <strong>新增标的</strong><small>美股、港股、基金或货基</small>
+      </button>
+      <button type="button" role="menuitem" onClick={() => pick('account')}>
+        <strong>新增账户</strong><small>添加券商或基金平台账户</small>
+      </button>
+      <button type="button" role="menuitem" onClick={() => pick('ledger')}>
+        <strong>新增账本</strong><small>创建独立投资账本</small>
+      </button>
+    </div>}
+  </div>
+}
 function App() {
   useEffect(() => { localStorage.removeItem('wealth.auth') }, [])
   const [auth, setAuth] = useState(readAuth)
@@ -156,7 +223,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
   </button>)
   return <div className="layout">
     <aside className="sidebar"><div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><div>维序<small>Vestio</small></div></div>
-      <nav aria-label="主导航">{nav(false)}</nav>{canRecord && <button className="primary sidebar-record" onClick={() => record()}>＋ 记一笔</button>}</aside>
+      <nav aria-label="主导航">{nav(false)}</nav></aside>
     <div className="workspace">
       <header className="topbar"><div className="top-inner">
         <div className="actions"><span className="mobile-brand">维序<small>Vestio</small></span>
@@ -174,15 +241,15 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
             {!!alerts.visible.length && <span className="badge warn">{alerts.visible.length}</span>}
           </button>
           <button onClick={() => setDrawer({ type: 'settings' })} title={auth.username}>设置</button>
-          {canRecord && <button className="primary" onClick={() => record()}>＋ 记一笔</button>}
         </div>
       </div></header>
       <main>
-        <div className="split page-heading"><h1>{tabs[view].title}</h1>{owner && view === 2 && <button onClick={openImport}>批量导入</button>}{owner && view === 0 && <div className="actions">
-          <button onClick={() => setDrawer({ type: 'ledger' })}>新增账本</button>
-          <button onClick={() => setDrawer({ type: 'account' })}>新增账户</button>
-          <button onClick={() => setDrawer({ type: 'product' })}>新增标的</button>
-          <button onClick={startValuation} disabled={busy} aria-busy={busy}>{busy ? '估值中…' : '立即估值'}</button>
+        <div className="split page-heading"><h1>{tabs[view].title}</h1>{owner && <div className={'actions' + (view === 0 ? ' heading-pair' : '')}>
+          <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={action => {
+            if (action === 'trade') record()
+            else setDrawer({ type: action })
+          }} />
+          {view === 0 && <button onClick={startValuation} disabled={busy} aria-busy={busy}>{busy ? '估值中…' : '估值'}</button>}
         </div>}</div>
         {readonly && <div className="banner info">{family ? '家庭总览 · 汇总本人及获授权的账本，当前为只读视角。' : '家人账本 · 你拥有只读查看权限。'}</div>}
         {message && <p className="banner info" role="status">{message}</p>}
