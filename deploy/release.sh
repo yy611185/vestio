@@ -56,8 +56,9 @@ fi
 COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.prod.yml)
 
 cleanup() {
-  if [[ -n "${LOGGED_IN_GHCR:-}" ]]; then
-    docker logout ghcr.io >/dev/null 2>&1 || true
+  if [[ -n "${TEMP_DOCKER_CONFIG:-}" ]]; then
+    rm -f -- "${TEMP_DOCKER_CONFIG}/config.json"
+    rmdir -- "${TEMP_DOCKER_CONFIG}" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
@@ -68,8 +69,10 @@ echo "[1/7] 校验 Compose 配置..."
 if [[ -n "${GHCR_TOKEN:-}" ]]; then
   : "${GHCR_USERNAME:?使用 GHCR_TOKEN 时必须同时提供 GHCR_USERNAME}"
   echo "[2/7] 登录 GHCR..."
+  TEMP_DOCKER_CONFIG="$(mktemp -d)"
+  chmod 700 "${TEMP_DOCKER_CONFIG}"
+  export DOCKER_CONFIG="${TEMP_DOCKER_CONFIG}"
   printf '%s\n' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin >/dev/null
-  LOGGED_IN_GHCR=1
   unset GHCR_TOKEN
 else
   echo "[2/7] 未传入 GHCR_TOKEN，将复用本机 Docker 凭据..."
@@ -82,10 +85,10 @@ echo "[4/7] 确保 PostgreSQL 就绪..."
 "${COMPOSE[@]}" up -d --no-build --wait --wait-timeout 120 db
 
 if [[ "${SKIP_BACKUP}" != "1" ]]; then
-  HAS_TRADES="$("${COMPOSE[@]}" exec -T db psql -U ledger -d ledger -tAc "SELECT COALESCE(to_regclass('public.trades')::text, '')" 2>/dev/null | tr -d '[:space:]' || true)"
+  HAS_TRADES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT COALESCE(to_regclass('public.trades')::text, '')" | tr -d '[:space:]')"
   if [[ -n "${HAS_TRADES}" ]]; then
     echo "[5/7] 检测到现有业务表，执行升级前数据库备份..."
-    "${COMPOSE[@]}" run --rm --no-deps backup backup --out-dir /backups
+    "${COMPOSE[@]}" run --rm --no-deps backup backup --out-dir /backups --keep-days 0
   else
     echo "[5/7] 检测到首次空库，跳过升级前备份..."
   fi
@@ -94,9 +97,11 @@ else
 fi
 
 echo "[6/7] 执行初始化任务并平滑更新服务..."
-"${COMPOSE[@]}" up --no-build --force-recreate --exit-code-from init init
-"${COMPOSE[@]}" up -d --no-build --wait --wait-timeout 120 --remove-orphans api web caddy
-"${COMPOSE[@]}" up -d --no-build market backup
+"${COMPOSE[@]}" run --rm --no-deps init
+"${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 api
+"${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 web
+"${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 caddy
+"${COMPOSE[@]}" up -d --no-build --no-deps market backup
 
 echo "[7/7] 核验服务健康状态..."
 HEALTH_BODY="$("${COMPOSE[@]}" exec -T web wget -qO- http://127.0.0.1:8080/api/v1/health)"
@@ -121,9 +126,6 @@ IMAGE_PREFIX=${IMAGE_PREFIX}
 IMAGE_TAG=${IMAGE_TAG}
 DEPLOYED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF
-
-# 清理 7 天前的悬空旧镜像层，保护小磁盘容量，同时保留近期已打标镜像便于快速回滚
-docker image prune -f --filter "until=168h" >/dev/null 2>&1 || true
 
 "${COMPOSE[@]}" ps
 echo "发布完成：${IMAGE_TAG}"

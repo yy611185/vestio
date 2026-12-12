@@ -133,7 +133,7 @@ GitHub Actions 会在约 1.5~3 分钟内自动完成：
 1. 跑通后端 `pytest` 与前端 `npm run build && npm test`；
 2. 构建并推送 4 个精简镜像（`backend`、`backup`、`web`、`caddy`）到私有 GHCR；
 3. 同步 Compose 清单和 `deploy/release.sh` 到香港服务器；
-4. 在服务器自动执行 **配置校验 → 拉镜像 → 升级前 `pg_dump` 备份 → `init` 建表/索引 → 等待 `api` 与 `web` 健康 → 启动 `market` / `backup` → 健康检查 → 清理 7 天前悬空旧镜像**。
+4. 在服务器自动执行 **配置校验 → 拉镜像 → 升级前 `pg_dump` 备份 → `init` 建表/索引 → 等待 `api` 与 `web` 健康 → 启动 `market` / `backup` → 健康检查**。脚本不会自动清理全机镜像。
 
 ### 首次新装完成后的初始化邀请码
 如果是全新空库首次通过 CI 部署成功，登录服务器执行一次以下命令生成首个注册邀请码：
