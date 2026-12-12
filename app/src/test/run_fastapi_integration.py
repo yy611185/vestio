@@ -73,7 +73,7 @@ def run_tests(app):
                 "LEDGER_ANDROID_TEST_INVITE": invite,
             }
             command = ["cmd.exe", "/c", "gradlew.bat"] if os.name == "nt" else ["./gradlew"]
-            return subprocess.call(command + ["testDebugUnitTest", "assembleDebug"], cwd=ROOT, env=env)
+            return subprocess.call(command + ["testDebugUnitTest"], cwd=ROOT, env=env)
         finally:
             server.should_exit = True
             thread.join(timeout=10)

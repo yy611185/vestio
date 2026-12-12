@@ -2,12 +2,14 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import math
 import os
 import secrets
 from datetime import date, timedelta
 from threading import Thread
 from urllib.parse import quote
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -15,14 +17,14 @@ from openpyxl import Workbook
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, or_, select
+from sqlalchemy import func, delete, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .imports import ImportPlan
 from .workbook import read_upload, template
 from .calc import fx, portfolio, rebuild, replay, today, trades_for, wire
-from .db import Account, AuthWindow, initialize, Grant, Invite, Ledger, Login, Product, Snapshot, Trade, User, ValuationJob, database, now, utc, write
-from .schema import AccountInput, Credentials, InviteCode, NameInput, ProductInput, Register, TradeInput, validated_trade
+from .db import Audit, Heartbeat, Receipt, Account, AuthWindow, initialize, Grant, Invite, Ledger, Login, Product, Snapshot, Trade, User, ValuationJob, database, now, utc, write
+from .schema import PasswordChange, AccountInput, Credentials, InviteCode, NameInput, ProductInput, Register, TradeInput, validated_trade
 
 router = APIRouter(prefix="/api/v1")
 bearer = HTTPBearer(auto_error=False)
@@ -58,16 +60,22 @@ def authenticate(token: HTTPAuthorizationCredentials | None = Depends(bearer), d
 UID = Depends(authenticate)
 
 
-def session_token(db, user):
+def audit(db, uid, action, ledger_id=None, **details):
+    db.add(Audit(user_id=uid, action=action, ledger_id=ledger_id, details=wire(details)))
+
+
+def session_token(db, user, request):
     token = secrets.token_urlsafe(32)
-    db.add(Login(digest=digest(token), user_id=user.id, expires=now() + timedelta(days=30)))
+    device = request.headers.get("user-agent", "")[:240].replace(chr(0), "")
+    audit(db, user.id, "login")
+    db.add(Login(device=device, digest=digest(token), user_id=user.id, expires=now() + timedelta(days=30)))
     return dict(access_token=token, token_type="bearer", user_id=user.id, username=user.username)
 
 
 def ledger_access(db, ledger_id, uid, *, owner=False):
     query = select(Ledger).where(Ledger.id == ledger_id)
     ledger = db.scalar(query.with_for_update() if owner else query)
-    if ledger is None:
+    if ledger is None or ledger.archived:
         fail(404, "账本不存在")
     if ledger.owner_id != uid and (owner or db.get(Grant, (ledger_id, uid)) is None):
         fail(403, "没有账本操作权限")
@@ -90,6 +98,9 @@ def issue(db, ledger_id):
 
 
 def consume(db, code):
+    lid = db.scalar(select(Invite.ledger_id).where(Invite.digest == digest(code)))
+    if lid:
+        db.scalar(select(Ledger.id).where(Ledger.id == lid).with_for_update())
     invite = db.scalar(select(Invite).where(Invite.digest == digest(code)).with_for_update())
     if not invite or utc(invite.expires) <= now():
         fail(422, "邀请码无效或已过期")
@@ -118,12 +129,13 @@ def throttle(db, action, username):
 @router.post("/auth/logout", status_code=204)
 def logout(token: HTTPAuthorizationCredentials = Depends(bearer), uid=UID, db=DB):
     with write(db):
+        audit(db, uid, "logout")
         db.execute(delete(Login).where(Login.digest == digest(token.credentials), Login.user_id == uid))
     return Response(status_code=204)
 
 
 @router.post("/auth/register", status_code=201)
-def register(data: Register, db=DB):
+def register(data: Register, request: Request, db=DB):
     throttle(db, "register", data.username)
     salt = secrets.token_hex(16)
     stored = salt + ":" + password_hash(data.password, salt)
@@ -137,18 +149,119 @@ def register(data: Register, db=DB):
         db.add(Ledger(owner_id=user.id, name="我的账本"))
         if ledger_id is not None:
             db.add(Grant(ledger_id=ledger_id, user_id=user.id))
-        return session_token(db, user)
+            audit(db, user.id, "grant.accept", ledger_id)
+        return session_token(db, user, request)
 
 
 @router.post("/auth/login")
-def login(data: Credentials, db=DB):
+def login(data: Credentials, request: Request, db=DB):
     throttle(db, "login", data.username)
-    user = db.scalar(select(User).where(User.username == data.username))
-    salt, expected = user.password.split(":") if user else ("00" * 16, "0" * 128)
+    candidate = db.scalar(select(User.password).where(User.username == data.username))
+    salt, expected = candidate.split(":") if candidate else ("00" * 16, "0" * 128)
     if not hmac.compare_digest(password_hash(data.password, salt), expected):
         fail(401, "用户名或密码错误")
     with write(db):
-        return session_token(db, user)
+        user = db.scalar(select(User).where(User.username == data.username).with_for_update())
+        if not user or user.password != candidate:
+            fail(401, "密码已更新，请重新登录")
+        return session_token(db, user, request)
+
+
+def replace_password(db, user, new_password, action):
+    salt = secrets.token_hex(16)
+    user.password = salt + ":" + password_hash(new_password, salt)
+    db.execute(delete(Login).where(Login.user_id == user.id))
+    audit(db, user.id, action)
+
+
+@router.post("/auth/password", status_code=204)
+def change_password(data: PasswordChange, uid=UID, db=DB):
+    throttle(db, "password", uid)
+    with write(db):
+        user = db.scalar(select(User).where(User.id == uid).with_for_update())
+        salt, expected = user.password.split(":")
+        if not hmac.compare_digest(password_hash(data.current_password, salt), expected):
+            fail(403, "当前密码不正确")
+        if data.new_password == data.current_password:
+            fail(422, "新密码不能与当前密码相同")
+        replace_password(db, user, data.new_password, "password.change")
+    return Response(status_code=204)
+
+
+@router.get("/auth/sessions")
+def sessions(token: HTTPAuthorizationCredentials = Depends(bearer), uid=UID, db=DB):
+    return [dict(id=digest(row.digest), current=row.digest == digest(token.credentials),
+                 device=row.device or "旧版客户端", expires=row.expires,
+                 created_at=row.expires - timedelta(days=30))
+            for row in db.scalars(select(Login).where(Login.user_id == uid, Login.expires > now())
+                                  .order_by(Login.expires.desc()))]
+
+
+@router.delete("/auth/sessions", status_code=204)
+def logout_all(uid=UID, db=DB):
+    with write(db):
+        db.scalar(select(User.id).where(User.id == uid).with_for_update())
+        db.execute(delete(Login).where(Login.user_id == uid))
+        audit(db, uid, "logout.all")
+    return Response(status_code=204)
+
+
+@router.delete("/auth/sessions/{session_id}", status_code=204)
+def end_session(session_id: str, uid=UID, db=DB):
+    with write(db):
+        for row in db.scalars(select(Login).where(Login.user_id == uid)):
+            if digest(row.digest) == session_id:
+                db.delete(row)
+                audit(db, uid, "logout.device")
+                break
+    return Response(status_code=204)
+
+
+def events(db, condition):
+    return [response(model_data(row)) for row in db.scalars(
+        select(Audit).where(condition).order_by(Audit.id.desc()).limit(100))]
+
+
+@router.get("/auth/events")
+def personal_events(uid=UID, db=DB):
+    return events(db, (Audit.user_id == uid) & Audit.ledger_id.is_(None))
+
+
+@router.get("/ledgers/{ledger_id}/events")
+def ledger_events(ledger_id: int, uid=UID, db=DB):
+    ledger_access(db, ledger_id, uid, owner=True)
+    return events(db, Audit.ledger_id == ledger_id)
+
+
+@router.get("/ledgers/{ledger_id}/invites")
+def list_invites(ledger_id: int, uid=UID, db=DB):
+    ledger_access(db, ledger_id, uid, owner=True)
+    return [dict(id=digest(row.digest), expires=row.expires) for row in db.scalars(
+        select(Invite).where(Invite.ledger_id == ledger_id, Invite.expires > now()).order_by(Invite.expires))]
+
+
+@router.delete("/ledgers/{ledger_id}/invites/{invite_id}", status_code=204)
+def cancel_invite(ledger_id: int, invite_id: str, uid=UID, db=DB):
+    with write(db):
+        ledger_access(db, ledger_id, uid, owner=True)
+        for row in db.scalars(select(Invite).where(Invite.ledger_id == ledger_id)):
+            if digest(row.digest) == invite_id:
+                removed = db.execute(delete(Invite).where(Invite.digest == row.digest))
+                if removed.rowcount:
+                    audit(db, uid, "invite.cancel", ledger_id)
+                    return Response(status_code=204)
+        fail(409, "邀请已使用或已撤销，请核对共享成员")
+
+
+@router.get("/status")
+def service_status(uid=UID, db=DB):
+    from .migrations import CURRENT
+    rows = {h.service: h.completed_at for h in db.scalars(select(Heartbeat))}
+    limits = {"market": max(180, int(os.getenv("MARKET_INTERVAL_SECONDS", "900")) * 2 + 120),
+              "backup": 93600, "offsite": 93600, "drill": 93600}
+    return dict(schema_version=CURRENT, services={
+        key: dict(last_success=rows.get(key), ok=bool(key in rows and
+                  rows[key] >= now() - timedelta(seconds=seconds))) for key, seconds in limits.items()})
 
 
 @router.get("/ledgers")
@@ -160,7 +273,7 @@ def ledgers(uid=UID, db=DB):
 
 def accessible(db, uid):
     granted = select(Grant.ledger_id).where(Grant.user_id == uid)
-    return db.scalars(select(Ledger).where(or_(Ledger.owner_id == uid, Ledger.id.in_(granted)))
+    return db.scalars(select(Ledger).where(Ledger.archived == 0, or_(Ledger.owner_id == uid, Ledger.id.in_(granted)))
                       .order_by(Ledger.id)).all()
 
 
@@ -170,6 +283,7 @@ def create_ledger(data: NameInput, uid=UID, db=DB):
         row = Ledger(owner_id=uid, name=data.name)
         db.add(row)
         db.flush()
+        audit(db, uid, "ledger.create", row.id)
         return dict(**model_data(row), role="owner")
 
 
@@ -184,21 +298,27 @@ def grants(ledger_id: int, uid=UID, db=DB):
 def invite(ledger_id: int, uid=UID, db=DB):
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
+        audit(db, uid, "invite.create", ledger_id)
         return response(issue(db, ledger_id))
 
 
 @router.post("/auth/redeem")
 def redeem(data: InviteCode, uid=UID, db=DB):
     with write(db):
-        ledger_id = consume(db, data.invite)
+        invitation = db.get(Invite, digest(data.invite))
+        if not invitation or invitation.expires <= now():
+            fail(422, "邀请码无效或已过期")
+        ledger_id = invitation.ledger_id
         if ledger_id is None:
             fail(422, "邀请码只用于注册")
         ledger = db.scalar(select(Ledger).where(Ledger.id == ledger_id).with_for_update())
+        consume(db, data.invite)
         if ledger.owner_id == uid:
             fail(422, "不能兑换自己账本的邀请码")
         role = "viewer"
         if db.get(Grant, (ledger_id, uid)) is None:
             db.add(Grant(ledger_id=ledger_id, user_id=uid))
+            audit(db, uid, "grant.accept", ledger_id)
         return dict(ledger_id=ledger_id, role=role)
 
 
@@ -208,6 +328,7 @@ def revoke(ledger_id: int, user_id: int, uid=UID, db=DB):
         ledger_access(db, ledger_id, uid, owner=True)
         row = db.get(Grant, (ledger_id, user_id))
         if row:
+            audit(db, uid, "grant.revoke", ledger_id, viewer=user_id)
             db.delete(row)
     return Response(status_code=204)
 
@@ -223,9 +344,29 @@ def accounts(ledger_id: int, uid=UID, db=DB):
 def create_account(ledger_id: int, data: AccountInput, uid=UID, db=DB):
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
+        unique_account(db, ledger_id, data)
         row = Account(ledger_id=ledger_id, **data.model_dump())
         db.add(row)
         db.flush()
+        audit(db, uid, "account.create", ledger_id, account=row.id)
+        return model_data(row)
+
+
+def unique_account(db, ledger_id, data, exclude=None):
+    conflict = db.scalar(select(Account.id).where(Account.ledger_id == ledger_id,
+        Account.platform == data.platform, Account.name == data.name, Account.id != exclude))
+    if conflict:
+        fail(409, "该平台下已有同名账户，请更换账户名称")
+
+
+@router.put("/ledgers/{ledger_id}/accounts/{account_id}")
+def edit_account(ledger_id: int, account_id: int, data: AccountInput, uid=UID, db=DB):
+    with write(db):
+        ledger_access(db, ledger_id, uid, owner=True)
+        row = account_in(db, ledger_id, account_id)
+        unique_account(db, ledger_id, data, account_id)
+        audit(db, uid, "account.edit", ledger_id, account=account_id)
+        row.platform, row.name = data.platform, data.name
         return model_data(row)
 
 
@@ -250,6 +391,7 @@ def create_product(ledger_id: int, data: ProductInput, uid=UID, db=DB):
             if (row.kind, row.currency) != (data.kind, data.currency):
                 fail(409, "标的类别或币种与已有记录不同")
         else:
+            audit(db, uid, "product.create", ledger_id, code=data.code)
             row = Product(**data.model_dump())
             db.add(row)
             db.flush()
@@ -265,14 +407,15 @@ def account_in(db, ledger_id, account_id):
 
 def lookup_trade(db, ledger_id, trade_id):
     row = db.get(Trade, trade_id)
-    if not row:
+    if not row or row.kind in {"transfer_in", "transfer_out"}:
         fail(404, "交易不存在")
     account_in(db, ledger_id, row.account_id)
     return row
 
 
 def trade_values(db, ledger_id, data):
-    account_in(db, ledger_id, data.account_id)
+    if account_in(db, ledger_id, data.account_id).archived:
+        fail(409, "请先恢复已归档的账户")
     product = db.get(Product, data.product_id)
     if product is None:
         fail(404, "标的不存在")
@@ -284,8 +427,9 @@ def trade_values(db, ledger_id, data):
 
 def rebuild_positions(db, affected):
     db.flush()
+    from .funds import include_transfers
     try:
-        for (account_id, product_id), day in affected.items():
+        for (account_id, product_id), day in include_transfers(db, affected).items():
             rebuild(db, account_id, product_id, day)
     except ValueError as exc:
         fail(422, str(exc))
@@ -298,24 +442,45 @@ def trade_detail(db, row):
 
 
 @router.post("/ledgers/{ledger_id}/trades", status_code=201)
-def create_trade(ledger_id: int, data: TradeInput, uid=UID, db=DB):
+def create_trade(ledger_id: int, data: TradeInput, request_id: UUID | None = None, uid=UID, db=DB):
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
+        if not request_id:
+            fail(428, "请更新客户端后重新录入，缺少防重复编号")
+        key = "trade:" + str(request_id)
+        fingerprint = digest(data.model_dump_json())
+        prior = db.get(Receipt, (ledger_id, key))
+        if prior:
+            if prior.fingerprint != fingerprint:
+                fail(409, "该笔交易已入账，内容与本次不同，请刷新后核对")
+            return prior.result
         row = Trade(**trade_values(db, ledger_id, data))
         db.add(row)
         rebuild_positions(db, {(row.account_id, row.product_id): row.date})
-        return trade_detail(db, row)
+        result = trade_detail(db, row)
+        db.add(Receipt(ledger_id=ledger_id, key=key, fingerprint=fingerprint, result=result))
+        audit(db, uid, "trade.create", ledger_id, trade=row.id)
+        return result
+
+
+def verify_revision(row, revision):
+    if revision is None:
+        fail(428, "缺少交易版本，请更新客户端并刷新流水")
+    if revision != row.recorded_at.isoformat():
+        fail(409, "交易已在其他设备修改，请刷新流水后重新核对")
 
 
 @router.put("/ledgers/{ledger_id}/trades/{trade_id}")
-def correct_trade(ledger_id: int, trade_id: int, data: TradeInput, uid=UID, db=DB):
+def correct_trade(ledger_id: int, trade_id: int, data: TradeInput, revision: str | None = None, uid=UID, db=DB):
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
         row = lookup_trade(db, ledger_id, trade_id)
+        verify_revision(row, revision)
+        audit(db, uid, "trade.edit", ledger_id, trade=row.id, previous=row.recorded_at)
         affected = {(row.account_id, row.product_id): row.date}
         for key, value in trade_values(db, ledger_id, data).items():
             setattr(row, key, value)
-        row.recorded_at = now()
+        row.recorded_at = max(now(), row.recorded_at + timedelta(microseconds=1))
         key = row.account_id, row.product_id
         affected[key] = min(affected.get(key, row.date), row.date)
         rebuild_positions(db, affected)
@@ -323,10 +488,12 @@ def correct_trade(ledger_id: int, trade_id: int, data: TradeInput, uid=UID, db=D
 
 
 @router.delete("/ledgers/{ledger_id}/trades/{trade_id}", status_code=204)
-def delete_trade(ledger_id: int, trade_id: int, uid=UID, db=DB):
+def delete_trade(ledger_id: int, trade_id: int, revision: str | None = None, uid=UID, db=DB):
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
         row = lookup_trade(db, ledger_id, trade_id)
+        verify_revision(row, revision)
+        audit(db, uid, "trade.delete", ledger_id, trade=row.id, previous=row.recorded_at)
         db.delete(row)
         rebuild_positions(db, {(row.account_id, row.product_id): row.date})
     return Response(status_code=204)
@@ -337,7 +504,8 @@ def trade_rows(db, ledger_id, account_id=None, start=None, end=None, kind=None, 
         fail(422, "起始日期晚于结束日期")
     if account_id is not None:
         account_in(db, ledger_id, account_id)
-    query = select(Trade).join(Account).where(Account.ledger_id == ledger_id)
+    query = select(Trade).join(Account).where(Account.ledger_id == ledger_id,
+        Trade.kind.not_in(("transfer_out", "transfer_in")))
     for value, condition in ((account_id, Trade.account_id == account_id),
                              (product_id, Trade.product_id == product_id),
                              (start, Trade.date >= start if start else None),
@@ -377,6 +545,24 @@ def family(uid=UID, db=DB):
     return response(portfolio(db, [row.id for row in accessible(db, uid)]) | {"role": "viewer"})
 
 
+def analysis_response(db, ids, benchmark):
+    from .analysis import analysis
+    if not 0 <= benchmark <= 100:
+        fail(422, "年化基准应在 0 至 100 之间")
+    return response(analysis(db, ids, benchmark))
+
+
+@router.get("/ledgers/{ledger_id}/analysis")
+def ledger_analysis(ledger_id: int, benchmark: int = 3, uid=UID, db=DB):
+    ledger_access(db, ledger_id, uid)
+    return analysis_response(db, [ledger_id], benchmark)
+
+
+@router.get("/family/analysis")
+def family_analysis(benchmark: int = 3, uid=UID, db=DB):
+    return analysis_response(db, [row.id for row in accessible(db, uid)], benchmark)
+
+
 @router.get("/ledgers/{ledger_id}/snapshots")
 def snapshots(ledger_id: int, date: date, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid)
@@ -414,15 +600,17 @@ def export(ledger_id: int, format: str, account_id: int | None = None, start: da
            end: date | None = None, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid, owner=True)
     trades = trade_rows(db, ledger_id, account_id, start, end)
+    if format not in {"csv", "xlsx"}:
+        fail(404, "支持 csv 和 xlsx")
+    audit(db, uid, "export." + format, ledger_id, account=account_id, start=start, end=end, rows=len(trades))
     if format == "csv":
         output = io.StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(TRADE_COLUMNS)
         writer.writerows([spreadsheet_text(row[key]) for key in TRADE_COLUMNS] for row in trades)
+        db.commit()
         return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv",
                         headers=attachment("trades.csv", "交易.csv"))
-    if format != "xlsx":
-        fail(404, "支持 csv 和 xlsx")
     report = response(portfolio(db, [ledger_id], account_id))
     book = Workbook()
     sheet = book.active
@@ -438,6 +626,7 @@ def export(ledger_id: int, format: str, account_id: int | None = None, start: da
         sheet.append([spreadsheet_text(row[key]) for key in TRADE_COLUMNS])
     output = io.BytesIO()
     book.save(output)
+    db.commit()
     return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers=attachment("ledger.xlsx", "维序 Vestio.xlsx"))
 
@@ -506,22 +695,56 @@ def import_template(ledger=Depends(owner_ledger), db=DB):
                     headers=attachment("vestio-import.xlsx", "维序Vestio_批量导入模板.xlsx"))
 
 
+def last_change(db, ledger):
+    return db.scalar(select(func.max(Audit.id)).where(
+        Audit.ledger_id == ledger, Audit.action.in_(("account.create", "account.edit", "account.manage", "ledger.manage", "movement.create", "movement.delete", "trade.create",
+            "trade.edit", "trade.delete", "import.commit", "product.create")))) or 0
+
+
+def import_source(file, skip):
+    source = read_upload(file)
+    file.file.seek(0)
+    fingerprint = hashlib.sha256(bytes([skip]) + file.file.read()).hexdigest()
+    return source, fingerprint
+
+
 @router.post("/ledgers/{ledger_id}/import/preview")
 def import_preview(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(owner_ledger), db=DB):
-    return ImportPlan(db, ledger, read_upload(file), skip_duplicates).preview()
+    source, fingerprint = import_source(file, skip_duplicates)
+    with write(db):
+        preview = ImportPlan(db, ledger, source, skip_duplicates).preview()
+        if preview["can_commit"]:
+            token = secrets.token_hex(24)
+            checksum = digest(fingerprint + json.dumps(preview, sort_keys=True))
+            db.add(Receipt(ledger_id=ledger, key="import:" + token, fingerprint=checksum,
+                           revision=last_change(db, ledger)))
+            preview["preview_id"] = token
+        return preview
 
 
 @router.post("/ledgers/{ledger_id}/import/commit")
-def import_commit(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(owner_ledger), uid=UID, db=DB):
-    source = read_upload(file)
+def import_commit(file: UploadFile, skip_duplicates: bool = Form(False), preview_id: str = Form("", max_length=48),
+                  ledger=Depends(owner_ledger), uid=UID, db=DB):
+    source, fingerprint = import_source(file, skip_duplicates)
     with write(db):
-        ledger_access(db, ledger, uid, owner=True)
+        receipt = db.get(Receipt, (ledger, "import:" + preview_id))
+        if receipt and receipt.result is not None:
+            if receipt.fingerprint != fingerprint:
+                fail(409, "文件或选项与已提交的批次不同")
+            return receipt.result
         plan = ImportPlan(db, ledger, source, skip_duplicates)
         preview = plan.preview()
         if not preview["can_commit"]:
             fail(422, preview)
+        if (not receipt or receipt.created_at < now() - timedelta(hours=1)
+                or receipt.revision != last_change(db, ledger)
+                or receipt.fingerprint != digest(fingerprint + json.dumps(preview, sort_keys=True))):
+            fail(409, "预览已过期或账本、文件、选项发生变化，请重新预览确认")
         rebuild_positions(db, plan.persist(db))
-        return plan.result()
+        receipt.fingerprint = fingerprint
+        receipt.result = plan.result()
+        audit(db, uid, "import.commit", ledger, batch=preview_id, **receipt.result)
+        return receipt.result
 
 
 @router.get("/family/import/template")
@@ -558,7 +781,10 @@ def create_app(url=None):
     @app.get("/api/v1/health")
     def health(db=DB):
         try:
-            db.execute(select(AuthWindow.key).limit(1))
+            from .migrations import CURRENT
+            from .db import SchemaVersion
+            if db.scalar(select(func.max(SchemaVersion.version))) != CURRENT:
+                fail(503, "数据库版本不匹配，请检查升级状态")
         except SQLAlchemyError:
             fail(503, "数据库不可用或尚未初始化")
         return {"status": "ok"}
@@ -570,6 +796,8 @@ def create_app(url=None):
                   for e in exc.errors()]
         return JSONResponse({"detail": issues}, status_code=422)
 
+    from .funds import funds_router
+    app.include_router(funds_router)
     app.include_router(router)
 
     @app.exception_handler(IntegrityError)
@@ -577,6 +805,3 @@ def create_app(url=None):
         return JSONResponse({"detail": "记录冲突，请刷新后重试"}, status_code=409)
 
     return app
-
-
-

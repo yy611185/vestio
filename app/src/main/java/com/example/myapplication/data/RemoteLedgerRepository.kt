@@ -11,11 +11,19 @@ import java.util.TimeZone
 data class LedgerSnapshot(val accountId: Int, val productId: Int, val date: String, val data: JSONObject)
 
 /** Synchronous business interface. UI callers schedule disk and HTTP via [ledgerIo]. */
-class RemoteLedgerRepository(private val api: LedgerApi) : LedgerRepository {
+class RemoteLedgerRepository(internal val api: LedgerApi) : LedgerRepository {
     override val today: String
         get() = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
             timeZone = TimeZone.getTimeZone("Asia/Shanghai")
         }.format(Date())
+
+    fun devices() = api.devices()
+    fun endSessions(id: String?) = api.endSessions(id)
+    fun changePassword(current: String, next: String) = api.changePassword(current, next)
+    fun pendingInvites(context: LedgerContext) = api.pendingInvites(ledgerId(context))
+    fun cancelInvite(context: LedgerContext, id: String) = api.cancelInvite(ledgerId(context), id)
+    fun updateAccount(context: LedgerContext, id: Int, name: String, platform: String) =
+        api.updateAccount(ledgerId(context), id, name, platform)
 
     override fun ledgers() = api.ledgers()
     override fun createLedger(name: String) = api.createLedger(name)
@@ -39,10 +47,11 @@ class RemoteLedgerRepository(private val api: LedgerApi) : LedgerRepository {
     override fun trades(context: LedgerContext) = readLedgers(context).flatMap(api::trades)
         .sortedWith(compareByDescending<Trade> { it.input.date }.thenByDescending { it.id })
 
-    override fun save(context: LedgerContext, input: TradeInput, correctionId: Int?) =
-        api.save(ledgerId(context), input, correctionId)
+    override fun save(context: LedgerContext, input: TradeInput, correctionId: Int?,
+                      revision: String?, requestId: String) =
+        api.save(ledgerId(context), input, correctionId, revision, requestId)
 
-    override fun deleteTrade(context: LedgerContext, tradeId: Int) = api.deleteTrade(ledgerId(context), tradeId)
+    override fun deleteTrade(context: LedgerContext, tradeId: Int, revision: String) = api.deleteTrade(ledgerId(context), tradeId, revision)
     override fun grants(context: LedgerContext) = api.grants(ledgerId(context))
     override fun invite(context: LedgerContext) = api.invite(ledgerId(context))
     override fun revoke(context: LedgerContext, userId: Int) = api.revoke(ledgerId(context), userId)

@@ -35,7 +35,7 @@ import java.util.Locale
 
 private enum class Page(val title: String, val label: String) {
     Assets("资产总览", "资产"), Verify("标的核对", "核对"),
-    Trades("交易历史", "历史"), Family("家庭与设置", "家庭")
+    Trades("交易历史", "历史"), Funds("资金与对账", "资金"), Settings("设置", "设置")
 }
 
 internal data class Editor(val kind: TradeKind = TradeKind.buy, val productId: Int? = null,
@@ -237,7 +237,7 @@ fun LedgerApp(
                 if (data != null) key(context.ledgerId, page) {
                     val editTrade: (Editor) -> Unit = { if (ready) editor = it }
                     when (page) {
-                        Page.Assets -> AssetsPage(context, data.portfolio, data.accounts, hidden, compact,
+                        Page.Assets -> AssetsPage(repository, context, data.portfolio, data.accounts, hidden, compact,
                             valuing = valuing, onValue = if (canRecord) ({ valuing = true }) else null,
                             onHistory = { historyClosed = true; page = Page.Trades }, onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
                             onAddAccount = { if (ready) setup = Setup.Account }, onRedeem = { if (ready) setup = Setup.Invite })
@@ -245,10 +245,14 @@ fun LedgerApp(
                             onSelect = { selectedProduct = it }, onEdit = editTrade)
                         Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden,
                             compact, data.portfolio.closed_positions, initialClosed = historyClosed, onInspect = ::inspect, onEdit = editTrade)
-                        Page.Family -> FamilyPage(repository, context, data.contexts, data.accounts, data.grants,
+                        Page.Funds -> key(context) {
+                            FundsPage(repository, context, data.accounts, data.products, hidden, revision, operation,
+                                ready, ::handleFailure, { notice = it }, { revision++ })
+                        }
+                        Page.Settings -> SettingsPage(repository, context, data.contexts, data.accounts, data.grants,
                             dark, redUp, hidden, { dark = it }, { redUp = it }, { hidden = it },
                             ::switchTo, owner, onChange = { revision++ }, notify = { notice = it },
-                            operation = operation, ready = ready, onError = ::handleFailure, modeLabel = modeLabel,
+                            operation = operation, ready = ready, onError = ::handleFailure, modeLabel = modeLabel, onExpired = onExpired, onRestoreAlerts = { dismissedAlerts = emptyList(); notice = "提示已恢复" },
                             onConnection = onConnection, onCreateLedger = { setup = Setup.Ledger },
                             onAddAccount = { setup = Setup.Account }, onAddProduct = { setup = Setup.Product },
                             onRedeem = { setup = Setup.Invite })
@@ -302,7 +306,7 @@ fun LedgerApp(
             }
         }
         if (data != null && canRecord) editor?.let { request ->
-            TradeEditor(repository, context, request, data.accounts, data.products, data.portfolio, hidden,
+            TradeEditor(repository, context, request, data.accounts.filterNot { it.archived }, data.products, data.portfolio, hidden,
                 operation, ::handleFailure, onDismiss = { editor = null }, onSaved = { message ->
                     revision++
                     editor = null
@@ -400,9 +404,13 @@ private fun NavigationGlyph(index: Int) {
             2 -> {
                 line(4, 6, 20, 6); line(4, 12, 20, 12); line(4, 18, 15, 18)
             }
+            3 -> {
+                line(3, 7, 21, 7); line(16, 3, 21, 7)
+                line(3, 17, 21, 17); line(3, 17, 8, 21)
+            }
             else -> {
-                circle(9, 7, 3); circle(17, 9, 2); line(3, 19, 4, 15); line(4, 15, 9, 13)
-                line(9, 13, 14, 15); line(14, 15, 15, 19); line(17, 14, 21, 16); line(21, 16, 22, 19)
+                line(3, 7, 6, 7); circle(9, 7, 3); line(12, 7, 21, 7)
+                line(3, 17, 12, 17); circle(15, 17, 3); line(18, 17, 21, 17)
             }
         }
     }

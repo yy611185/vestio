@@ -1,6 +1,6 @@
 export type Role = 'owner' | 'viewer'
 export interface Ledger { id: number; owner_id: number; name: string; role: Role }
-export interface Account { id: number; ledger_id: number; name: string; platform: string }
+export interface Account { archived?: number; id: number; ledger_id: number; name: string; platform: string }
 export type AssetKind = 'us_stock' | 'hk_stock' | 'fund' | 'qdii' | 'money'
 export interface Product { id: number; market: string; code: string; name: string; kind: AssetKind; currency: string }
 export interface Auth { access_token: string; username: string; user_id: number }
@@ -10,7 +10,7 @@ export type Amount = string | null
 export interface Quote {
   value: Amount; currency: string | null; source: string | null; as_of?: string | null
   business_date?: string | null; session?: string | null; fetched_at?: string | null
-  status: string; annualized?: Amount
+  status: string; annualized?: Amount; split_factor?: string; raw_value?: string
 }
 export interface Balances {
   trade_count?: number; last_trade_date?: string | null
@@ -45,7 +45,7 @@ export interface Position extends Balances, Omit<Product, 'id'> {
 }
 export interface Portfolio {
   role: Role; ledger_ids: number[]; positions: Position[]; closed_positions?: Position[]; usd_cny: Quote; hkd_cny: Quote
-  totals: Pick<Balances, 'market_value_cny' | 'realized_cny' | 'unrealized_cny' | 'dividends_cny' | 'total_pnl_cny'> & { known_market_value_cny: string }
+  totals: Pick<Balances, 'market_value_cny' | 'realized_cny' | 'unrealized_cny' | 'dividends_cny' | 'total_pnl_cny'> & { known_market_value_cny: string; net_assets_cny: Amount; net_pnl_cny: Amount; cash_cny: Amount; cash_income_cny: Amount }
 }
 
 export class ApiError extends Error {

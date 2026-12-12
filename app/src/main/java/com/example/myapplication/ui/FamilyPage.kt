@@ -18,33 +18,45 @@ import android.content.Intent
 import android.net.Uri
 
 @Composable
-internal fun FamilyPage(
+internal fun SettingsPage(
     repository: LedgerRepository, context: LedgerContext, contexts: List<LedgerContext>,
     accounts: List<Account>, grants: List<Grant>, dark: Boolean, redUp: Boolean, hidden: Boolean,
     onDark: (Boolean) -> Unit, onRedUp: (Boolean) -> Unit, onHidden: (Boolean) -> Unit,
     onSwitch: (LedgerContext) -> Unit, owner: LedgerContext?, onChange: () -> Unit,
     notify: (String) -> Unit, operation: LedgerOperation, ready: Boolean,
-    onError: (Exception, (String) -> Unit) -> Unit, modeLabel: String, onConnection: () -> Unit,
+    onError: (Exception, (String) -> Unit) -> Unit, modeLabel: String, onConnection: () -> Unit, onExpired: () -> Unit, onRestoreAlerts: () -> Unit,
     onCreateLedger: () -> Unit, onAddAccount: () -> Unit, onAddProduct: () -> Unit, onRedeem: () -> Unit
 ) {
     var invite by remember { mutableStateOf<Invite?>(null) }
     var revoke by remember { mutableStateOf<Grant?>(null) }
     val canInvite = context.permits(LedgerAction.Invite)
 
+    val groups = listOf("显示与隐私", "登录与安全", "账本与账户", "家庭共享", "数据与导出", "系统状态")
+    var group by rememberSaveable { mutableStateOf(groups.first()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        LedgerCard {
+        SectionTitle("设置")
+        DropdownField("设置分类", groups, group, { it }, { group = it })
+        if (group == "登录与安全") LedgerCard {
             SectionTitle("数据源")
             Meta(modeLabel)
             LedgerTextButton(onClick = onConnection, enabled = !operation.busy) { Text("切换数据源") }
         }
-        if (context.permits(LedgerAction.Record)) LedgerCard {
+        if (repository is RemoteLedgerRepository) key(context, group) {
+            if (group == "登录与安全") SecurityCard(repository, operation, ready, notify, onError, onExpired)
+            if (group == "账本与账户") AccountTools(repository.api, context, contexts, accounts, operation,
+                ready, notify, onError, onChange)
+            if (group == "家庭共享" && canInvite) InviteTools(repository, context, operation, ready, notify, onError)
+            if (group == "系统状态" || group == "登录与安全" || (group == "数据与导出" && canInvite))
+                StatusTools(repository.api, context, group, operation, ready, notify, onError)
+        }
+        if (group == "账本与账户" && context.permits(LedgerAction.Record)) LedgerCard {
             SectionTitle("账本维护")
             LedgerTextButton(onClick = onCreateLedger, enabled = ready) { Text("创建账本") }
             LedgerTextButton(onClick = onAddAccount, enabled = ready) { Text("添加投资账户") }
             LedgerTextButton(onClick = onAddProduct, enabled = ready) { Text("登记标的") }
         }
-        LedgerCard {
+        if (group == "家庭共享") LedgerCard {
             SectionTitle("我获授权的家人账本")
             LedgerTextButton(onClick = onRedeem, enabled = ready) { Text("填写家人邀请码") }
             val viewers = contexts.filter { it.ledgerId != null && it.role == "viewer" }
@@ -57,7 +69,7 @@ internal fun FamilyPage(
                 }
             }
         }
-        if (canInvite) LedgerCard {
+        if (group == "家庭共享" && canInvite) LedgerCard {
             SectionTitle("我授权给家人的账本")
             if (grants.isEmpty()) Meta("暂无已授权家人")
             grants.forEach { grant ->
@@ -73,20 +85,21 @@ internal fun FamilyPage(
                 operation.run({ repository.invite(context) }, { invite = it }, { onError(it, notify) })
             }) { Text("+ 生成邀请码") }
         }
-        if (context.permits(LedgerAction.Export)) {
+        if (group == "数据与导出" && context.permits(LedgerAction.Export)) {
             ExportCard(repository, context, accounts, operation, ready, onError, notify)
-        } else LedgerCard {
+        } else if (group == "数据与导出") LedgerCard {
             SectionTitle("共享与导出")
             Meta("当前账本为只读。只有所有者可以管理共享授权与导出对账文件。")
             owner?.let { LedgerTextButton(onClick = { onSwitch(it) }, enabled = !operation.busy) { Text("切回我的账本") } }
         }
-        LedgerCard {
+        if (group == "显示与隐私") LedgerCard {
             SectionTitle("显示偏好")
             Preference("暗色模式", if (dark) "当前使用护眼暗色" else "当前使用浅色", dark, onDark)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Preference("红涨绿跌", if (redUp) "当前使用红涨绿跌" else "当前使用绿涨红跌", redUp, onRedUp)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Preference("隐藏金额", "在资产、核对、流水和表单中隐藏金额与份额", hidden, onHidden)
+            LedgerTextButton(onClick = onRestoreAlerts) { Text("恢复已忽略的估值提示") }
         }
     }
     invite?.let {
@@ -163,6 +176,12 @@ private fun ExportCard(
     val accountNames = accounts.associate { it.id to it.name }
     LedgerCard {
         SectionTitle("对账导出")
+        if (repository is RemoteLedgerRepository) LedgerTextButton(enabled = ready, onClick = {
+            operation.run({
+                val bytes = repository.api.fundsCsv(requireNotNull(context.ledgerId))
+                File.createTempFile("funds", ".csv", cache).apply { writeBytes(bytes) }.name
+            }, { pending = it; csv.launch("资金与对账.csv") }, { onError(it, notify) })
+        }) { Text("导出全部资金与对账 CSV") }
         DropdownField("账户范围", listOf(0) + accounts.map { it.id }, accountId ?: 0,
             { accountNames[it] ?: "全部账户" }, { accountId = it.takeIf { id -> id != 0 } })
         InputField("交易起始日期（选填）", start, { start = it })

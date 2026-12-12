@@ -22,7 +22,7 @@ enum class TradeKind(val label: String) {
 }
 
 data class Ledger(val id: Int, val owner_id: Int, val name: String, val role: String)
-data class Account(val id: Int, val ledger_id: Int, val name: String, val platform: String)
+data class Account(val id: Int, val ledger_id: Int, val name: String, val platform: String, val archived: Boolean = false)
 data class Product(val id: Int, val market: String, val code: String, val name: String, val kind: AssetKind, val currency: String)
 data class Grant(val user_id: Int, val username: String, val role: String = "viewer")
 data class Invite(val invite: String, val expires: String)
@@ -37,7 +37,8 @@ data class ValuationJob(
 data class Quote(
     val value: String?, val source: String?, val currency: String?,
     val as_of: String? = null, val business_date: String? = null, val session: String? = null,
-    val fetched_at: String? = null, val status: String = "fresh", val annualized: String? = null
+    val fetched_at: String? = null, val status: String = "fresh", val annualized: String? = null,
+    val splitFactor: String? = null
 ) {
     val label: String get() = when (status) {
         "pending_valuation" -> "待估值"
@@ -75,7 +76,8 @@ data class Position(
 )
 data class Totals(
     val cost_cny: String?, val market_value_cny: String?, val known_market_value_cny: String,
-    val realized_cny: String?, val unrealized_cny: String?, val dividends_cny: String?, val total_pnl_cny: String?
+    val realized_cny: String?, val unrealized_cny: String?, val dividends_cny: String?, val total_pnl_cny: String?,
+    val cash: String? = null, val netAssets: String? = null, val netPnl: String? = total_pnl_cny, val cashIncome: String? = null
 )
 data class Portfolio(val role: String, val ledger_ids: List<Int>, val totals: Totals, val usd_cny: Quote, val positions: List<Position>,
                      val hkd_cny: Quote? = null, val closed_positions: List<Position> = emptyList())
@@ -119,7 +121,7 @@ interface LedgerRepository {
     fun ledgers(): List<Ledger>
     fun createLedger(name: String): Ledger
     fun addProduct(context: LedgerContext, input: ProductInput): Product
-    fun deleteTrade(context: LedgerContext, tradeId: Int)
+    fun deleteTrade(context: LedgerContext, tradeId: Int, revision: String)
     fun accounts(context: LedgerContext): List<Account>
     fun addAccount(context: LedgerContext, name: String, platform: String): Account
     fun products(): List<Product>
@@ -128,7 +130,8 @@ interface LedgerRepository {
     fun portfolio(context: LedgerContext, accountId: Int? = null): Portfolio
     fun trades(context: LedgerContext): List<Trade>
     fun previewFx(currency: String, date: String): String? = if (currency == "CNY") "1" else null
-    fun save(context: LedgerContext, input: TradeInput, correctionId: Int? = null): Trade
+    fun save(context: LedgerContext, input: TradeInput, correctionId: Int? = null,
+             revision: String? = null, requestId: String = java.util.UUID.randomUUID().toString()): Trade
     fun grants(context: LedgerContext): List<Grant>
     fun invite(context: LedgerContext): Invite
     fun redeem(code: String): LedgerContext

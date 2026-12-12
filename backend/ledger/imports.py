@@ -91,6 +91,8 @@ class ImportPlan:
         if account is None:
             raise ValueError("同一平台有多个同名账户，无法唯一匹配，请先核对账本")
 
+        if account.archived:
+            raise ValueError("投资账户已归档，请先在设置中恢复")
         kind = row["kind"] = enum_key(ASSETS, v[2], "资产类别")
         us_stock = kind == "us_stock"
         market = v[3].upper() or ("" if us_stock else "HK" if kind == "hk_stock" else "FUND")

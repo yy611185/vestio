@@ -218,8 +218,8 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   </>
 }
 
-export function Family({ openImport, client, ledger, owner, accounts, shared, selectLedger, onRedeem }: {
-  openImport: () => void; client: Client; ledger?: Ledger; owner: boolean; accounts: Account[]; shared: Ledger[]; selectLedger: (id: number) => void; onRedeem: (ledgerId: number) => void
+export function Family({ dataOnly, openImport, client, ledger, owner, accounts, shared, selectLedger, onRedeem }: {
+  dataOnly: boolean; openImport: () => void; client: Client; ledger?: Ledger; owner: boolean; accounts: Account[]; shared: Ledger[]; selectLedger: (id: number) => void; onRedeem: (ledgerId: number) => void
 }) {
   const [version, setVersion] = useState(0)
   const [invite, setInvite] = useState<Invite>()
@@ -230,7 +230,8 @@ export function Family({ openImport, client, ledger, owner, accounts, shared, se
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const path = ledger ? ledgerPath(ledger.id) : ''
-  const grants = useResource<Grant[]>(client, owner ? path + '/grants' : null, version)
+  const invites = useResource<{id: string; expires: string}[]>(client, owner && !dataOnly ? path + '/invites' : null, version)
+  const grants = useResource<Grant[]>(client, owner && !dataOnly ? path + '/grants' : null, version)
   async function action(work: () => Promise<void>) {
     if (busy) return
     setBusy(true)
@@ -240,7 +241,7 @@ export function Family({ openImport, client, ledger, owner, accounts, shared, se
     finally { setBusy(false) }
   }
   return <>
-    <section className="panel"><h2>兑换家庭邀请码</h2>
+    {!dataOnly && <><section className="panel"><h2>兑换家庭邀请码</h2>
       <Form label="兑换邀请码" onSave={async data => {
         const result = await client.request<{ ledger_id: number }>('/auth/redeem', 'POST', { invite: field(data, 'invite') })
         onRedeem(result.ledger_id)
@@ -257,11 +258,27 @@ export function Family({ openImport, client, ledger, owner, accounts, shared, se
       <section className="panel"><div className="split"><h2>我授权给家人的账本</h2>
         <button className="primary" disabled={busy} onClick={() => void action(async () => {
           setInvite(await client.request<Invite>(path + '/invites', 'POST'))
+          setVersion(v => v + 1)
         })}>生成邀请码</button></div>
         {invite && <div className="banner info"><label>一次性邀请码<input value={invite.invite} readOnly onFocus={e => e.target.select()} /></label>
           <p>有效期至 {new Date(invite.expires).toLocaleString('zh-CN')}</p>
           <button disabled={busy} onClick={() => void action(async () => { await navigator.clipboard.writeText(invite.invite); setStatus('邀请码已复制') })}>复制邀请码</button>
         </div>}
+        <details><summary>未使用的邀请（{invites.data?.length ?? '…'}）</summary>
+          {invites.error || (invites.data?.length === 0 && '暂无有效邀请')}
+          {invites.data?.map(item => <div key={item.id} className="activity split">
+            <span>{new Date(item.expires).toLocaleString('zh-CN')} 到期</span>
+            <button disabled={busy} onClick={() => {
+              if (window.confirm('撤销这份邀请？')) void action(async () => {
+                await client.request(path + '/invites/' + item.id, 'DELETE')
+                setInvite(undefined)
+                setVersion(v => v + 1)
+                setStatus('邀请已撤销')
+              })
+            }}>撤销邀请</button>
+          </div>)}
+        </details>
+        <button disabled={busy} onClick={() => setVersion(v => v + 1)}>刷新共享状态</button>
         {grants.error ? <p role="alert">{grants.error}</p> : !grants.data ? <p role="status">正在加载授权…</p> : !grants.data.length ?
           <p className="muted">当前没有已授权的家庭成员</p> :
           <ul className="grant-list">{grants.data.map(grant => <li key={grant.user_id}>
@@ -275,6 +292,8 @@ export function Family({ openImport, client, ledger, owner, accounts, shared, se
             }}>撤销授权</button>
           </li>)}</ul>}
       </section>
+    </>}</div></>}
+    {dataOnly && owner && <>
       <section className="panel"><div className="split"><h2>数据管理</h2><button onClick={openImport}>批量导入</button></div>
         <div className="filters"><AccountSelect accounts={accounts} all value={account} onChange={setAccount} />
           <DateFilters start={start} end={end} onStart={setStart} onEnd={setEnd} /></div>
@@ -291,10 +310,17 @@ export function Family({ openImport, client, ledger, owner, accounts, shared, se
           window.setTimeout(() => URL.revokeObjectURL(url), 1000)
           setStatus('下载已开始')
         })}>导出 {format === 'csv' ? 'CSV' : 'Excel'}</button>)}</div>
+        <button disabled={busy} onClick={() => void action(async () => {
+          const { blob } = await client.download(path + '/funds.csv')
+          const link = document.createElement('a')
+          link.href = URL.createObjectURL(blob)
+          link.download = '资金与对账.csv'
+          link.click()
+          window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+        })}>导出全部资金与对账 CSV</button>
       </section>
     </>}
-    {!owner && <section className="panel"><h2>导出账本</h2><p className="muted">请切换到本人名下的账本，导出 CSV 或 Excel。</p></section>}
-    </div>
+    {dataOnly && !owner && <section className="panel"><h2>导出账本</h2><p className="muted">请切换到本人名下的账本，导出 CSV 或 Excel。</p></section>}
     {status && <p className="banner info" role="status">{status}</p>}
     {error && <p className="banner error" role="alert">{error}</p>}
   </>

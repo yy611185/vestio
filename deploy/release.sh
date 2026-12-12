@@ -54,6 +54,9 @@ if [[ ! -d "backups" ]]; then
 fi
 
 COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.prod.yml)
+if grep -Eq '^OFFSITE_ENABLED=1[[:space:]]*$' .env; then
+  COMPOSE+=(-f docker-compose.offsite.yml)
+fi
 
 cleanup() {
   if [[ -n "${TEMP_DOCKER_CONFIG:-}" ]]; then
@@ -84,8 +87,31 @@ echo "[3/7] 拉取预构建镜像 (${IMAGE_PREFIX}-*:${IMAGE_TAG})..."
 echo "[4/7] 确保 PostgreSQL 就绪..."
 "${COMPOSE[@]}" up -d --no-build --wait --wait-timeout 120 db
 
+# A pre-migration image must not be started against a newer schema.
+HAS_VERSION="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT to_regclass('public.schema_versions') IS NOT NULL")"
+DB_VERSION=0
+if [[ "$HAS_VERSION" == "t" ]]; then
+  DB_VERSION="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT coalesce(max(version),0) FROM schema_versions")"
+fi
+TARGET_VERSION="$("${COMPOSE[@]}" run --rm -T --no-deps --entrypoint python init -c 'from ledger.migrations import CURRENT; print(CURRENT)')"
+if [[ ! "$TARGET_VERSION" =~ ^[0-9]+$ || ! "$DB_VERSION" =~ ^[0-9]+$ ]] || (( TARGET_VERSION < DB_VERSION )); then
+  echo "目标镜像与数据库版本不兼容，已停止发布。" >&2
+  exit 1
+fi
+HAS_TRADES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT COALESCE(to_regclass('public.trades')::text, '')" | tr -d '[:space:]')"
+LEGACY_STOCK=f
+# Old workers cannot replay us_stock. Quiesce them before changing existing rows.
+HAS_PRODUCTS="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT to_regclass('public.products') IS NOT NULL")"
+if [[ "${HAS_PRODUCTS}" == "t" ]]; then
+  LEGACY_STOCK="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT EXISTS (SELECT 1 FROM public.products WHERE kind = 'stock')")"
+fi
+if [[ "$LEGACY_STOCK" == "t" ]] || { [[ -n "$HAS_TRADES" ]] && (( TARGET_VERSION > DB_VERSION )); }; then
+  echo "迁移前暂停写入并强制备份"
+  "${COMPOSE[@]}" stop api market
+  SKIP_BACKUP=0
+fi
+
 if [[ "${SKIP_BACKUP}" != "1" ]]; then
-  HAS_TRADES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT COALESCE(to_regclass('public.trades')::text, '')" | tr -d '[:space:]')"
   if [[ -n "${HAS_TRADES}" ]]; then
     echo "[5/7] 检测到现有业务表，执行升级前数据库备份..."
     "${COMPOSE[@]}" run --rm --no-deps backup backup --out-dir /backups --keep-days 0
@@ -94,16 +120,6 @@ if [[ "${SKIP_BACKUP}" != "1" ]]; then
   fi
 else
   echo "[5/7] 已按 SKIP_BACKUP=1 跳过升级前备份..."
-fi
-
-# Old workers cannot replay us_stock. Quiesce them before changing existing rows.
-HAS_PRODUCTS="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT to_regclass('public.products') IS NOT NULL")"
-if [[ "${HAS_PRODUCTS}" == "t" ]]; then
-  LEGACY_STOCK="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT EXISTS (SELECT 1 FROM public.products WHERE kind = 'stock')")"
-  if [[ "${LEGACY_STOCK}" == "t" ]]; then
-    echo "检测到旧版美股类别，迁移前暂停旧 API 和行情任务。"
-    "${COMPOSE[@]}" stop api market
-  fi
 fi
 
 echo "[6/7] 执行初始化任务并更新服务..."

@@ -3,6 +3,7 @@ import { ApiError, type Client, type Product, type TradeKind } from './api'
 import { assetLabels, errorText, tradeLabels } from './format'
 
 type Preview = {
+  preview_id?: string
   can_commit: boolean
   skip_duplicates: boolean
   summary: {
@@ -53,6 +54,7 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
     if (source.size > 5 * 1024 ** 2) return setError('文件不能超过 5 MB')
     const body = new FormData()
     body.set('file', source)
+    if (commit && preview?.preview_id) body.set('preview_id', preview.preview_id)
     body.set('skip_duplicates', String(skipRows))
     setBusy(commit ? '正在导入并重算持仓…' : '正在校验交易和持仓…')
     setCommitting(commit)
@@ -69,8 +71,8 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
         setPreview(e.detail as Preview)
         setError('校验结果已变化，整批未写入。请核对下方明细。')
       } else {
-        setPreview(undefined)
-        setError(errorText(e) + (commit ? '。请先核对交易流水，再重新选择文件。' : ''))
+        if (!commit || (e instanceof ApiError && e.status < 500)) setPreview(undefined)
+        setError(errorText(e) + (commit ? '。网络中断可在此重试同一批次，若数据变化请重新预览。' : ''))
       }
     } finally {
       setBusy('')

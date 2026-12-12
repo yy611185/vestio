@@ -27,6 +27,11 @@ npm test
 backend/.venv/Scripts/python.exe -m pip install playwright
 Set-Location backend
 .venv/Scripts/python.exe -m scripts.web_import_e2e
+.venv/Scripts/python.exe -m scripts.web_security_e2e
+.venv/Scripts/python.exe -m scripts.web_funds_e2e
+.venv/Scripts/python.exe -m scripts.web_analysis_e2e
+.venv/Scripts/python.exe -m scripts.web_history_e2e
+.venv/Scripts/python.exe -m scripts.web_hk_e2e
 ```
 
 可通过 `VESTIO_BROWSER=msedge` 使用 Edge。生产部署须同时更新 API 和 Web 镜像，Nginx 仅为预检与入库路径预留 6 MB 请求空间，后端文件限额为 5 MB。

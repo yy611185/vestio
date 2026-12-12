@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import delete, func, or_, select, text, update
 
 from .calc import portfolio, rebuild, today
-from .db import Account, AuthWindow, initialize, Invite, Ledger, Login, Probe, Product, Quote, Snapshot, Trade, ValuationJob, database, now, write
+from .db import Heartbeat, Receipt, Account, AuthWindow, initialize, Invite, Ledger, Login, Movement, Probe, Product, Quote, Snapshot, Trade, ValuationJob, database, now, write
 from .market import CN, TARGETS, collect_targets, daily, decimal_json, number, product_target, record
 
 logger = logging.getLogger(__name__)
@@ -51,17 +51,24 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
         for currency in ("USD", "HKD"):
             history_key = ("FX", currency, "fx_history")
             last_check = db.get(Probe, history_key)
-            exact_rate = select(Quote.id).where(
-                Quote.market == "FX", Quote.code == currency, Quote.kind == "fx", Quote.business_date == Trade.date
-            ).exists()
-            missing_dates = select(func.min(Trade.date), func.max(Trade.date)).where(Trade.currency == currency, ~exact_rate)
-            if ledger_id is not None:
-                missing_dates = missing_dates.join(Account).where(Account.ledger_id == ledger_id)
-            elif last_check and not last_check.failed and last_check.attempted_at.astimezone(CN).date() == today():
-                missing_dates = missing_dates.where(Trade.recorded_at > last_check.attempted_at)
-            first_missing, last_missing = db.execute(missing_dates).one()
-            if first_missing:
-                gaps[currency] = first_missing, last_missing
+            spans = []
+            for model in (Trade, Movement):
+                exact_rate = select(Quote.id).where(
+                    Quote.market == "FX", Quote.code == currency, Quote.kind == "fx",
+                    Quote.business_date == model.date).exists()
+                relevant = model.currency == currency
+                if model is Movement:
+                    relevant = or_(relevant, Movement.target_currency == currency)
+                missing = select(func.min(model.date), func.max(model.date)).where(relevant, ~exact_rate)
+                if ledger_id is not None:
+                    missing = missing.join(Account, Account.id == model.account_id).where(Account.ledger_id == ledger_id)
+                elif last_check and not last_check.failed and last_check.attempted_at.astimezone(CN).date() == today():
+                    missing = missing.where(model.recorded_at > last_check.attempted_at)
+                first, last = db.execute(missing).one()
+                if first:
+                    spans.append((first, last))
+            if spans:
+                gaps[currency] = min(s[0] for s in spans), max(s[1] for s in spans)
     targets = {t for t in TARGETS if ledger_id is None or t[0] == "FX"}
     targets.update(product_target(product) for product in products)
     targets = sorted(targets)
@@ -83,6 +90,8 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
         if db.bind.dialect.name == "postgresql":
             db.execute(text("SELECT pg_advisory_xact_lock(987410632)"))
         if ledger_id is None:
+            db.execute(delete(Receipt).where(Receipt.result.is_(None),
+                                             Receipt.created_at < now() - timedelta(hours=1)))
             for table in (Login, Invite, AuthWindow):
                 db.execute(delete(table).where(table.expires <= now()))
             # Only a full scan can mark the global history check complete.
@@ -135,6 +144,9 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
                       changed.get(product.currency, today()))
             rebuild(db, account_id, product.id, max(first_trade, day))
 
+        if ledger_id is None:
+            db.merge(Heartbeat(service="market", completed_at=now()))
+
     missing = sum(obs is None for obs, _, _ in observations)
     logger.info("行情完成 目标=%d 缺值=%d 历史汇率=%d 变更=%d", len(targets), missing, history_count, updated)
     return len(targets), updated, missing, history_count
@@ -186,13 +198,32 @@ def poll_jobs(sessions):
 def main():
     from .api import issue, response
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("init", "invite", "once", "poll"))
+    parser.add_argument("command", choices=("init", "invite", "once", "poll", "reset-password"))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     engine, sessions = database()
     if args.command == "init":
         initialize(engine)
+    elif args.command == "reset-password":
+        from getpass import getpass
+        from .db import User
+        from .api import replace_password
+        from .schema import NewPassword
+        username = input("用户名：").strip()
+        value = getpass("输入新密码：")
+        if value != getpass("再次输入："):
+            parser.error("两次输入不一致")
+        try:
+            password = NewPassword(new_password=value).new_password
+        except ValueError:
+            parser.error("密码须为 8–128 位，含小写字母和数字")
+        with sessions() as db, write(db):
+            user = db.scalar(select(User).where(User.username == username).with_for_update())
+            if not user:
+                parser.error("用户不存在")
+            replace_password(db, user, password, "password.reset")
+        print("密码已重置，所有会话已注销")
     elif args.command == "invite":
         with sessions() as db, write(db):
             value = response(issue(db, None))

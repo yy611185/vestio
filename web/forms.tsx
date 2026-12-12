@@ -91,6 +91,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   report: Portfolio; hidden: boolean; onDone: () => void
 }) {
   const { trade } = seed
+  const [requestId] = useState(() => crypto.randomUUID())
   const [accountId, setAccountId] = useState(String(trade?.account_id ?? seed.accountId ?? (accounts.length === 1 ? accounts[0].id : '')))
   const [productId, setProductId] = useState(String(trade?.product_id ?? seed.productId ?? ''))
   const product = products.find(row => String(row.id) === productId)
@@ -143,7 +144,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
     }
     if (kind === 'money_update') payload.income_mode = field(data, 'income_mode') === 'incremental' ? 'incremental' : 'cumulative'
     if (['dividend', 'reinvest'].includes(kind) && new Exact(payload.fee ?? '0').gt(payload.amount!)) throw new Error('税费不能超过分红')
-    await client.request(path + '/trades' + (trade ? '/' + trade.id : ''), trade ? 'PUT' : 'POST', payload)
+    await client.request(path + '/trades' + (trade ? '/' + trade.id + query({ revision: trade.recorded_at }) : '?request_id=' + requestId), trade ? 'PUT' : 'POST', payload)
     onDone()
   }}>
     {(!accounts.length || !products.length) && <p className="banner info">请先创建投资账户并登记标的。</p>}

@@ -1,0 +1,15 @@
+# Optional. Use a pre-initialized remote restic repository.
+services:
+  backup:
+    environment:
+      OFFSITE_ENABLED: "1"
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:?Set RESTIC_REPOSITORY}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
+      AWS_ACCESS_KEY_ID: ${BACKUP_S3_KEY:?Set BACKUP_S3_KEY}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET:?Set BACKUP_S3_SECRET}
+      AWS_DEFAULT_REGION: ${BACKUP_S3_REGION:-us-east-1}
+    secrets: [restic_password]
+    networks: [outbound]
+secrets:
+  restic_password:
+    file: ./secrets/restic_password

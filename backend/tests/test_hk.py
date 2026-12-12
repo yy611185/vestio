@@ -60,7 +60,7 @@ def test_fifo_export_and_replay(fx):
     assert pos["accounts"][0]["cost_method"] == "fifo"
     viewer = fx.register("viewer", check(fx.ledger_call("POST", "/invites"), 201)["invite"])
     assert len(check(fx.ledger_call("GET", "/trades", user=viewer))) == 6
-    assert fx.ledger_call("DELETE", f"/trades/{split['id']}", user=viewer).status_code == 403
+    assert fx.ledger_call("DELETE", f"/trades/{split['id']}", params={"revision": split["recorded_at"]}, user=viewer).status_code == 403
     for ext in ("csv", "xlsx"):
         assert fx.ledger_call("GET", "/export/" + ext, user=viewer).status_code == 403
     rows = list(csv.DictReader(fx.ledger_call("GET", "/export/csv").content.decode("utf-8-sig").splitlines()))
@@ -76,9 +76,9 @@ def test_fifo_export_and_replay(fx):
             amounts(records[0], market_value=320, market_value_cny=352)
         else:
             amounts(next(r for r in records if r["kind"] == "sell"), realized_cny="190.6")
-    check(fx.ledger_call("PUT", f"/trades/{opening['id']}",
+    check(fx.ledger_call("PUT", f"/trades/{opening['id']}", params={"revision": opening["recorded_at"]},
                          json=fx.payload(hk, "opening", 0, quantity="10", amount="200")))
-    assert fx.ledger_call("DELETE", f"/trades/{split['id']}").status_code == 204
+    assert fx.ledger_call("DELETE", f"/trades/{split['id']}", params={"revision": split["recorded_at"]}).status_code == 204
     snap = check(fx.ledger_call("GET", "/snapshots", params={"date": str(fx.days[5])}))[0]
     amounts(snap["data"], realized=108, realized_cny="130.6", quantity=4)
     fx.add(hk, "buy", 5, account_id=fx.add_account("长桥"), quantity="1", price="50")

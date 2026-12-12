@@ -25,6 +25,7 @@ import java.math.RoundingMode
 
 @Composable
 internal fun AssetsPage(
+    repository: LedgerRepository,
     context: LedgerContext, portfolio: Portfolio, accounts: List<Account>,
     hidden: Boolean, compact: Boolean, valuing: Boolean, onValue: (() -> Unit)?,
     onHistory: () -> Unit, onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
@@ -47,6 +48,9 @@ internal fun AssetsPage(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Hero(portfolio, hidden, compact, onPrivacy) }
+        if (!hidden && repository is RemoteLedgerRepository) item {
+            Performance(repository.api, context.ledgerId, portfolio)
+        }
         item {
             Column {
                 FlowRow(
@@ -208,8 +212,13 @@ private fun Hero(portfolio: Portfolio, hidden: Boolean, compact: Boolean, onPriv
                 }
             }
         }
-        ValueRow("总盈亏", formatAmount(totals.total_pnl_cny, hidden, "CNY", signed = true),
-            if (hidden) Color.Unspecified else pnlColor(totals.total_pnl_cny))
+        if (portfolio.ledger_ids.isNotEmpty() && (totals.netAssets != null || totals.cash != null)) {
+            ValueRow("现金折合", formatAmount(totals.cash, hidden, "CNY"))
+            ValueRow("利息减独立费用及税费", formatAmount(totals.cashIncome, hidden, "CNY", signed = true))
+            ValueRow("含现金总资产", formatAmount(totals.netAssets, hidden, "CNY"))
+        }
+        ValueRow("总盈亏", formatAmount(totals.netPnl, hidden, "CNY", signed = true),
+            if (hidden) Color.Unspecified else pnlColor(totals.netPnl))
         Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             byKind.filterValues { it.signum() > 0 }.forEach { (kind, value) ->

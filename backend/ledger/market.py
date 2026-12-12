@@ -204,11 +204,15 @@ def collect(target):
 def latest(db, market, code, kind, day, *, live=False):
     row = db.scalar(select(Quote).where(
         Quote.market == market, Quote.code == code, Quote.kind == kind, Quote.business_date <= day
-    ).order_by(Quote.as_of.desc(), Quote.fetched_at.desc()).limit(1))
+    ).order_by(Quote.as_of.desc(), Quote.fetched_at.desc(), Quote.id.desc()).limit(1))
+    probe = db.get(Probe, (market, code, kind)) if live else None
+    return quote_data(row, day, probe)
+
+
+def quote_data(row, day, probe=None):
     if row is None:
         return dict(value=None, annualized=None, source=None, currency=None, as_of=None,
                     business_date=None, session=None, fetched_at=None, status="pending_valuation")
-    probe = db.get(Probe, (market, code, kind)) if live else None
     status = row.status
     if row.business_date < day or (probe and probe.failed and utc(probe.attempted_at) >= utc(row.fetched_at)):
         status = "stale_fallback"

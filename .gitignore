@@ -43,3 +43,4 @@ dist/
 *.apk
 /backups/
 ledger-server*.tar.gz
+/secrets/

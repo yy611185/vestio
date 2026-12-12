@@ -18,18 +18,74 @@
 | GET `/fx?currency=HKD&day=2026-12-11` | 登录后查询不晚于业务日的最近参考汇率，支持 HKD、USD、CNY。未来日期返回 422，无记录时返回待估值 |
 | GET `/products` | 全局标的目录，字段 `id`、`market`、`code`、`name`、`kind`、`currency` |
 | POST `/ledgers/{id}/products` | 所有者登记标的，`kind` 为 `us_stock/hk_stock/fund/qdii/money`。美股指定市场和 USD，例如 NASDAQ，港股固定 HK 和 HKD，基金固定 FUND 和 CNY |
-| GET / POST `/ledgers/{id}/trades` | 查看流水或新增。GET 支持 `account_id`、`product_id`、`start`、`end`、`kind` |
-| PUT / DELETE `/ledgers/{id}/trades/{trade_id}` | 完整更正或删除。原、新账户与标的组合从最早受影响日期重算。重算中发现超卖时返回 422 并回滚 |
+| GET / POST `/ledgers/{id}/trades` | 查看流水或新增。POST 需传查询参数 `request_id`（UUID）。GET 支持 `account_id`、`product_id`、`start`、`end`、`kind` |
+| PUT / DELETE `/ledgers/{id}/trades/{trade_id}` | 完整更正或删除，必传查询参数 `revision`。原、新账户与标的组合从最早受影响日期重算。重算中发现超卖时返回 422 并回滚 |
 | GET `/ledgers/{id}/portfolio` | 账本持仓，可传 `account_id`、`product_id` |
 | GET `/family/portfolio` | 本人和授权账本汇总，账本 ID 去重，返回只读角色 |
+| GET `/ledgers/{id}/analysis` | 账本逐日收益分析，可选年化基准 `benchmark`（0–100，默认 3） |
+| GET `/family/analysis` | 家庭汇总收益分析，按可访问账本去重，可选 `benchmark`（0–100，默认 3） |
 | GET `/ledgers/{id}/snapshots?date=YYYY-MM-DD` | 返回按账户和标的保存的 `account_id`、`product_id`、`date`、`data` |
 | POST `/ledgers/{id}/invites` | 生成七天有效的一次性邀请码，返回 `invite`、`expires` |
 | GET `/ledgers/{id}/grants` | 所有者查授权名单，返回 `user_id`、`username`、`role` |
 | DELETE `/ledgers/{id}/grants/{user_id}` | 所有者撤销查询权限，返回 204 |
 | GET `/ledgers/{id}/export/{format}` | 所有者导出 `csv` 或 `xlsx`，支持 `account_id`、`start`、`end`。CSV 为带 BOM 的 UTF-8 流水，Excel 包含「持仓」和「交易」。日期筛选含起止日并用于流水，持仓采用当前估值 |
 | GET `/ledgers/{ledger_id}/import/template` | 下载「维序Vestio_批量导入模板.xlsx」，包含空白录入页、说明与示例、本账本账户及系统标的字典 |
-| POST `/ledgers/{ledger_id}/import/preview` | 只读预检，逐行返回校验结果 |
+| POST `/ledgers/{ledger_id}/import/preview` | 预检不写业务流水，成功时保存预览凭据并返回 `preview_id` |
 | POST `/ledgers/{ledger_id}/import/commit` | 重读文件并重新校验，整批写入和重算 |
+
+## 收益分析
+
+`GET /ledgers/{id}/analysis` 与 `GET /family/analysis` 返回账本或家庭去重汇总的逐日表现，仅允许账本所有者或已获只读授权成员查询，权限撤销后立即返回 403。`benchmark` 为年化目标收益率百分比（整数 0–100，默认 3），超范围返回 422。
+
+响应包含 `days`、`months`、`years`、`allocation`、`twr`、`xirr`、`benchmark`、`excess`、`drawdown`、`dividend_total`、`fx_total`，全部金额与比率均为精确十进制字符串，待估值、缺汇率或不可计算时为 `null`：
+
+- `days` 按业务日升序返回 `date`、`assets`（含现金总资产，人民币）、`pnl`（累计净盈亏，沿用总览口径）、`gain`（当日净收益）、`fx`（当日持仓汇兑贡献）、`dividend`（当日净分红）与 `stale`（是否沿用历史报价或汇率）。
+- `months`（`YYYY-MM`）与 `years`（`YYYY`）按自然月和自然年汇总 `gain`、`fx`、`dividend`。
+- `allocation` 按当前非零资产类别（`cash`、`us_stock`、`hk_stock`、`fund`、`qdii`、`money`）返回人民币市值 `value` 与权重 `weight`。
+- `twr` 与 `drawdown` 基于含现金总资产扣除外部资金流（同日独立区分流入与流出）计算，`xirr` 按 ACT/365 求解外部现金流年化内部收益率，`benchmark` 与 `excess` 为按观察天数折算的同期目标收益率及超额收益。
+
+## 写入一致性
+
+新增交易每次打开新表单生成一个 UUID。同一账本重试时保持相同的 `request_id` 与内容，服务端返回原始成功结果。相同编号提交不同内容返回 409。新建表单可录入另一笔金额相同的真实成交。
+
+编辑或删除时，将最初读取的 `recorded_at` 原样 URL 编码后作为 `revision` 传递，保留微秒及偏移量。缺编号或版本返回 428，版本过旧返回 409。收到冲突应先刷新并人工核对，不能直接用新版本重试覆盖。
+
+旧价所属日早于拆股业务日时，`valuation.value` 为调整后单价，`raw_value` 为原始单价，`split_factor` 为旧报价后至估值日各次拆股比例的乘积。行情来源、所属时间和获取时间不变。同日及以后的报价视为已反映当次拆股。计算市值时先乘份额再除比例。
+
+## 资金、对账与归档
+
+以下路径均相对于 `/api/v1`。账本所有者可写入及导出，授权成员仅可查询。所有金额、数量、汇率均用十进制字符串。写入资金和对账时使用独立的 UUID 请求编号，重试带同一编号及内容。
+
+| 请求 | 用途 |
+| --- | --- |
+| GET `/ledgers/{id}/funds` 或 `/family/funds` | 返回分币种余额 `balances`、手工与交易联动流水 `entries`、对账记录 `checks` 和汇总 `totals` |
+| POST `/ledgers/{id}/funds?request_id={uuid}` | 登记资金或转仓，返回 201 |
+| DELETE `/ledgers/{id}/funds/{entry_id}?revision={recorded_at}` | 撤销手工记录，版本过期返回 409，转仓撤销导致超卖时整笔回滚 |
+| POST `/ledgers/{id}/checks?request_id={uuid}` | 保存日末对账结果与估值依据，返回 201 |
+| GET `/ledgers/{id}/funds.csv` | 全部资金流水、转仓及对账记录，UTF-8 BOM，独立于原交易导出 |
+| GET `/archived-ledgers` | 本人可恢复的账本 |
+| POST `/ledgers/{id}/manage` | `action` 可为 rename、archive、restore、merge、delete。改名传 name，合并传 target_id |
+| POST `/ledgers/{id}/accounts/{account_id}/manage` | 归档、恢复、合并或删除空账户。编辑资料使用原 PUT 端点 |
+
+资金和对账共用 `account_id`、`date`、`currency`（CNY、USD、HKD）及可选 `note`。资金传 `kind` 和正数 `amount`，期初 opening 可为零。deposit 入金、withdrawal 出金、interest 利息、fee 费用、tax 税费。transfer 另传同账本目标账户 target_id。exchange 传 target_currency 及实际到账 received，rate 为到账除以付出。stock_transfer 传 target_id、product_id 和 quantity，省略 amount。转出和转入作为一笔转仓展示，原交易列表与交易导出不包含内部转仓分录。
+
+现金统计从各账户各币种首笔资金流水当天起计入买卖净额及现金分红。期初为日初值，单币种仅允许一笔且不得晚于已有资金流水。总览增加 `cash_cny`、`cash_income_cny`（利息扣独立费用与税费，按业务日汇率）、`net_assets_cny`（市值加现金）、`net_pnl_cny`（投资盈亏加现金净收入，未计现金汇兑损益）。
+
+对账传 `metric` 和 `actual`。cash 按原币，net_assets_cny 使用人民币。quantity、cost、market_value、dividends 须指定 product_id 及原币。返回 expected 和 difference（actual 减 expected）。依赖行情或汇率时，sources 保留来源、所属时间、获取时间及沿用状态。缺少必需数据返回 422。结果仅用于保留当时的核对依据。
+
+## 安全、账户与运行状态
+
+| 请求 | 用途 |
+| --- | --- |
+| POST `/auth/password` | 提交 `current_password` 与 `new_password`，成功 204 并撤销所有会话 |
+| GET / DELETE `/auth/sessions` | 当前用户的有效会话，或注销全部设备 |
+| DELETE `/auth/sessions/{id}` | 注销指定会话。列表中的设备信息来自客户端声明的 User-Agent |
+| GET `/auth/events` | 最近 100 条个人登录与安全操作记录 |
+| GET `/ledgers/{id}/events` | 仅所有者，最近 100 条账本操作记录 |
+| GET `/ledgers/{id}/invites` | 仅所有者，列出未过期的待使用邀请，不回显邀请码 |
+| DELETE `/ledgers/{id}/invites/{invite_id}` | 仅所有者，撤销邀请。已兑换的授权须从共享成员列表撤销 |
+| PUT `/ledgers/{id}/accounts/{account_id}` | 仅所有者，提交 `platform` 和 `name`，同平台同名返回 409 |
+| GET `/status` | 登录后查看数据库版本和各服务上次成功时间及是否超时 |
 
 ## 手动估值
 
@@ -42,6 +98,8 @@
 ## Web 批量导入
 
 三条接口均要求账本所有者权限。家人只读账本、家庭总览（`/family/import/...`）返回 403。POST 使用 `multipart/form-data`，字段 `file` 为单个 .xlsx，`skip_duplicates` 为可选布尔值，默认 false。超过 5 MB 返回 413，超过 2,000 条非空数据、文件损坏或表头不匹配返回 422。工作簿解压后限 64 MB。
+
+提交时在表单中附带 `preview_id`，使用预检时的原文件和选项。可提交的预览有效期为一小时，绑定当前账本、文件内容、重复选项、预览结果和账本变更序号。失效或不匹配返回 409，重新校验发现业务错误返回 422。已提交批次按同一凭据和文件重试会返回初次结果。请勿在网络超时后自动重新预检并提交新批次。
 
 保留「交易导入」的表头和列序，从第 2 行填写。支持中文和下方英文枚举，业务日期支持 Excel 日期、`YYYY-MM-DD`、`YYYY/MM/DD`。数量及金额等高精度值建议以文本填写，禁用公式。账户以当前账本的平台和名称匹配，多个同名匹配时拒绝。标的以市场和代码匹配，已有标的沿用系统名称，新标的必须填写名称。美股市场必填，默认 USD，港股默认 HK、HKD，基金默认 FUND、CNY。基金短数字代码补足六位并提示核对。
 

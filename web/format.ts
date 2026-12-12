@@ -9,7 +9,7 @@ export const tradeLabels: Record<TradeKind, string> = {
 export const costLabels: Record<AssetKind, string> = { us_stock: 'FIFO 先进先出', hk_stock: 'FIFO 先进先出', fund: '加权平均成本', qdii: '加权平均成本', money: '手填余额与收益' }
 export const statusLabels: Record<string, string> = { fresh: '可用', stale_fallback: '沿用前值', pending_valuation: '待估值', identity: '原币无需换算' }
 export const sessionLabels: Record<string, string> = { premarket: '盘前', afterhours: '盘后', regular_close: '常规收盘', daily_reference: '日参考', overnight: '隔夜', nav: '正式净值', money_yield: '公开收益', regular: '常规交易', pre: '盘前', after: '盘后', manual: '手工', reference: '参考汇率' }
-export const sourceLabel = (quote: Quote) => quote.source === 'manual' ? '手填余额' : quote.source || '—'
+export const sourceLabel = (quote: Quote) => quote.source === 'manual' ? '手填余额' : (quote.source || '—') + (quote.split_factor ? '（已按拆股调整）' : '')
 export function sign(value: Amount) {
   return value == null ? 0 : new Exact(value).comparedTo(0)
 }

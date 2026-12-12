@@ -71,7 +71,8 @@ def exercise(browser, origin, root, invite):
     page.get_by_role("button", name="Bento 卡片", exact=True).click()
     page.locator(".sidebar").get_by_text("资产总览").click()
     expect(page.locator("main")).to_contain_text("海外基金")
-    page.locator(".sidebar").get_by_text("家庭与导出").click()
+    page.locator(".sidebar").get_by_text("设置").click()
+    page.locator(".preferences nav").get_by_text("数据与导出").click()
     entry = page.get_by_role("button", name="批量导入")
     entry.click()
     # Importing both buys again would cover this sale. Skipping them must block it.
@@ -108,7 +109,7 @@ def exercise(browser, origin, root, invite):
     page.reload(wait_until="networkidle")
     page.locator(".ledger-switch").select_option("1")
     expect(page.locator("main")).to_contain_text("你拥有只读查看权限")
-    for label in ("历史", "家庭"):
+    for label in ("历史", "设置"):
         page.locator(".mobile-nav").get_by_text(label).click()
         expect(entry).to_have_count(0)
         expect(add_btn).to_have_count(0)

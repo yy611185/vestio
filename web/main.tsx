@@ -1,3 +1,4 @@
+import { Performance } from './performance'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ledgerPath, makeClient, type Account, type Auth, type Ledger, type Portfolio, type Product, type Trade } from './api'
@@ -7,15 +8,18 @@ import { runValuation } from './valuation'
 import { AlertCenter, useAlerts, Detail, Overview } from './portfolio'
 import { errorText, tradeLabels } from './format'
 import { ImportTrades } from './import-trades'
+import { Security } from './security'
+import { MoneyDesk, MaintenanceTools } from './funds'
 import './style.css'
 
 const tabs = [
   { title: '资产总览', short: '资产', icon: '▥' },
   { title: '标的详情', short: '核对', icon: '◎' },
   { title: '交易历史', short: '历史', icon: '≡' },
-  { title: '家庭与导出', short: '家庭', icon: '⌂' },
+  { title: '资金与对账', short: '资金', icon: '⇄' },
+  { title: '设置', short: '设置', icon: '⚙' },
 ]
-type Drawer = { type: 'alerts' } | { type: 'import' | 'ledger' | 'account' | 'product' | 'settings' } | { type: 'trade'; seed: TradeSeed } | { type: 'delete'; trade: Trade }
+type Drawer = { type: 'alerts' } | { type: 'import' | 'ledger' | 'account' | 'product' } | { type: 'trade'; seed: TradeSeed } | { type: 'delete'; trade: Trade }
 const readAuth = (): Auth | null => {
   try { const auth = JSON.parse(sessionStorage.getItem('wealth.auth') ?? 'null'); return auth?.access_token ? auth : null }
   catch { return null }
@@ -126,21 +130,26 @@ function App() {
   }, [auth?.access_token])
   const client = useMemo(() => makeClient(auth?.access_token, unauthorized), [auth?.access_token, unauthorized])
   if (!auth) return <Authentication client={client} notice={notice} onAuth={value => { setNotice(''); authenticate(value) }} />
-  return <Workspace key={auth.user_id} client={client} auth={auth} hidden={privacy === 'hidden'}
+  return <Workspace key={auth.user_id} client={client} auth={auth} signOut={s => { setNotice(s); authenticate(null) }} hidden={privacy === 'hidden'}
     toggleHidden={() => setPrivacy(privacy === 'hidden' ? 'visible' : 'hidden')} settings={<>
       <label>主题<select value={theme} onChange={e => setTheme(e.target.value === 'dark' ? 'dark' : 'light')}><option value="light">浅色</option><option value="dark">暗色</option></select></label>
       <label>涨跌配色<select value={scheme} onChange={e => setScheme(e.target.value === 'us' ? 'us' : 'cn')}><option value="cn">红涨绿跌</option><option value="us">绿涨红跌</option></select></label>
-      <button className="danger" onClick={() => {
+    </>} logout={<button className="danger" onClick={() => {
         setNotice(''); authenticate(null)
         void client.request('/auth/logout', 'POST').catch(() => {
           if (!readAuth()) setNotice('已清除本机登录，未能确认服务器会话已注销。')
         })
-      }}>退出登录</button>
-    </>} />
+      }}>退出登录</button>} />
 }
-function Workspace({ client, auth, hidden, toggleHidden, settings }: {
-  client: ReturnType<typeof makeClient>; auth: Auth; hidden: boolean; toggleHidden: () => void; settings: ReactNode
+function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signOut }: {
+  client: ReturnType<typeof makeClient>; auth: Auth; hidden: boolean; toggleHidden: () => void; settings: ReactNode; logout: ReactNode; signOut: (s: string) => void
 }) {
+  const groups = [
+    ['显示与隐私', '主题、金额与布局'], ['登录与安全', '密码、设备与登录记录'],
+    ['账本与账户', '账本、投资账户与标的'], ['家庭共享', '邀请与只读权限'],
+    ['数据与导出', '导入、导出与操作记录'], ['系统状态', '行情、备份与恢复演练'],
+  ]
+  const [group, setGroup] = useState(0)
   const [view, setView] = useState(0)
   const [historyClosed, setHistoryClosed] = useState(false)
   const [ledgerId, setLedgerId] = useState<number | 'family' | null>(null)
@@ -152,7 +161,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
   const products = useResource<Product[]>(client, '/products', version)
   const ledger = ledgers.data?.find(l => l.id === ledgerId) ?? ledgers.data?.find(l => l.role === 'owner') ?? ledgers.data?.[0]
   const family = ledgerId === 'family'
-  const path = family || !ledger ? '' : ledgerPath(ledger.id)
+  const path = family ? '/family' : !ledger ? '' : ledgerPath(ledger.id)
   const report = useResource<Portfolio>(client, family ? '/family/portfolio' : path ? path + '/portfolio' : null, version)
   const scopedLedgers = family ? ledgers.data ?? [] : ledger ? [ledger] : []
   const accountKey = scopedLedgers.map(l => l.id).join(',')
@@ -208,7 +217,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
   const error = ledgers.error || products.error || currentAccounts?.error || report.error
   const [committing, setCommitting] = useState(false)
   const openImport = () => setDrawer({ type: 'import' })
-  const titles = { import: '批量导入 · ' + ledger?.name, trade: '记一笔', account: '新增账户', product: '新增标的', delete: '删除交易', ledger: '新增账本', settings: '设置' }
+  const titles = { import: '批量导入 · ' + ledger?.name, trade: '记一笔', account: '新增账户', product: '新增标的', delete: '删除交易', ledger: '新增账本',  }
   const close = () => setDrawer(null)
   function selectLedger(id: number | 'family') {
     setLedgerId(id); setProductId(null); setMessage(''); close(); window.scrollTo(0, 0)
@@ -218,7 +227,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
   const openHistory = (closed = false) => { setHistoryClosed(closed); setView(2); setMessage(''); window.scrollTo(0, 0) }
   const openProduct = (id: number) => { setProductId(id); go(1) }
   const record = (id?: number, accountId?: number) => setDrawer({ type: 'trade', seed: { productId: id, accountId } })
-  const nav = (mobile: boolean) => tabs.map((item, index) => <button key={item.title} aria-current={view === index ? 'page' : undefined} onClick={() => go(index)}>
+  const nav = (mobile: boolean) => tabs.map((item, index) => <button key={item.title} aria-label={mobile ? item.short : item.title} aria-current={view === index ? 'page' : undefined} onClick={() => go(index)}>
     <span className="nav-icon" aria-hidden="true">{item.icon}</span>{mobile ? item.short : item.title}
   </button>)
   return <div className="layout">
@@ -240,11 +249,11 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
           <button onClick={() => setDrawer({ type: 'alerts' })} title="提示中心">提示
             {!!alerts.visible.length && <span className="badge warn">{alerts.visible.length}</span>}
           </button>
-          <button onClick={() => setDrawer({ type: 'settings' })} title={auth.username}>设置</button>
+
         </div>
       </div></header>
       <main>
-        <div className="split page-heading"><h1>{tabs[view].title}</h1>{owner && <div className={'actions' + (view === 0 ? ' heading-pair' : '')}>
+        <div className="split page-heading"><h1>{tabs[view].title}</h1>{owner && view < 3 && <div className={'actions' + (view === 0 ? ' heading-pair' : '')}>
           <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={action => {
             if (action === 'trade') record()
             else setDrawer({ type: action })
@@ -264,34 +273,65 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
               else setDrawer({ type: 'trade', seed: { kind: 'opening' } })
             }}>录入第一笔期初持仓</button>
             <button onClick={() => setDrawer({ type: 'account' })}>添加投资账户</button>
-            <button onClick={() => go(3)}>填写家人邀请码</button>
+            <button onClick={() => { setGroup(3); go(4) }}>填写家人邀请码</button>
           </div>
         </section>}
         {view === 0 && report.data && <Overview key={context} report={report.data} accounts={accounts} hidden={hidden} toggleHidden={toggleHidden}
-          history={() => openHistory(true)} open={openProduct} update={canRecord ? record : undefined} />}
+          history={() => openHistory(true)} open={openProduct} update={canRecord ? record : undefined}>
+          {!hidden && <Performance {...{ client, path, version }} />}
+        </Overview>}
         {view === 1 && report.data && <Detail client={client} version={version} positions={report.data.positions} closedPositions={report.data.closed_positions ?? []} selected={productId} select={setProductId}
           hidden={hidden} record={canRecord ? record : undefined} />}
         {view === 2 && accountReady && ledgers.data && <Trades report={report.data} open={openProduct} initialClosed={historyClosed} key={context + ':' + String(historyClosed)} client={client} ledgers={scopedLedgers} accounts={accounts}
           products={products.data ?? []} owner={canRecord} hidden={hidden} version={version}
           edit={trade => setDrawer({ type: 'trade', seed: { trade } })} remove={trade => setDrawer({ type: 'delete', trade })} />}
-        {view === 3 && <Family openImport={openImport} key={context} client={client} ledger={family ? undefined : ledger} owner={owner} accounts={accounts}
-          shared={ledgers.data?.filter(l => l.role === 'viewer') ?? []}
-          selectLedger={id => { selectLedger(id); go(0) }}
-          onRedeem={id => { setLedgerId(id); done('已获得账本访问权限') }} />}
+        {view === 3 && <MoneyDesk key={context} {...{ client, path, accounts, owner, hidden, version, done }} products={products.data ?? []} />}
+        {view === 4 && <section className="preferences">
+          <nav aria-label="设置分类">{groups.map(([title, description], i) =>
+            <button key={title} aria-pressed={group === i} onClick={() => { setGroup(i); setMessage('') }}>
+              {title}<small>{description}</small>
+            </button>)}</nav>
+          <div className="panel options" key={group}>
+            <div className="split"><h2>{groups[group][0]}</h2><small>{group < 2 ? auth.username : group === 5 ? '服务器' : family ? '家庭总览' : ledger?.name}</small></div>
+            {group === 0 && <div className="settings">{settings}
+              <label>金额和份额<select value={hidden ? 'hidden' : 'visible'} onChange={toggleHidden}>
+                <option value="visible">显示</option><option value="hidden">隐藏</option></select></label>
+              {['wealth.layout', 'wealth.historyLayout'].map((key, i) => <label key={key}>{i ? '交易历史' : '持仓'}默认布局（桌面）
+                <select defaultValue={localStorage.getItem(key) ?? 'cards'} onChange={e => localStorage.setItem(key, e.target.value)}>
+                  <option value="cards">卡片</option><option value="table">紧凑对账表</option>
+                </select></label>)}
+              <div className="split"><span>估值提示 · 已忽略 {alerts.ignored} 项</span><button disabled={!alerts.ignored} onClick={alerts.restore}>恢复提示</button></div>
+            </div>}
+            {group === 2 && <>
+              <div className="actions">
+                <button onClick={() => setDrawer({ type: 'ledger' })}>创建账本</button>
+                {owner && <><button onClick={() => setDrawer({ type: 'account' })}>新增投资账户</button>
+                <button onClick={() => setDrawer({ type: 'product' })}>登记标的</button></>}
+              </div>
+              <MaintenanceTools key={context} {...{ client, accounts, done, owner, version }} ledgers={ledgers.data ?? []} ledger={family ? undefined : ledger}
+                selectLedger={id => selectLedger(id)} />
+            </>}
+            {(group === 3 || group === 4) && <Family dataOnly={group === 4} openImport={openImport} key={context} client={client} ledger={family ? undefined : ledger} owner={owner} accounts={accounts}
+              shared={ledgers.data?.filter(l => l.role === 'viewer') ?? []}
+              selectLedger={id => { selectLedger(id); go(0) }}
+              onRedeem={id => { setLedgerId(id); done('已获得账本访问权限') }} />}
+            {[1, 4, 5].includes(group) && <Security key={String(context) + version} group={group} client={client} path={owner ? path : ''} signOut={signOut} />}
+            {group === 1 && logout}
+          </div>
+        </section>}
       </main>
     </div>
     <nav className="mobile-nav" aria-label="移动端导航">{nav(true)}</nav>
-    {drawer?.type === 'settings' && <Dialog title={titles.settings} close={close}><div className="settings">{settings}</div></Dialog>}
     {drawer?.type === 'alerts' && <Dialog title="提示中心" close={close}>
       {report.data ? <AlertCenter alerts={alerts} open={id => { close(); openProduct(id) }} /> :
         <p>{report.error ?? '正在加载估值提示…'}</p>}
     </Dialog>}
-    {owner && drawer && drawer.type !== 'alerts' && drawer.type !== 'settings' && <Dialog locked={committing} title={drawer.type === 'trade' && drawer.seed.trade ? '更正交易' : titles[drawer.type]} close={close}>
+    {(owner || drawer?.type === 'ledger') && drawer && drawer.type !== 'alerts' && <Dialog locked={committing} title={drawer.type === 'trade' && drawer.seed.trade ? '更正交易' : titles[drawer.type]} close={close}>
       {drawer.type === 'import' && <ImportTrades client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting} />}
-      {drawer.type === 'trade' && <TradeForm client={client} path={path} accounts={accounts} products={products.data ?? []} seed={drawer.seed} report={report.data!} hidden={hidden}
+      {drawer.type === 'trade' && <TradeForm client={client} path={path} accounts={accounts.filter(a => !a.archived)} products={products.data ?? []} seed={drawer.seed} report={report.data!} hidden={hidden}
         onDone={() => done(drawer.seed.trade ? '交易已更正' : '交易已保存')} />}
       {drawer.type === 'delete' && <Form label="确认删除" onSave={async () => {
-        await client.request(path + '/trades/' + drawer.trade.id, 'DELETE'); done('交易已删除')
+        await client.request(path + '/trades/' + drawer.trade.id + '?revision=' + encodeURIComponent(drawer.trade.recorded_at), 'DELETE'); done('交易已删除')
       }}><p>删除 {drawer.trade.date} 的{tradeLabels[drawer.trade.kind]}记录？系统将重算之后的持仓与盈亏。</p></Form>}
       {(drawer.type === 'account' || drawer.type === 'product' || drawer.type === 'ledger') &&
         <Maintenance client={client} path={path} mode={drawer.type} onDone={id => {

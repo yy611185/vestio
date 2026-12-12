@@ -26,7 +26,7 @@ def test_closed_without_quote(fx, kind):
         assert report["totals"]["total_pnl_cny"] is None
     else:
         amounts(report["totals"], total_pnl_cny=4)
-    check(fx.ledger_call("DELETE", f"/trades/{sale['id']}"), 204)
+    check(fx.ledger_call("DELETE", f"/trades/{sale['id']}", params={"revision": sale["recorded_at"]}), 204)
     assert not fx.report()["closed_positions"]
     amounts(fx.report()["positions"][0], quantity=2)
 
@@ -83,13 +83,13 @@ def test_mixed_accounts_family_and_exports(fx):
         assert closed["accounts"][0]["trade_count"] == 3
         amounts(report["totals"], realized_cny=70, dividends_cny=28, unrealized_cny=14,
                 market_value_cny=84, total_pnl_cny=112)
-    assert fx.ledger_call("DELETE", f"/trades/{sale['id']}", user=viewer).status_code == 403
+    assert fx.ledger_call("DELETE", f"/trades/{sale['id']}", params={"revision": sale["recorded_at"]}, user=viewer).status_code == 403
     assert len(check(fx.ledger_call("GET", f"/trades?product_id={product}", user=viewer))) == 5
     book = load_workbook(BytesIO(fx.ledger_call("GET", "/export/xlsx").content))
     assert book["持仓"].max_row == 2 and book["交易"].max_row == 6
     rows = csv.DictReader(fx.ledger_call("GET", "/export/csv").content.decode("utf-8-sig").splitlines())
     assert len(list(rows)) == 5
-    check(fx.ledger_call("PUT", f"/trades/{sale['id']}",
+    check(fx.ledger_call("PUT", f"/trades/{sale['id']}", params={"revision": sale["recorded_at"]},
                          json=fx.payload(product, "sell", 3, other, quantity="1", price="15")))
     assert not fx.report()["closed_positions"]
     amounts(fx.report()["positions"][0], quantity=2)

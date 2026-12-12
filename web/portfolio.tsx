@@ -92,8 +92,8 @@ export function AlertCenter({ alerts, open }: { alerts: ReturnType<typeof useAle
   </section>
 }
 
-export function Overview({ report, accounts, hidden, toggleHidden, history, open, update }: {
-  report: Portfolio; accounts: Account[]; hidden: boolean; toggleHidden: () => void
+export function Overview({ children, report, accounts, hidden, toggleHidden, history, open, update }: {
+  children?: React.ReactNode; report: Portfolio; accounts: Account[]; hidden: boolean; toggleHidden: () => void
   history: () => void; open: (id: number) => void; update?: (id: number, accountId?: number) => void
 }) {
   const [platform, setPlatform] = useState('')
@@ -110,16 +110,19 @@ export function Overview({ report, accounts, hidden, toggleHidden, history, open
       </div>
       <strong className="hero-value">{totals.market_value_cny === null ? '部分资产待估值' : money(totals.market_value_cny, hidden)}</strong>
       {totals.market_value_cny === null && <p>已估值部分 {money(totals.known_market_value_cny, hidden)}</p>}
+      <p className="hero-fx">现金 {money(totals.cash_cny, hidden)} · 含现金总资产 {money(totals.net_assets_cny, hidden)}</p>
       <p className="hero-fx">美元兑人民币 {numberText(fx.value, hidden, 4)} · {fx.business_date ?? '—'} · {sourceLabel(fx)} <Status quote={fx} /></p>
       {hk && <p className="hero-fx">港元兑人民币 {numberText(hk.value, hidden, 4)} · {hk.business_date ?? '—'} · {sourceLabel(hk)} <Status quote={hk} /></p>}
       <Metrics items={[
         ['未实现盈亏', <Pnl value={totals.unrealized_cny} hidden={hidden} />],
         ['已实现盈亏', <Pnl value={totals.realized_cny} hidden={hidden} />],
         ['累计净分红', money(totals.dividends_cny, hidden)],
-        ['总盈亏', <Pnl value={totals.total_pnl_cny} hidden={hidden} />],
+        ['总盈亏', <Pnl value={totals.net_pnl_cny} hidden={hidden} />],
       ]} />
+      <p className="hero-fx">总盈亏已计入利息减独立费用及税费 {money(totals.cash_income_cny, hidden)}，未计入现金汇兑损益。</p>
       {positions.length > 0 && <Distribution portfolio={report} />}
     </section>
+    {children}
     <div className="split section-title">
       <div className="actions">
         <h2>持仓</h2>

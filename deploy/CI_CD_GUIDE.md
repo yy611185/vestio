@@ -152,7 +152,7 @@ IMAGE_PREFIX="$IMAGE_PREFIX" IMAGE_TAG="$IMAGE_TAG" \
 ### 1. 在 GitHub 网页上一键回滚
 如果某次发布后发现异常：
 1. 在服务器查看上次版本记录：`cat /opt/vestio/.last-release`，或在 GitHub 仓库右侧 **Packages** 中找到之前的稳定标签（如 `sha-a1b2c3d4e5f6`）。
-2. 打开 GitHub 仓库 → **Actions → CI & Deploy (Vestio) → Run workflow**，在 `rollback_tag` 中填入该标签并点击运行，即可跳过构建直接把云端和 Web 端切回该版本。
+2. 打开 GitHub 仓库 → **Actions → CI & Deploy (Vestio) → Run workflow**，在 `rollback_tag` 中填入该标签并点击运行，将跳过构建并检查数据库兼容性。旧镜像未声明版本或目标版本过低会中止发布。
 
 ### 2. 数据库表结构变更提醒
-当前 `init` 容器仅负责创建尚不存在的表与索引，不会自动修改已有表的字段。如后续开发涉及修改已有数据库表结构（加列、改类型、改约束），请先引入 Alembic 迁移脚本并在测试环境验证后再推到 `main`。
+数据库使用 `backend/ledger/migrations.py` 顺序升级。版本上升时暂停写入并强制备份，禁止直接降级。迁移失败或需恢复旧版本时，按 [部署手册](../DEPLOY.md) 在隔离库恢复并重新核对升级后写入的流水。异地备份也在该手册中配置。

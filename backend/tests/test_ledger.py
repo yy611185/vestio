@@ -1,3 +1,5 @@
+from uuid import uuid4
+import os
 import csv
 import io
 from datetime import timedelta
@@ -59,7 +61,7 @@ class Fixture:
 
     def add(self, product, kind, index, account_id=None, **values):
         data = self.payload(product, kind, index, account_id, **values)
-        return check(self.ledger_call("POST", "/trades", json=data), 201)
+        return check(self.ledger_call("POST", "/trades", json=data, params={"request_id": str(uuid4())}), 201)
 
     def payload(self, product, kind, index, account_id=None, **values):
         return dict(account_id=account_id or self.account, product_id=product, kind=kind,
@@ -81,7 +83,31 @@ class Fixture:
 
 @pytest.fixture
 def fx(tmp_path):
-    return Fixture("sqlite:///" + (tmp_path / "ledger.db").as_posix())
+    url = os.getenv("VESTIO_TEST_POSTGRES")
+    if not url:
+        yield Fixture("sqlite:///" + (tmp_path / "ledger.db").as_posix())
+        return
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+    from ledger.db import initialize
+    schema = "test_" + uuid4().hex
+    admin = create_engine(url)
+    with admin.begin() as conn:
+        conn.execute(text("CREATE SCHEMA " + schema))
+    scoped = make_url(url).update_query_dict({"options": "-csearch_path=" + schema})
+    engine = create_engine(scoped)
+    try:
+        initialize(engine)
+        fixture = Fixture(scoped)
+        try:
+            yield fixture
+        finally:
+            fixture.app.state.engine.dispose()
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text("DROP SCHEMA " + schema + " CASCADE"))
+        admin.dispose()
 
 
 def amounts(row, **expected):
@@ -113,10 +139,10 @@ def test_fifo_fx_dividend_split_and_correction(fx):
     before = check(fx.ledger_call("GET", "/snapshots", params={"date": history_date}))[0]
     amounts(before["data"], realized=208, quantity=3)
     corrected = fx.payload(stock, "opening", 0, quantity="10", amount="200")
-    check(fx.ledger_call("PUT", f"/trades/{opening['id']}", json=corrected))
+    opening = check(fx.ledger_call("PUT", f"/trades/{opening['id']}", params={"revision": opening["recorded_at"]}, json=corrected))
     after = check(fx.ledger_call("GET", "/snapshots", params={"date": history_date}))[0]
     amounts(after["data"], realized=108, realized_cny=1306)
-    assert fx.ledger_call("DELETE", f"/trades/{opening['id']}").status_code == 422
+    assert fx.ledger_call("DELETE", f"/trades/{opening['id']}", params={"revision": opening["recorded_at"]}).status_code == 422
     amounts(fx.report()["positions"][0], realized=108)
 
 
@@ -259,10 +285,10 @@ def test_move_correction_rebuilds_both_accounts_and_rolls_back(fx):
     sale = fx.add(fund, "sell", 2, quantity="10", price="2")
 
     moved = fx.payload(fund, "opening", 0, account_id=account2, quantity="10", amount="10")
-    assert fx.ledger_call("PUT", f"/trades/{initial['id']}", json=moved).status_code == 422
+    assert fx.ledger_call("PUT", f"/trades/{initial['id']}", params={"revision": initial["recorded_at"]}, json=moved).status_code == 422
     assert fx.report()["closed_positions"][0]["accounts"][0]["account_id"] == fx.account
-    assert fx.ledger_call("DELETE", f"/trades/{sale['id']}").status_code == 204
-    check(fx.ledger_call("PUT", f"/trades/{initial['id']}", json=moved))
+    assert fx.ledger_call("DELETE", f"/trades/{sale['id']}", params={"revision": sale["recorded_at"]}).status_code == 204
+    check(fx.ledger_call("PUT", f"/trades/{initial['id']}", params={"revision": initial["recorded_at"]}, json=moved))
     rows = check(fx.ledger_call("GET", "/snapshots", params={"date": str(fx.days[2])}))
     assert [row["account_id"] for row in rows] == [account2]
     amounts(rows[0]["data"], quantity=10, cost=10)

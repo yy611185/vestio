@@ -1,12 +1,12 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, func
 
-from .db import Account, Product, Snapshot, Trade, now
-from .market import CN, latest, product_target
+from .db import Movement, Account, Product, Quote, Snapshot, Trade, now
+from .market import CN, latest, product_target, quote_data
 
 ZERO = Decimal(0)
 ONE = Decimal(1)
@@ -49,114 +49,192 @@ class Lot:
         return convert(self.cost, self.fx_rate)
 
 
+def take_lots(lots, quantity):
+    """Consume FIFO, preserving the original acquisition and FX for every portion."""
+    portions = []
+    for lot in lots:
+        if not quantity:
+            break
+        units = min(quantity, lot.quantity)
+        cost = lot.cost if units == lot.quantity else lot.cost * units / lot.quantity
+        lot.quantity -= units
+        lot.cost -= cost
+        portions.append(Lot(lot.date, lot.trade_id, lot.kind, units, cost, lot.fx_rate))
+        quantity -= units
+    lots[:] = [lot for lot in lots if lot.quantity]
+    return portions
+
+
+def inherit_splits(splits, prior):
+    # A split can be recorded in both accounts or arrive via multiple transfers.
+    # Keep repeated events on one day, without applying the same split twice.
+    splits.extend((Counter(prior) - Counter(splits)).elements())
+
+
+def transfer_batches(db, product, account_id):
+    # Process the ledger chronologically so chained transfers and backdated edits
+    # always derive cost from the original trades, without recursive replays.
+    account = db.get(Account, account_id)
+    links = dict(db.execute(select(Movement.out_id, Movement.in_id).join(
+        Account, Account.id == Movement.account_id).where(Account.ledger_id == account.ledger_id,
+        Movement.product_id == product.id, Movement.kind == "stock_transfer")).all())
+    history = db.scalars(select(Trade).join(Account).where(Account.ledger_id == account.ledger_id,
+        Trade.product_id == product.id).order_by(Trade.date, Trade.id))
+    inventories = defaultdict(list)
+    adjustments = defaultdict(list)
+    moved = {}
+    rates = {}
+    for t in history:
+        lots = inventories[t.account_id]
+        if t.kind in ("opening", "buy", "reinvest"):
+            if t.date not in rates:
+                rates[t.date] = fx(db, product.currency, t.date)["value"]
+            lots.append(Lot(t.date, t.id, t.kind, t.quantity, acquisition_cost(t), rates[t.date]))
+        elif t.kind == "split":
+            adjustments[t.account_id].append((t.date, t.ratio))
+            for lot in lots:
+                lot.quantity *= t.ratio
+        elif t.kind == "transfer_in":
+            parts, prior = moved[t.id]
+            inherit_splits(adjustments[t.account_id], prior)
+            lots.extend(Lot(**vars(part)) for part in parts)
+            lots.sort(key=lambda part: (part.date, part.trade_id))
+        elif t.kind in ("sell", "transfer_out"):
+            if t.quantity > sum((lot.quantity for lot in lots), ZERO):
+                raise ValueError(f"交易 {t.id} 或后续转仓超过可用份额")
+            parts = take_lots(lots, t.quantity)
+            if t.kind == "transfer_out":
+                moved[links[t.id]] = parts, adjustments[t.account_id].copy()
+    return moved
+
+
+def acquisition_cost(trade):
+    if trade.kind == "reinvest":
+        return trade.amount - trade.fee
+    return (trade.amount if trade.amount is not None else trade.price * trade.quantity) + trade.fee
+
+
 def replay(db, product, trades, day, live=False, *, rates=None, on_oversell=None):
     with localcontext() as context:
         context.prec = 180
-        return calculate(db, product, trades, day, live, rates, on_oversell)
+        return next(calculate(db, product, trades, [day], live, rates, on_oversell))
 
 
-def calculate(db, product, trades, day, live, rates, on_oversell):
+def calculate(db, product, trades, days, live, rates, on_oversell, prices=None):
     lots = []
     realized = realized_cny = dividends = dividends_cny = balance = income = ZERO
     last_money = None
     rows = []
     reinvestments = []
-    for trade in trades:
-        if trade.date > day:
-            break
-        kind = trade.kind
-        business_fx = rates[trade.date] if rates is not None else fx(db, trade.currency, trade.date)
-        rate = business_fx["value"]
-        cash = profit = cny_profit = None
-        if kind == "money_update":
-            last_money = trade
-            balance = trade.balance
-            income = trade.income if trade.income_mode == "cumulative" else income + trade.income
-            realized = realized_cny = income
-            cash = trade.income
-        elif kind == "split":
-            for lot in lots:
-                lot.quantity *= trade.ratio
-        elif kind in {"opening", "buy", "reinvest", "dividend"}:
-            if kind in {"reinvest", "dividend"}:
-                cash = trade.amount - trade.fee
-                dividends += cash
-                dividends_cny = add(dividends_cny, convert(cash, rate))
-            if kind != "dividend":
-                cost = cash if kind == "reinvest" else (
-                    trade.amount if trade.amount is not None else trade.price * trade.quantity
-                ) + trade.fee
-                if product.kind in {"fund", "qdii"} and lots:
-                    lots[0].quantity += trade.quantity
-                    lots[0].cost += cost
-                else:
-                    lot_kind = "weighted_average" if product.kind in {"fund", "qdii"} else kind
-                    lots.append(Lot(trade.date, trade.id, lot_kind, trade.quantity, cost, rate))
-                if kind == "reinvest":
-                    reinvestments.append(dict(trade_id=trade.id, date=trade.date, amount=cash,
-                                              quantity=trade.quantity))
-                if cash is None:
-                    cash = -cost
-        elif kind == "sell":
-            remaining = sum((lot.quantity for lot in lots), ZERO)
-            if trade.quantity > remaining:
-                if on_oversell is not None:
-                    on_oversell(trade)
+    cursor = 0
+    moved = None
+    splits = []
+    for day in days:
+        while cursor < len(trades) and trades[cursor].date <= day:
+            trade = trades[cursor]
+            cursor += 1
+            kind = trade.kind
+            business_fx = rates[trade.date] if rates is not None else fx(db, trade.currency, trade.date)
+            rate = business_fx["value"]
+            cash = profit = cny_profit = None
+            if kind == "money_update":
+                last_money = trade
+                balance = trade.balance
+                income = trade.income if trade.income_mode == "cumulative" else income + trade.income
+                realized = realized_cny = income
+                cash = trade.income
+            elif kind == "transfer_in":
+                if moved is None:
+                    moved = transfer_batches(db, product, trade.account_id)
+                parts, prior = moved[trade.id]
+                inherit_splits(splits, prior)
+                lots.extend(parts)
+                lots.sort(key=lambda lot: (lot.date, lot.trade_id is None, lot.trade_id))
+            elif kind == "split":
+                splits.append((trade.date, trade.ratio))
+                for lot in lots:
+                    lot.quantity *= trade.ratio
+            elif kind in {"opening", "buy", "reinvest", "dividend"}:
+                if kind in {"reinvest", "dividend"}:
+                    cash = trade.amount - trade.fee
+                    dividends += cash
+                    dividends_cny = add(dividends_cny, convert(cash, rate))
+                if kind != "dividend":
+                    cost = acquisition_cost(trade)
+                    if product.kind in {"fund", "qdii"} and lots:
+                        lots[0].quantity += trade.quantity
+                        lots[0].cost += cost
+                    else:
+                        lot_kind = "weighted_average" if product.kind in {"fund", "qdii"} else kind
+                        lots.append(Lot(trade.date, trade.id, lot_kind, trade.quantity, cost, rate))
+                    if kind == "reinvest":
+                        reinvestments.append(dict(trade_id=trade.id, date=trade.date, amount=cash,
+                                                  quantity=trade.quantity))
+                    if cash is None:
+                        cash = -cost
+            elif kind in {"sell", "transfer_out"}:
+                remaining = sum((lot.quantity for lot in lots), ZERO)
+                if trade.quantity > remaining:
+                    if on_oversell is not None:
+                        on_oversell(trade)
+                        continue
+                    raise ValueError(f"卖出份额超过可用持仓（交易 {trade.id}）")
+                parts = take_lots(lots, trade.quantity)
+                if kind == "transfer_out":
                     continue
-                raise ValueError(f"卖出份额超过可用持仓（交易 {trade.id}）")
-            sold = trade.quantity
-            costs, converted_costs = [], []
-            for lot in lots:
-                quantity = min(sold, lot.quantity)
-                if quantity:
-                    cost = lot.cost if quantity == lot.quantity else (lot.cost * quantity) / lot.quantity
-                    lot.quantity -= quantity
-                    lot.cost -= cost
-                    costs.append(cost)
-                    converted_costs.append(convert(cost, lot.fx_rate))
-                sold -= quantity
-                if not sold:
-                    break
-            lots = [lot for lot in lots if lot.quantity]
-            cash = trade.price * trade.quantity - trade.fee
-            profit = cash - add(*costs)
-            cny_profit = add(convert(cash, rate), *[None if item is None else -item for item in converted_costs])
-            realized += profit
-            realized_cny = add(realized_cny, cny_profit)
-        rows.append(dict(id=trade.id, fx_rate=rate, business_fx=business_fx, cash=cash, cash_cny=convert(cash, rate) if cash is not None else None,
-                         realized=profit, realized_cny=cny_profit))
+                costs = [part.cost for part in parts]
+                converted_costs = [part.cost_cny for part in parts]
+                cash = trade.price * trade.quantity - trade.fee
+                profit = cash - add(*costs)
+                cny_profit = add(convert(cash, rate), *[None if item is None else -item for item in converted_costs])
+                realized += profit
+                realized_cny = add(realized_cny, cny_profit)
+            rows.append(dict(id=trade.id, fx_rate=rate, business_fx=business_fx, cash=cash, cash_cny=convert(cash, rate) if cash is not None else None,
+                             realized=profit, realized_cny=cny_profit))
 
-    quantity = add(*(lot.quantity for lot in lots))
-    cost = add(*(lot.cost for lot in lots))
-    cost_cny = add(*(lot.cost_cny for lot in lots))
-    rate = fx(db, product.currency, day, live)
-    public_yield = None
-    if product.kind == "money":
-        valuation = dict(value=balance if last_money else None, source="manual",
-                         business_date=last_money.date if last_money else None,
-                         as_of=last_money.date if last_money else None, session="manual",
-                         fetched_at=last_money.recorded_at if last_money else None,
-                         status=("fresh" if last_money.date == day else "stale_fallback") if last_money else "pending_valuation", currency=product.currency)
-        public_yield = latest(db, product.market, product.code, "money_yield", day, live=live)
-        value = balance
-        cost = cost_cny = balance
-    else:
-        valuation = latest(db, *product_target(product)[:3], day, live=live)
-        value = convert(quantity, valuation["value"])
-    value_cny = convert(value, rate["value"]) if value is not None else None
-    unrealized = value - cost if value is not None else None
-    unrealized_cny = value_cny - cost_cny if value_cny is not None and cost_cny is not None else None
-    return dict(quantity=quantity, cost=cost, cost_cny=cost_cny, market_value=value,
-                market_value_cny=value_cny, realized=realized, realized_cny=realized_cny,
-                unrealized=unrealized, unrealized_cny=unrealized_cny, dividends=dividends,
-                dividends_cny=dividends_cny, total_pnl=add(realized, unrealized, dividends),
-                total_pnl_cny=add(realized_cny, unrealized_cny, dividends_cny),
-                average_cost=cost / quantity if quantity else None, valuation=valuation,
-                fx=rate, public_yield=public_yield, reinvestments=reinvestments, money_income=income if last_money else None,
-                cost_method={"us_stock": "fifo", "hk_stock": "fifo", "fund": "weighted_average", "qdii": "weighted_average",
-                             "money": "manual_balance"}[product.kind],
-                lots=[dict(**vars(lot), cost_cny=lot.cost_cny, unit_cost=lot.cost / lot.quantity)
-                      for lot in lots]), rows
+        quantity = add(*(lot.quantity for lot in lots))
+        cost = add(*(lot.cost for lot in lots))
+        cost_cny = add(*(lot.cost_cny for lot in lots))
+        rate = rates[day] if prices is not None else fx(db, product.currency, day, live)
+        public_yield = None
+        if product.kind == "money":
+            valuation = dict(value=balance if last_money else None, source="manual",
+                             business_date=last_money.date if last_money else None,
+                             as_of=last_money.date if last_money else None, session="manual",
+                             fetched_at=last_money.recorded_at if last_money else None,
+                             status=("fresh" if last_money.date == day else "stale_fallback") if last_money else "pending_valuation", currency=product.currency)
+            public_yield = prices[day] if prices is not None else latest(db, product.market, product.code, "money_yield", day, live=live)
+            value = balance
+            cost = cost_cny = balance
+        else:
+            valuation = prices[day] if prices is not None else latest(db, *product_target(product)[:3], day, live=live)
+            price = valuation["value"]
+            factor = ONE
+            if price is not None:
+                for split_day, ratio in splits:
+                    if split_day > valuation["business_date"]:
+                        factor *= ratio
+            if factor != ONE:
+                # Keep the source observation intact. Divide after multiplication
+                # to avoid rounding a recurring adjusted unit price twice.
+                valuation = dict(valuation, raw_value=price, split_factor=factor, value=price / factor)
+                value = quantity * price / factor
+            else:
+                value = convert(quantity, price)
+        value_cny = convert(value, rate["value"]) if value is not None else None
+        unrealized = value - cost if value is not None else None
+        unrealized_cny = value_cny - cost_cny if value_cny is not None and cost_cny is not None else None
+        yield dict(quantity=quantity, cost=cost, cost_cny=cost_cny, market_value=value,
+                    market_value_cny=value_cny, realized=realized, realized_cny=realized_cny,
+                    unrealized=unrealized, unrealized_cny=unrealized_cny, dividends=dividends,
+                    dividends_cny=dividends_cny, total_pnl=add(realized, unrealized, dividends),
+                    total_pnl_cny=add(realized_cny, unrealized_cny, dividends_cny),
+                    average_cost=cost / quantity if quantity else None, valuation=valuation,
+                    fx=rate, public_yield=public_yield, reinvestments=reinvestments, money_income=income if last_money else None,
+                    cost_method={"us_stock": "fifo", "hk_stock": "fifo", "fund": "weighted_average", "qdii": "weighted_average",
+                                 "money": "manual_balance"}[product.kind],
+                    lots=[dict(**vars(lot), cost_cny=lot.cost_cny, unit_cost=lot.cost / lot.quantity)
+                          for lot in lots]), rows
 
 
 def wire(value):
@@ -176,23 +254,53 @@ def trades_for(db, account_id, product_id):
                       .order_by(Trade.date, Trade.id)).all()
 
 
+def daily_quotes(db, target, days, current):
+    """Pick one close per business date and carry it forward, including gaps."""
+    market, code, kind = target
+    if days[0] == current:
+        return {current: latest(db, *target, current, live=True)}
+    rank = func.row_number().over(partition_by=Quote.business_date, order_by=(
+        Quote.as_of.desc(), Quote.fetched_at.desc(), Quote.id.desc()))
+    keys = select(Quote.id, rank.label("rn")).where(
+        Quote.market == market, Quote.code == code, Quote.kind == kind,
+        Quote.business_date <= days[-1]).subquery()
+    rows = iter(db.scalars(select(Quote).join(keys, Quote.id == keys.c.id)
+                           .where(keys.c.rn == 1).order_by(Quote.business_date)))
+    previous, upcoming = None, next(rows, None)
+    result = {}
+    for day in days:
+        while upcoming and upcoming.business_date <= day:
+            previous, upcoming = upcoming, next(rows, None)
+        result[day] = (latest(db, *target, day, live=True) if day == current
+                       else quote_data(previous, day))
+    return result
+
+
 def rebuild(db, account_id, product_id, start, end=None):
-    end = end or today()
+    current = today()
+    end = end or current
     trades = trades_for(db, account_id, product_id)
-    product = db.get(Product, product_id)
-    rates = {d: fx(db, product.currency, d) for d in {t.date for t in trades if t.date <= end}}
-    replay(db, product, trades, end, rates=rates)
     db.execute(delete(Snapshot).where(Snapshot.account_id == account_id, Snapshot.product_id == product_id,
                                      Snapshot.date >= start, Snapshot.date <= end))
     if not trades:
         return
-    day = max(start, trades[0].date)
-    while day <= end:
-        result, _ = replay(db, product, trades, day, live=day == today(), rates=rates)
-        db.add(Snapshot(account_id=account_id, product_id=product_id, date=day, data=wire(result)))
-        if len(db.new) >= 128:
-            db.flush()
-        day += timedelta(days=1)
+    first = max(start, trades[0].date)
+    days = [first + timedelta(days=i) for i in range((end - first).days + 1)]
+    if not days:
+        return
+    product = db.get(Product, product_id)
+    currency = product.currency
+    rate_days = sorted(set(days).union(t.date for t in trades if t.date <= end))
+    rates = ({day: fx(db, currency, day) for day in rate_days} if currency == "CNY"
+             else daily_quotes(db, ("FX", currency, "fx"), rate_days, current))
+    prices = daily_quotes(db, product_target(product)[:3], days, current)
+    with localcontext() as context:
+        context.prec = 180
+        states = calculate(db, product, trades, days, False, rates, None, prices)
+        for day, (result, _) in zip(days, states, strict=True):
+            db.add(Snapshot(account_id=account_id, product_id=product_id, date=day, data=wire(result)))
+            if len(db.new) >= 128:
+                db.flush()
 
 
 def is_active(kind, result):
@@ -237,6 +345,12 @@ def portfolio(db, ledger_ids, account_id=None, product_id=None):
         closed.sort(key=lambda p: (p["last_trade_date"], p["product_id"]), reverse=True)
         totals = {field: add(*(a[field] for a in slices)) for field in FIELDS if field.endswith("_cny")}
         totals["known_market_value_cny"] = add(*(a["market_value_cny"] or ZERO for a in slices))
+        if product_id is None:
+            from .funds import cash_summary
+            summary = cash_summary(db, ledger_ids, day, account_id)
+            totals.update(summary["totals"])
+            totals["net_assets_cny"] = add(totals["market_value_cny"], totals["cash_cny"])
+            totals["net_pnl_cny"] = add(totals["total_pnl_cny"], totals["cash_income_cny"])
         return dict(ledger_ids=ledger_ids, positions=positions, closed_positions=closed,
                     totals=totals, usd_cny=fx(db, "USD", day, True),
                     hkd_cny=fx(db, "HKD", day, True))

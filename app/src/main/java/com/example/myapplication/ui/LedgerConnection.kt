@@ -45,7 +45,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
         ))
     }
     var username by remember { mutableStateOf(prefs.getString("username", "").orEmpty()) }
-    var token by remember { mutableStateOf(prefs.getString("token", null)) }
+    var token by remember { mutableStateOf(SessionVault.load(prefs, address)) }
     var online by remember { mutableStateOf(initialOnline) }
     var showConnection by rememberSaveable {
         mutableStateOf(shouldPromptInitialConnection(
@@ -65,7 +65,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
         LedgerApp(repository, if (active) "在线实连" else "离线演示",
             onConnection = { showConnection = true },
             onExpired = {
-                prefs.edit().remove("token").apply()
+                prefs.edit().remove("token").remove("sealed_session").apply()
                 token = null
                 expired = true
                 showConnection = true
@@ -82,7 +82,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
                     val endpoint = address
                     fun clearSession() {
                         logoutError = null
-                        prefs.edit().putBoolean("online", false).putBoolean("demo_chosen", true).remove("token").apply()
+                        prefs.edit().putBoolean("online", false).putBoolean("demo_chosen", true).remove("token").remove("sealed_session").apply()
                         online = false
                         token = null
                         expired = false
@@ -96,8 +96,9 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
                         })
                 },
                 onConnected = { server, session ->
+                    val sealed = SessionVault.seal(session.token, server)
                     prefs.edit().putString("address", server).putString("username", session.username)
-                        .putString("token", session.token).putBoolean("online", true)
+                        .remove("token").putString("sealed_session", sealed).putBoolean("online", true)
                         .putBoolean("demo_chosen", false).apply()
                     logoutError = null
                     address = server

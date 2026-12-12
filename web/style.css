@@ -210,7 +210,7 @@ dialog::backdrop { background: #0B0D118c; }
   .ledger-switch { max-width: 160px; font-size: 14px; }
   .mobile-brand { display: grid; width: auto; height: auto; background: none; color: var(--ink); line-height: 1.15; font-size: 16px; font-weight: 700; }
   .mobile-brand small { font-size: 10px; font-weight: 500; }
-  .mobile-nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; z-index: 4; inset: auto 0 0; background: var(--surface); border-top: 1px solid var(--border); padding: 5px 8px max(5px, env(safe-area-inset-bottom)); }
+  .mobile-nav { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; z-index: 4; inset: auto 0 0; background: var(--surface); border-top: 1px solid var(--border); padding: 5px 8px max(5px, env(safe-area-inset-bottom)); }
   .mobile-nav button { flex-direction: column; gap: 3px; font-size: 12px; padding: 6px 2px; }
   .legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .page-heading { flex-wrap: wrap; }
@@ -267,3 +267,47 @@ dialog:has(.import-trades) > .split button { flex: none; }
   .page-heading .actions.heading-pair .action-menu { left: 0; right: auto; }
   .page-heading .actions button { padding-inline: 10px; font-size: 13px; }
 }
+
+.security { min-width: 0; overflow-wrap: anywhere; }
+.security h3 { margin: 14px 0 8px; }
+.security details { border-bottom: 1px solid var(--border); padding: 12px 0; }
+.security summary { cursor: pointer; font-weight: 600; }
+.security details[open] summary, .security select { margin-bottom: 12px; }
+.security .activity { padding: 10px 0; }
+.security .activity small { display: block; margin: 5px 0; }
+
+.preferences { display:grid; grid-template-columns: 210px minmax(0,1fr); gap:24px; align-items:start; }
+.preferences nav { display:grid; gap:4px; }
+.preferences nav button { display:grid; text-align:left; justify-content:start; padding:12px 15px; gap:3px; border-color:transparent; background:transparent; font-weight:600; }
+.preferences nav small { font-weight:400; color:var(--secondary); }
+.preferences nav button[aria-pressed=true] { background:var(--soft); color:var(--soft-ink); box-shadow:inset 3px 0 var(--soft-ink); }
+.preferences .options { padding:24px; gap:18px; overflow-wrap:anywhere; }
+.options > .split { align-items:center; border-bottom:1px solid var(--border); padding-bottom:15px; }
+.options .bento { display:block; }
+.options .panel { padding:12px 0; border:0; }
+.options .panel h2 { font-size:15px; }
+.settings label { grid-template-columns: minmax(0,1fr) minmax(128px,45%); align-items:center; }
+.settings .split { align-items:center; }
+.security:empty { display:none; }
+@media(max-width:900px){
+  .preferences { grid-template-columns:minmax(0,1fr); gap:14px; }
+  .preferences nav { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .preferences nav button { justify-content:center; padding:10px 0; font-size:13px; }
+  .preferences nav small { display:none; }
+  .preferences .options { padding:15px; }
+}
+
+.fund-line { display:flex; align-items:center; justify-content:space-between; gap:14px; border-top:1px solid var(--border); padding:12px 0; overflow-wrap:anywhere; }
+.fund-line > :last-child { text-align:right; font-variant-numeric:tabular-nums; }
+.fund-line small { display:block; margin-top:4px; color:var(--secondary); }
+.entry-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.options summary { cursor:pointer; }
+.options details[open] > label { margin:12px 0; }
+@media(max-width:540px){.entry-grid { grid-template-columns:minmax(0,1fr); }}
+.performance { margin-block: 16px; font-variant-numeric: tabular-nums }
+.performance .actions { margin-block: 16px; flex-wrap: wrap }
+.performance .trends { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:24px; margin-block:20px }
+.performance svg { display:block; width:100%; color:#138f82; cursor:crosshair }
+.performance table { width:100%; white-space:nowrap }
+.performance td,.performance th { padding:8px; text-align:right }
+.performance td:first-child,.performance th:first-child { text-align:left }

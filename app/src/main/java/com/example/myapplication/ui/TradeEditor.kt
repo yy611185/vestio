@@ -35,6 +35,7 @@ internal fun TradeEditor(
     onError: (Exception, (String) -> Unit) -> Unit, onDismiss: () -> Unit, onSaved: (String) -> Unit
 ) {
     val original = request.trade?.input
+    val requestId = remember(request) { java.util.UUID.randomUUID().toString() }
     var confirmDelete by remember { mutableStateOf(false) }
     var kind by remember { mutableStateOf(original?.kind ?: request.kind) }
     var accountId by remember { mutableStateOf(original?.account_id ?: request.accountId ?: accounts.firstOrNull()?.id) }
@@ -125,7 +126,7 @@ internal fun TradeEditor(
             if (kind == TradeKind.split || original?.note?.isNotBlank() == true) {
                 InputField("备注（选填）", note, { note = it }, obscure = hidden)
             }
-            LedgerCard { TradePreview(input, product, current, fx, hidden) }
+            LedgerCard { TradePreview(input, product, current.takeIf { original == null && input.date == repository.today }, fx, hidden) }
             error?.let { StatusBanner(it, warn = true) }
             if (operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (accounts.isEmpty() || candidates.isEmpty()) Meta("请先在家庭页添加投资账户和适用标的。")
@@ -134,7 +135,7 @@ internal fun TradeEditor(
                 onClick = {
                     error = input.validationError(repository.today)
                     if (error == null) operation.run(
-                        { repository.save(context, input, request.trade?.id) },
+                        { repository.save(context, input, request.trade?.id, request.trade?.recorded_at, requestId) },
                         { onSaved(if (request.trade == null) "已保存交易" else "已保存更正并重算") },
                         { onError(it) { message -> error = message } })
                 }) { Text(if (request.trade == null) "保存交易" else "保存更正") }
@@ -151,7 +152,7 @@ internal fun TradeEditor(
             text = { Text("删除后会从该业务日起重算持仓、盈亏和快照。") },
             confirmButton = {
                 LedgerTextButton(enabled = !operation.busy, onClick = {
-                    operation.run({ repository.deleteTrade(context, trade.id) },
+                    operation.run({ repository.deleteTrade(context, trade.id, trade.recorded_at) },
                         { onSaved("已删除交易并重算") },
                         { confirmDelete = false; onError(it) { message -> error = message } })
                 }) { Text("确认删除") }

@@ -2,6 +2,36 @@
 
 以下为 Linux 服务器操作步骤和验收标准，尚未在本版执行。服务端压缩包包含构建源码，不含镜像、生产数据、Android 工程或签名密钥。
 
+## 数据库版本 2 与客户端升级
+
+1. 在隔离环境验收。正式升级时先停止旧 api、market，执行并校验 PostgreSQL 备份。不要同时运行新旧写入端。
+2. 使用新版 `init`。版本记录位于 `schema_versions`。迁移增加设备信息、审计、写入凭据及服务心跳，按账户与标的从首笔拆股日起重建快照。版本 2 增加账本和账户归档标记、资金流水及对账记录表。已有账本和账户保持启用，现金统计按账户和币种由用户录入后开启。大账本请预留维护时间和磁盘空间。
+3. 升级 Web 和 Android 后开放写入。旧版提交缺少请求编号或交易版本时返回 428。原有同平台同名账户保留，所有者在设置中按 ID 逐个改名，处理完再运行一次 init 建立唯一索引。存在冲突期间，服务端仍会拒绝新增重复账户。
+4. 检查 `/api/v1/health` 与 Web 设置中的服务状态，核对交易笔数、拆股日前后市值、家庭只读与导出。发布脚本拒绝无法报告数据库版本的旧镜像和不兼容的降级。回退时先冻结写入、保留新增记录，在隔离库恢复并核对旧备份，再切换到匹配的镜像。
+
+忘记密码时，由有权管理服务器的人员在可信终端执行 `docker compose exec api python -m ledger.worker reset-password`。按提示输入用户名和两次新密码，所有旧会话立即失效，系统会写入密码重置记录。不要将密码作为命令行参数或写入日志。
+
+## 自动演练及可选异地存储
+
+默认 daily 在备份容器中按日保存 dump 和 SHA-256，随后在私有临时目录启动关闭 TCP 的新 PostgreSQL 实例。恢复后读取用户、流水、快照计数，检查交易账户、标的和币种关联，结束时销毁临时实例。请为恢复副本预留磁盘空间。演练不代替对真实资产金额和恢复时间的人工验收。手工复验可用 `docker compose run --rm --no-deps backup drill --backup /backups/实际文件.dump`。
+
+本地 dump 仍为明文，请保护宿主机目录和磁盘。启用异地备份需要预先准备独立 S3 兼容存储。密钥或仓库丢失会导致无法解密，密钥须另行离线保管。
+
+1. 将 restic 仓库密码保存在部署目录的 `secrets/restic_password`，仅允许管理员及备份容器的 postgres 用户读取（Alpine 镜像通常为 UID 70）。不要纳入 Git。
+2. 在服务器 .env 填写 `RESTIC_REPOSITORY=s3:https://存储域名/专用桶/vestio`、`BACKUP_S3_KEY`、`BACKUP_S3_SECRET`、`BACKUP_S3_REGION` 和 `OFFSITE_ENABLED=1`。仅给专用仓库授权。自动发布按开关追加覆盖清单。手工部署时也必须追加 `-f docker-compose.offsite.yml`。以下命令用于已配置 GHCR 生产镜像的环境，本地构建省略 prod 清单。
+3. 全新仓库只执行一次 init。已有仓库先用 snapshots 核对。确认目标无误后再启动 daily。
+
+```bash
+dc=(docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.offsite.yml)
+"${dc[@]}" run --rm --no-deps --entrypoint restic backup --no-cache init
+"${dc[@]}" up -d --no-deps backup
+"${dc[@]}" run --rm --no-deps --entrypoint restic backup --no-cache snapshots
+```
+
+恢复时在空目录中执行 `restic --no-cache restore 快照ID --target 隔离目录`，取得同一批次的 dump 与校验文件后，按下文执行隔离恢复。异地仓库不自动删除快照，请单独制定容量和保留策略。
+
+设置页显示最近一次成功时间。行情任务超过两个周期加两分钟、备份或演练超过 26 小时标为超时。未启用异地仓库时异地状态为未收到记录。查看 `docker compose logs market backup` 排查失败。备份和恢复验证独立记录成功时间，异地上传失败不会删除本地副本。
+
 ## 美股与港股升级
 
 自动发布脚本检测到旧美股记录时会在 init 前短暂停止 api 和 market，数据库保持运行。若 init 失败，排查并重新发布成功后再开放写入。旧版 `stock` 改为 `us_stock`，港股使用 `hk_stock`。首次升级先备份，暂停旧版 api 和 market，执行新版 init，再启动同一版本的服务并更新 Android。初始化会重复安全地更新旧类别，不会更改产品 ID 或重写交易。升级后核对历史股票 FIFO 批次、交易笔数和快照。旧客户端不能解析新类别，回滚需先核对是否已有港股数据，详见 [后端升级说明](backend/README.md)。
@@ -126,4 +156,4 @@ backend\.venv\Scripts\python.exe app\src\test\run_fastapi_integration.py
 apksigner verify --verbose --print-certs app\build\outputs\apk\release\app-release.apk
 ```
 
-将 SDK build-tools 所在目录加入 PATH 并核对证书指纹。Release 仅用 HTTPS。可在打包时通过环境变量 `LEDGER_SERVER_URL` 或本地不入库的 `local.properties`（`ledger.serverUrl=https://ledger.example.com`）预填默认后端地址，也可在 App 顶栏或「家庭 → 切换数据源」填写 https://ledger.example.com，不加 /api/v1。离线演示记录不会上传。真机验收登录、邀请兑换、只读隔离、导出保存与主动分享。
+将 SDK build-tools 所在目录加入 PATH 并核对证书指纹。Release 仅用 HTTPS。可在打包时通过环境变量 `LEDGER_SERVER_URL` 或本地不入库的 `local.properties`（`ledger.serverUrl=https://ledger.example.com`）预填默认后端地址，也可在 App 顶栏或「设置 → 登录与安全 → 切换数据源」填写 https://ledger.example.com，不加 /api/v1。离线演示记录不会上传。真机验收登录、邀请兑换、只读隔离、导出保存与主动分享。

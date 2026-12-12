@@ -24,8 +24,10 @@ def xlsx(*rows):
 
 
 def send(fx, data, action="preview", skip=False):
-    return fx.ledger_call("POST", "/import/" + action, files={"file": ("a.xlsx", data)},
-                          data={"skip_duplicates": str(skip)})
+    form = {"skip_duplicates": str(skip)}
+    if action == "commit":
+        form["preview_id"] = check(send(fx, data, skip=skip)).get("preview_id", "")
+    return fx.ledger_call("POST", "/import/" + action, files={"file": ("a.xlsx", data)}, data=form)
 
 
 def stock(*values, day=None):
@@ -175,7 +177,13 @@ def test_raw_numeric_precision_and_sheet_conflicts(fx):
 
 
 def test_duplicate_account_is_ambiguous(fx):
-    fx.add_account("IBKR")
+    assert fx.ledger_call("POST", "/accounts", json={"name": "IBKR", "platform": "IBKR"}).status_code == 409
+    # Simulate pre-migration data without the new unique index.
+    from sqlalchemy import text
+    from ledger.db import Account, write
+    with fx.app.state.sessions() as db, write(db):
+        db.execute(text("DROP INDEX uq_account_identity"))
+        db.add(Account(ledger_id=fx.ledger, name="IBKR", platform="IBKR"))
     result = check(send(fx, xlsx(stock("buy", 1, 1))))
     assert not result["can_commit"]
     assert "同名账户" in result["rows"][0]["errors"][0]

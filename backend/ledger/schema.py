@@ -33,14 +33,32 @@ class Credentials(Input):
     password: Annotated[str, Field(min_length=8, max_length=128)]
 
 
+class NewPassword(Input):
+    new_password: Annotated[str, Field(min_length=8, max_length=128)]
+
+    @field_validator("new_password")
+    @classmethod
+    def strong(cls, value):
+        return validate_password(value)
+
+
+def validate_password(value):
+    if not re.search(r"[a-z]", value) or not re.search(r"[0-9]", value):
+        raise ValueError("密码至少 8 位，需包含小写字母和数字")
+    return value
+
+
 class Register(Credentials):
     invite: Name
 
-    @model_validator(mode="after")
-    def strong_password(self):
-        if len(self.password) < 8 or not re.search(r"[a-z]", self.password) or not re.search(r"[0-9]", self.password):
-            raise ValueError("密码至少 8 位，需包含小写字母和数字")
-        return self
+    @field_validator("password")
+    @classmethod
+    def strong(cls, value):
+        return validate_password(value)
+
+
+class PasswordChange(NewPassword):
+    current_password: Annotated[str, Field(min_length=8, max_length=128)]
 
 
 class InviteCode(Input):

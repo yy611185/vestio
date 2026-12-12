@@ -1,5 +1,6 @@
 """Run with python -m scripts.web_history_e2e after building web/dist."""
 import os
+from uuid import uuid4
 from datetime import timedelta
 from decimal import Decimal
 
@@ -25,6 +26,8 @@ def check_history(browser, origin, root, invite):
         username="history", password="test12345", invite=invite)).json()
 
     def post(path, **data):
+        if path == "trades":
+            path += "?request_id=" + str(uuid4())
         response = page.request.post(api + "/ledgers/1/" + path, data=data,
                                      headers={"Authorization": "Bearer " + auth["access_token"]})
         assert response.ok, response.text()
@@ -137,7 +140,7 @@ def check_history(browser, origin, root, invite):
             page.get_by_role("button", name="设置", exact=True).click()
             page.get_by_label("主题").select_option(theme)
             page.get_by_label("涨跌配色").select_option(scheme)
-            page.get_by_role("button", name="关闭", exact=True).click()
+            page.locator(".mobile-nav").get_by_text("历史").click()
             expect(page.locator("html")).to_have_attribute("data-theme", theme)
             red, green, _ = gain.evaluate("e => getComputedStyle(e).color.match(/\\d+/g).map(Number)")
             assert (red > green) == (scheme == "cn")
@@ -163,7 +166,7 @@ def check_history(browser, origin, root, invite):
     expect(page.locator("tbody tr")).to_have_count(13)
     page.get_by_text("Bento 卡片", exact=True).click()
     page.set_viewport_size({"width": 360, "height": 800})
-    for tab in ("历史", "家庭", "资产"):
+    for tab in ("历史", "资金", "设置", "资产"):
         page.locator(".mobile-nav").get_by_text(tab).click()
         expect(page.locator("h1")).to_contain_text(tab)
         page.wait_for_load_state("networkidle")

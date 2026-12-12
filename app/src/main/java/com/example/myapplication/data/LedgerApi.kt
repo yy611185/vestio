@@ -8,6 +8,9 @@ fun interface LedgerApiTransport {
     fun request(method: String, path: String, body: JSONObject?): ByteArray
 }
 
+data class LoginDevice(val id: String, val current: Boolean, val device: String, val createdAt: String)
+data class PendingInvite(val id: String, val expires: String)
+
 /** Maps the API's flat wire objects to the grouped models shared with the demo. */
 class LedgerApi(private val transport: LedgerApiTransport) {
     fun logout() {
@@ -25,6 +28,87 @@ class LedgerApi(private val transport: LedgerApiTransport) {
             LedgerSession(getString("access_token"), getInt("user_id"), getString("username"))
         }
 
+    fun devices() = array("${LedgerPaths.ROOT}/auth/sessions") {
+        LoginDevice(getString("id"), getBoolean("current"), getString("device"), getString("created_at"))
+    }
+
+    fun endSessions(id: String?) {
+        transport.request("DELETE", "${LedgerPaths.ROOT}/auth/sessions" + id?.let { "/$it" }.orEmpty(), null)
+    }
+
+    fun changePassword(current: String, next: String) {
+        transport.request("POST", "${LedgerPaths.ROOT}/auth/password",
+            JSONObject().put("current_password", current).put("new_password", next))
+    }
+
+    fun pendingInvites(ledger: Int) = array("${LedgerPaths.ledger(ledger)}/invites") {
+        PendingInvite(getString("id"), getString("expires"))
+    }
+
+    fun cancelInvite(ledger: Int, id: String) {
+        transport.request("DELETE", "${LedgerPaths.ledger(ledger)}/invites/$id", null)
+    }
+
+    fun updateAccount(ledger: Int, id: Int, name: String, platform: String) {
+        obj("PUT", "${LedgerPaths.ledger(ledger)}/accounts/$id",
+            JSONObject().put("name", name).put("platform", platform))
+    }
+
+    fun analysis(id: Int?, benchmark: Int): JSONObject = obj("GET",
+        (id?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family") + "/analysis?benchmark=$benchmark")
+
+    fun funds(id: Int?): JSONObject = obj("GET",
+        (id?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family") + "/funds")
+
+    fun addEntry(id: Int, check: Boolean, request: String, body: JSONObject) =
+        obj("POST", LedgerPaths.ledger(id) + (if (check) "/checks" else "/funds") + "?request_id=$request", body)
+
+    fun removeEntry(id: Int, entry: Int, revision: String) {
+        transport.request("DELETE", LedgerPaths.ledger(id) + "/funds/$entry" + version(revision), null)
+    }
+
+    fun fundsCsv(id: Int) = transport.request("GET", LedgerPaths.ledger(id) + "/funds.csv", null)
+    fun archived() = array("${LedgerPaths.ROOT}/archived-ledgers") {
+        LedgerContext(getString("name"), getInt("id"), "owner")
+    }
+    fun manage(id: Int, account: Int?, action: String, target: Int? = null, name: String? = null) =
+        obj("POST", LedgerPaths.ledger(id) + (account?.let { "/accounts/$it" } ?: "") + "/manage",
+            JSONObject().put("action", action).put("target_id", target).put("name", name))
+
+    fun status() = obj("GET", "${LedgerPaths.ROOT}/status").getJSONObject("services")
+    private val eventNames = mapOf(
+        "ledger.manage" to "账本维护",
+        "account.manage" to "账户维护",
+        "movement.create" to "记录资金变动",
+        "movement.delete" to "撤销资金变动",
+        "check.create" to "完成对账",
+        "export.funds" to "导出资金与对账",
+        "login" to "登录",
+        "logout" to "退出登录",
+        "logout.all" to "注销全部设备",
+        "logout.device" to "注销设备",
+        "password.reset" to "管理员重置密码",
+        "password.change" to "修改密码",
+        "ledger.create" to "创建账本",
+        "account.create" to "新增投资账户",
+        "account.edit" to "编辑投资账户",
+        "product.create" to "新增标的",
+        "trade.create" to "新增交易",
+        "trade.edit" to "更正交易",
+        "trade.delete" to "删除交易",
+        "invite.create" to "签发邀请",
+        "invite.cancel" to "撤销邀请",
+        "grant.accept" to "接受共享",
+        "grant.revoke" to "取消共享",
+        "import.commit" to "导入流水",
+        "export.csv" to "导出 CSV",
+        "export.xlsx" to "导出 Excel"
+    )
+
+    fun events(ledger: Int?) = array((ledger?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/auth") + "/events") {
+        getString("created_at").take(16).replace('T', ' ') + " UTC · " + getString("action").let { eventNames[it] ?: it }
+    }
+
     fun createLedger(name: String) =
         obj("POST", LedgerPaths.LEDGERS, JSONObject().put("name", name)).run {
             Ledger(getInt("id"), getInt("owner_id"), getString("name"), getString("role"))
@@ -38,8 +122,10 @@ class LedgerApi(private val transport: LedgerApiTransport) {
                 AssetKind.fromWire(getString("kind")), getString("currency"))
         }
 
-    fun deleteTrade(ledgerId: Int, tradeId: Int) {
-        transport.request("DELETE", "${LedgerPaths.ledger(ledgerId)}/trades/$tradeId", null)
+    private fun version(value: String) = "?revision=" + java.net.URLEncoder.encode(value, "UTF-8")
+
+    fun deleteTrade(ledgerId: Int, tradeId: Int, revision: String) {
+        transport.request("DELETE", "${LedgerPaths.ledger(ledgerId)}/trades/$tradeId" + version(revision), null)
     }
 
     fun requestValuation(ledgerId: Int) =
@@ -65,12 +151,12 @@ class LedgerApi(private val transport: LedgerApiTransport) {
     }
 
     fun accounts(ledgerId: Int) = array("${LedgerPaths.ledger(ledgerId)}/accounts") {
-        Account(getInt("id"), getInt("ledger_id"), getString("name"), getString("platform"))
+        Account(getInt("id"), getInt("ledger_id"), getString("name"), getString("platform"), optInt("archived") != 0)
     }
 
     fun addAccount(ledgerId: Int, name: String, platform: String): Account =
         obj("POST", "${LedgerPaths.ledger(ledgerId)}/accounts", JSONObject().put("name", name).put("platform", platform))
-            .run { Account(getInt("id"), getInt("ledger_id"), getString("name"), getString("platform")) }
+            .run { Account(getInt("id"), getInt("ledger_id"), getString("name"), getString("platform"), optInt("archived") != 0) }
 
     fun previewFx(currency: String, date: String): String? =
         obj("GET", "${LedgerPaths.ROOT}/fx?currency=$currency&day=$date").string("value")
@@ -88,7 +174,8 @@ class LedgerApi(private val transport: LedgerApiTransport) {
         return Portfolio(json.getString("role"), List(ids.length(), ids::getInt),
             Totals(totals.string("cost_cny"), totals.string("market_value_cny"),
                 totals.decimal("known_market_value_cny"), totals.string("realized_cny"),
-                totals.string("unrealized_cny"), totals.string("dividends_cny"), totals.string("total_pnl_cny")),
+                totals.string("unrealized_cny"), totals.string("dividends_cny"), totals.string("total_pnl_cny"),
+                totals.string("cash_cny"), totals.string("net_assets_cny"), totals.string("net_pnl_cny"), totals.string("cash_income_cny")),
             json.getJSONObject("usd_cny").quote(), json.getJSONArray("positions").objects { position() },
             json.optJSONObject("hkd_cny")?.quote(),
             json.optJSONArray("closed_positions")?.objects { position() }.orEmpty())
@@ -96,8 +183,9 @@ class LedgerApi(private val transport: LedgerApiTransport) {
 
     fun trades(ledgerId: Int) = array("${LedgerPaths.ledger(ledgerId)}/trades") { trade() }
 
-    fun save(ledgerId: Int, input: TradeInput, correctionId: Int? = null): Trade {
-        val path = "${LedgerPaths.ledger(ledgerId)}/trades" + correctionId?.let { "/$it" }.orEmpty()
+    fun save(ledgerId: Int, input: TradeInput, correctionId: Int?, revision: String?, requestId: String): Trade {
+        val path = "${LedgerPaths.ledger(ledgerId)}/trades" + if (correctionId == null)
+            "?request_id=$requestId" else "/$correctionId" + version(requireNotNull(revision))
         return obj(if (correctionId == null) "POST" else "PUT", path, input.json()).trade()
     }
 
@@ -147,7 +235,7 @@ private fun <T> JSONArray.objects(mapper: JSONObject.() -> T) =
 private fun JSONObject.quote() = Quote(
     string("value"), string("source"), string("currency"), string("as_of"),
     string("business_date"), string("session"), string("fetched_at"),
-    getString("status"), string("annualized")
+    getString("status"), string("annualized"), string("split_factor")
 )
 
 private fun JSONObject.metrics() = Metrics(

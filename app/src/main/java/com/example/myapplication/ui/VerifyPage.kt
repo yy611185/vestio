@@ -129,6 +129,7 @@ internal fun VerifyPage(
                 SectionTitle(account.account_name)
                 ValueRow("当前采用价格/净值",
                     formatAmount(quote.value, hidden, position.currency, digits = priceDigits(position.kind)))
+                if (quote.splitFactor != null) Meta("已按拆股比例调整历史报价")
                 ValueRow("来源与所属时间", listOfNotNull(quote.session, quote.source?.let { if (it == "manual") "平台手填" else it },
                     quote.business_date, quote.as_of?.let(::displayTimestamp)).joinToString(" · ").ifBlank { "等待下次拉取" })
                 ValueRow("服务端获取时间", quote.fetched_at?.let(::displayTimestamp) ?: "待获取")

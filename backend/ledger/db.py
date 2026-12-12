@@ -57,8 +57,42 @@ class User(Base):
 class Login(Base):
     __tablename__ = "login_sessions"
     digest = mapped_column(String(64), primary_key=True)
+    device = mapped_column(String(240))
     user_id = mapped_column(ForeignKey("users.id"), nullable=False)
     expires = mapped_column(UTCDateTime(), nullable=False)
+
+
+class SchemaVersion(Base):
+    __tablename__ = "schema_versions"
+    version = mapped_column(Integer, primary_key=True)
+    applied_at = mapped_column(UTCDateTime(), default=now, nullable=False)
+
+
+class Receipt(Base):
+    """Issued preview or committed mutation. Result is persisted in the write transaction."""
+    __tablename__ = "write_receipts"
+    ledger_id = mapped_column(ForeignKey("ledgers.id"), primary_key=True)
+    key = mapped_column(String(80), primary_key=True)
+    fingerprint = mapped_column(String(64), nullable=False)
+    revision = mapped_column(Integer)
+    created_at = mapped_column(UTCDateTime(), default=now, nullable=False, index=True)
+    result = mapped_column(JSON(none_as_null=True))
+
+
+class Audit(Base):
+    __tablename__ = "audit_events"
+    id = mapped_column(Integer, primary_key=True)
+    user_id = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    ledger_id = mapped_column(ForeignKey("ledgers.id"), index=True)
+    action = mapped_column(String(50), nullable=False)
+    details = mapped_column(JSON, nullable=False)
+    created_at = mapped_column(UTCDateTime(), default=now, nullable=False)
+
+
+class Heartbeat(Base):
+    __tablename__ = "service_heartbeat"
+    service = mapped_column(String(32), primary_key=True)
+    completed_at = mapped_column(UTCDateTime(), nullable=False)
 
 
 class AuthWindow(Base):
@@ -70,6 +104,7 @@ class AuthWindow(Base):
 
 class Ledger(Base):
     __tablename__ = "ledgers"
+    archived = mapped_column(Integer, nullable=False, default=0, server_default="0")
     id = mapped_column(Integer, primary_key=True)
     owner_id = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     name = mapped_column(String(120), nullable=False)
@@ -106,10 +141,47 @@ class Invite(Base):
 
 class Account(Base):
     __tablename__ = "accounts"
+    archived = mapped_column(Integer, nullable=False, default=0, server_default="0")
     id = mapped_column(Integer, primary_key=True)
     ledger_id = mapped_column(ForeignKey("ledgers.id"), nullable=False, index=True)
     name = mapped_column(String(120), nullable=False)
     platform = mapped_column(String(120), nullable=False)
+
+
+class Movement(Base):
+    __tablename__ = "movements"
+    id = mapped_column(Integer, primary_key=True)
+    account_id = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    target_id = mapped_column(ForeignKey("accounts.id"), index=True)
+    date = mapped_column(Date, nullable=False)
+    kind = mapped_column(String(20), nullable=False)
+    currency = mapped_column(String(3), nullable=False)
+    amount = mapped_column(Exact)
+    received = mapped_column(Exact)
+    target_currency = mapped_column(String(3))
+    rate = mapped_column(Exact)
+    product_id = mapped_column(ForeignKey("products.id"))
+    quantity = mapped_column(Exact)
+    out_id = mapped_column(ForeignKey("trades.id"), unique=True)
+    in_id = mapped_column(ForeignKey("trades.id"), unique=True)
+    note = mapped_column(String(500), nullable=False)
+    recorded_at = mapped_column(UTCDateTime(), default=now, nullable=False)
+
+
+class Reconciliation(Base):
+    __tablename__ = "reconciliations"
+    id = mapped_column(Integer, primary_key=True)
+    account_id = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    date = mapped_column(Date, nullable=False)
+    metric = mapped_column(String(24), nullable=False)
+    product_id = mapped_column(ForeignKey("products.id"))
+    currency = mapped_column(String(3), nullable=False)
+    sources = mapped_column(JSON, nullable=False, default=list)
+    actual = mapped_column(Exact, nullable=False)
+    expected = mapped_column(Exact, nullable=False)
+    difference = mapped_column(Exact, nullable=False)
+    note = mapped_column(String(500), nullable=False)
+    recorded_at = mapped_column(UTCDateTime(), default=now, nullable=False)
 
 
 class Product(Base):
@@ -189,9 +261,12 @@ def initialize(engine):
     with engine.begin() as conn:
         if conn.dialect.name == "postgresql":
             conn.execute(text("SELECT pg_advisory_xact_lock(987410632)"))
+        from .migrations import check_version, upgrade
+        check_version(conn)
         Base.metadata.create_all(conn)
         # Keep product IDs and all trade, quote and snapshot references intact.
         conn.execute(Product.__table__.update().where(Product.kind == "stock").values(kind="us_stock"))
+        upgrade(conn)
         for table in Base.metadata.sorted_tables:
             for index in table.indexes:
                 index.create(conn, checkfirst=True)

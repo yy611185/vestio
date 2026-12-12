@@ -7,6 +7,8 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import tempfile
+import logging
 import hashlib
 import json
 import os
@@ -158,6 +160,70 @@ def restore_postgres(backup_path: Path, dsn: str) -> dict:
     return dict(engine="postgresql", restored_from=str(backup_path.resolve()), sha256=digest)
 
 
+def drill_postgres(path: Path):
+    """Restore only into a disposable local cluster. No network or inherited PG settings."""
+    verify_dump(path)
+    with tempfile.TemporaryDirectory(prefix="vestio-drill-", dir="/tmp") as work:
+        env = {"PATH": os.environ["PATH"], "HOME": work, "LANG": "C",
+               "PGHOST": work, "PGUSER": "drill", "PGDATABASE": "postgres"}
+        cluster = str(Path(work) / "data")
+
+        def run(*args):
+            subprocess.run(args, check=True, env=env, cwd=work)
+
+        run("initdb", "-D", cluster, "-U", "drill", "--no-locale", "-E", "UTF8",
+            "--auth-local=trust", "--auth-host=reject")
+        ctl = ("pg_ctl", "-D", cluster, "-w")
+        run(*ctl, "-o", f"-c listen_addresses='' -k {work} -c shared_buffers=16MB -c max_connections=10",
+            "-l", str(Path(work) / "postgres.log"), "start")
+        try:
+            run("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner",
+                "--no-privileges", "-d", "postgres", str(path.resolve()))
+            run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c",
+                "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM trades), "
+                "(SELECT count(*) FROM daily_snapshots); "
+                "DO $$ BEGIN IF EXISTS (SELECT 1 FROM trades t LEFT JOIN accounts a "
+                "ON a.id=t.account_id LEFT JOIN products p ON p.id=t.product_id "
+                "WHERE a.id IS NULL OR p.id IS NULL OR t.currency<>p.currency) "
+                "THEN RAISE EXCEPTION 'invalid restored trade'; END IF; END $$;")
+        finally:
+            run(*ctl, "-m", "fast", "stop")
+
+
+def offsite(path: Path):
+    if not os.environ.get("RESTIC_PASSWORD_FILE") or not os.environ.get("RESTIC_REPOSITORY"):
+        raise ValueError("missing restic repository or key file")
+    verify_dump(path)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "POSTGRES_"))}
+    subprocess.run(["restic", "--no-cache", "backup", "--host", "vestio", "--tag", "ledger",
+                    str(path), str(path) + ".sha256"], env=env, check=True, timeout=7200)
+
+
+def heartbeat(dsn, service):
+    if service not in {"backup", "drill", "offsite"}:
+        raise ValueError("unknown service")
+    subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", dsn, "-c",
+                    f"INSERT INTO service_heartbeat(service,completed_at) VALUES ('{service}',now()) "
+                    "ON CONFLICT(service) DO UPDATE SET completed_at=excluded.completed_at"],
+                   check=True, timeout=30)
+
+
+def daily_tasks(args):
+    result = backup_postgres(args.pg_dsn, Path(args.out_dir), args.keep_days)
+    print(json.dumps(result), flush=True)
+    path = Path(result["backup"])
+    tasks = {"backup": None, "drill": drill_postgres}
+    if os.getenv("OFFSITE_ENABLED") == "1":
+        tasks["offsite"] = offsite
+    for service, action in tasks.items():
+        try:
+            if action:
+                action(path)
+            heartbeat(args.pg_dsn, service)
+        except Exception:
+            logging.exception("backup service failed: %s", service)
+
+
 def main() -> None:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Ledger database backup & restore utility")
@@ -172,17 +238,23 @@ def main() -> None:
     sub.add_parser("backup", parents=[p_bk])
     sub.add_parser("daily", parents=[p_bk])
 
+    for command in ("drill", "offsite"):
+        sub.add_parser(command).add_argument("--backup", required=True)
+
     p_rs = sub.add_parser("restore", help="Restore a verified backup")
     p_rs.add_argument("--backup", required=True, help="Backup file path")
     p_rs.add_argument("--db", default="ledger.db", help="Target SQLite DB path")
     p_rs.add_argument("--pg-dsn", default=os.getenv("POSTGRES_BACKUP_DSN", ""), help="PostgreSQL libpq DSN")
 
     args = parser.parse_args()
+    if args.cmd in ("drill", "offsite"):
+        {"drill": drill_postgres, "offsite": offsite}[args.cmd](Path(args.backup))
+        return
     if args.cmd == "daily":
         if not args.pg_dsn or args.keep_days < 1:
             parser.error("daily needs a PostgreSQL DSN and positive retention")
         while True:
-            print(json.dumps(backup_postgres(args.pg_dsn, Path(args.out_dir), args.keep_days)), flush=True)
+            daily_tasks(args)
             time.sleep(86400)
     if args.cmd == "backup":
         result = backup_postgres(args.pg_dsn, Path(args.out_dir), args.keep_days) if args.pg_dsn else backup_sqlite(

@@ -102,9 +102,12 @@ class LedgerHttpTest {
         val opening = owner.save(context, TradeInput(account.id, stock.id, date, TradeKind.opening,
             quantity = precision, amount = "10.000000000000000000000001"))
         assertEquals(precision, opening.input.quantity)
-        val buy = owner.save(context, TradeInput(account.id, stock.id, date, TradeKind.buy, quantity = "2", price = "20"))
+        val requestId = UUID.randomUUID().toString()
+        val buyInput = TradeInput(account.id, stock.id, date, TradeKind.buy, quantity = "2", price = "20")
+        val buy = owner.save(context, buyInput, requestId = requestId)
+        assertEquals(buy.id, owner.save(context, buyInput, requestId = requestId).id)
         val sell = owner.save(context, TradeInput(account.id, stock.id, date, TradeKind.sell, quantity = "1", price = "30"))
-        val corrected = owner.save(context, sell.input.copy(quantity = precision), sell.id)
+        val corrected = owner.save(context, sell.input.copy(quantity = precision), sell.id, sell.recorded_at)
         assertEquals(0, corrected.realized!!.toBigDecimal().compareTo(
             precision.toBigDecimal().multiply("30".toBigDecimal()).subtract(opening.input.amount!!.toBigDecimal())))
         assertEquals(sell.id, corrected.id)
@@ -189,12 +192,46 @@ class LedgerHttpTest {
         assertEquals(0, closed.metrics.total_pnl_cny!!.toBigDecimal().compareTo("18.2".toBigDecimal()))
 
         val oversell = sell.input.copy(quantity = "500")
-        httpError(422) { owner.save(context, oversell, sell.id) }
+        httpError(409) { owner.save(context, oversell, sell.id, sell.recorded_at) }
+        httpError(422) { owner.save(context, oversell, sell.id, corrected.recorded_at) }
         assertEquals(precision, owner.trades(context).first { it.id == sell.id }.input.quantity)
-        owner.deleteTrade(context, sell.id)
+        owner.deleteTrade(context, sell.id, corrected.recorded_at)
         assertFalse(owner.trades(context).any { it.id == sell.id })
         assertEquals(listOf(opening.id, buy.id),
             owner.portfolio(context).positions.first { it.product_id == stock.id }.accounts.single().lots.map { it.trade_id })
+        owner.updateAccount(context, account.id, "长期", account.platform)
+        assertEquals("长期", owner.accounts(context).first { it.id == account.id }.name)
+        owner.invite(context)
+        owner.cancelInvite(context, owner.pendingInvites(context).last().id)
+        assertTrue(owner.devices().any { it.current })
+        val ledgerId = requireNotNull(context.ledgerId)
+        val fundsApi = owner.api
+        val fundsRequestId = UUID.randomUUID().toString()
+        val deposit = org.json.JSONObject().put("account_id", account.id).put("date", date)
+            .put("currency", "CNY").put("kind", "deposit").put("amount", "502.12")
+        val entry = fundsApi.addEntry(ledgerId, false, fundsRequestId, deposit)
+        assertEquals(entry.getInt("id"), fundsApi.addEntry(ledgerId, false, fundsRequestId, deposit).getInt("id"))
+        val balance = fundsApi.funds(ledgerId).getJSONArray("balances").getJSONObject(0)
+        assertEquals("500.12", balance.getString("amount"))
+        val ledgerAnalysis = fundsApi.analysis(ledgerId, 3)
+        assertTrue(ledgerAnalysis.getJSONArray("days").length() >= 1)
+        assertTrue(ledgerAnalysis.has("dividend_total") && ledgerAnalysis.has("fx_total"))
+        assertTrue(fundsApi.analysis(null, 5).getJSONArray("days").length() >= 1)
+        val checkBody = org.json.JSONObject().put("account_id", account.id).put("date", date)
+            .put("currency", "CNY").put("metric", "cash").put("actual", "501")
+        val checkResult = fundsApi.addEntry(ledgerId, true, UUID.randomUUID().toString(), checkBody)
+        assertEquals("0.88", checkResult.getString("difference"))
+        assertTrue(fundsApi.fundsCsv(ledgerId).isNotEmpty())
+        fundsApi.removeEntry(ledgerId, entry.getInt("id"), entry.getString("recorded_at"))
+        assertEquals(0, fundsApi.funds(ledgerId).getJSONArray("balances").length())
+        fundsApi.manage(ledgerId, account.id, "archive")
+        assertTrue(owner.accounts(context).single { it.id == account.id }.archived)
+        fundsApi.manage(ledgerId, account.id, "restore")
+        owner.changePassword(password, "changed123")
+        httpError(401) { owner.devices() }
+        val afterPassword = remote(endpoint, api.login(username, "changed123"))
+        afterPassword.endSessions(null)
+        httpError(401) { afterPassword.ledgers() }
     }
 
     private fun remote(address: String, session: LedgerSession) =

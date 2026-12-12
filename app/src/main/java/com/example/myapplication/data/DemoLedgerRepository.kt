@@ -80,7 +80,7 @@ class DemoLedgerRepository(override val today: String = timestamp("yyyy-MM-dd"))
             .also { catalog += it }
     }
 
-    override fun deleteTrade(context: LedgerContext, tradeId: Int) {
+    override fun deleteTrade(context: LedgerContext, tradeId: Int, revision: String) {
         owner(context, LedgerAction.Correct)
         val allowed = accounts(context).map { it.id }
         require(entries.any { it.id == tradeId && it.input.account_id in allowed }) { "找不到该交易" }
@@ -127,7 +127,8 @@ class DemoLedgerRepository(override val today: String = timestamp("yyyy-MM-dd"))
         incoming[owner(context, LedgerAction.Revoke)]?.removeAll { it.user_id == userId }
     }
 
-    override fun save(context: LedgerContext, input: TradeInput, correctionId: Int?): Trade {
+    override fun save(context: LedgerContext, input: TradeInput, correctionId: Int?,
+                      revision: String?, requestId: String): Trade {
         owner(context, if (correctionId == null) LedgerAction.Record else LedgerAction.Correct)
         input.validationError(today)?.let { throw IllegalArgumentException(it) }
         val allowed = accounts(context).map { it.id }.toSet()
