@@ -232,9 +232,9 @@ def record(db, target, observation, probe=True):
             return True
         if utc(already.fetched_at) > utc(observation["fetched_at"]):
             return False
-        if (already.value, already.annualized) != (observation["value"], observation["annualized"]):
+        if (already.value, already.annualized) != (observation["value"], observation.get("annualized")):
             already.value = observation["value"]
-            already.annualized = observation["annualized"]
+            already.annualized = observation.get("annualized")
             already.fetched_at = observation["fetched_at"]
             already.status = observation["status"]
             return True

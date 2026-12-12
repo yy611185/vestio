@@ -16,6 +16,14 @@ python -m venv .venv
 
 行情单轮运行用 python -m ledger.worker once。常驻 poll 默认间隔 900 秒，上海时间 19 时至次日 1 时最多间隔 300 秒，最低 60 秒。每轮清除已过期会话、邀请码及认证计数，更新当日快照，补录缺失的业务日汇率并重算受影响快照。
 
+## 手动估值
+
+`initialize` 自动创建 `valuation_jobs` 表和索引。提交时以账本行锁（SQLite 使用 `BEGIN IMMEDIATE`）串行检查重复任务和冷却时间。执行者原子认领，先在事务外抓取当前账本仍持有的标的、USD/CNY、HKD/CNY 和全部交易（含已清仓账户）缺失业务日的历史汇率，再按原有写锁更新共享报价、探测状态与快照。抓取失败保留有效值。接口与计数见 [手动估值](API.md#手动估值)。
+
+- SQLite 默认 `MANUAL_VALUATION_MODE=inline`，仅启动 uvicorn 即可，后台线程使用独立数据库会话。测试可注入 `app.state.valuation_runner(sessions, ledger_id)`，依次返回目标、更新、缺值和历史汇率更新数。
+- PostgreSQL 默认 `MANUAL_VALUATION_MODE=worker`，API 只排队，另启动 `python -m ledger.worker poll`。空闲时每 1.5 秒检查队列，与定时全量任务独立。`once` 只执行全量估值。SQLite 也可显式设置 worker 模式联调。
+- `MANUAL_VALUATION_COOLDOWN_SECONDS` 默认 30，设为 0 可关闭。再次提交可复用未超时任务，创建满 5 分钟仍未完成时允许重新排队。
+
 ## 批量导入
 
 接口与校验顺序见 [Web 批量导入](API.md#web-批量导入)。模板生成和数字读取在 ledger/workbook.py，预检与提交共用 ledger/imports.py。为避免二进制浮点转换，读取器在 openpyxl 解析数值前保留原始十进制文本，依赖其 3.1 系列的流式解析接口。升级时请运行完整 pytest，尤其检查原生数字、文本高精度金额、日期与空行的回归用例。

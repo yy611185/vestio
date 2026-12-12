@@ -130,6 +130,18 @@ class LedgerHttpTest {
         assertEquals(date, snapshot.date)
         assertEquals("2", snapshot.data.getString("quantity"))
 
+        var job = owner.requestValuation(context)
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (job.status in listOf("queued", "running") && System.nanoTime() < deadline) {
+            Thread.sleep(50)
+            job = owner.valuationStatus(context, job.id)
+        }
+        assertEquals("completed", job.status)
+        assertEquals(1, job.missing_count)
+        assertThrows(LedgerHttpException::class.java) { owner.requestValuation(context) }.let {
+            assertEquals(429, it.status)
+            assertTrue(it.message.orEmpty().contains("秒后重试"))
+        }
         val viewerSession = api.register("viewer-$suffix", password, owner.invite(context).invite)
         val viewer = remote(endpoint, viewerSession)
         assertEquals(Grant(viewerSession.userId, viewerSession.username), owner.grants(context).single())
@@ -138,6 +150,8 @@ class LedgerHttpTest {
         assertEquals("viewer", family.role)
         assertEquals(1, family.ledger_ids.count { it == context.ledgerId })
         assertTrue(family.positions.any { it.product_id == stock.id })
+        httpError(403, "没有账本操作权限") { viewer.requestValuation(context) }
+        httpError(403, "没有账本操作权限") { viewer.valuationStatus(context, job.id) }
         httpError(403, "没有账本操作权限") { viewer.addAccount(context, "Denied", "Denied") }
         httpError(403, "没有账本操作权限") { viewer.export(context, ExportFilter(null, null, null, ExportFormat.Csv)) }
         owner.revoke(context, viewerSession.userId)
@@ -165,6 +179,14 @@ class LedgerHttpTest {
         val hkReport = owner.portfolio(context)
         assertEquals("0.91", hkReport.hkd_cny?.value)
         assertEquals("fixture-hk", hkReport.positions.single { it.product_id == hk.id }.accounts.single().valuation.source)
+
+        owner.save(context, TradeInput(account.id, hk.id, date, TradeKind.sell, "2", "110"))
+        val afterSale = owner.portfolio(context)
+        assertFalse(afterSale.positions.any { it.product_id == hk.id })
+        val closed = afterSale.closed_positions.single { it.product_id == hk.id }
+        assertEquals(2, closed.trade_count)
+        assertEquals(date, closed.accounts.single().last_trade_date)
+        assertEquals(0, closed.metrics.total_pnl_cny!!.toBigDecimal().compareTo("18.2".toBigDecimal()))
 
         val oversell = sell.input.copy(quantity = "500")
         httpError(422) { owner.save(context, oversell, sell.id) }

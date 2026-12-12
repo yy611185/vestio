@@ -2,9 +2,11 @@ import csv
 import hashlib
 import hmac
 import io
+import math
 import os
 import secrets
 from datetime import date, timedelta
+from threading import Thread
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
@@ -19,7 +21,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from .imports import ImportPlan
 from .workbook import read_upload, template
 from .calc import fx, portfolio, rebuild, replay, today, trades_for, wire
-from .db import Account, AuthWindow, initialize, Grant, Invite, Ledger, Login, Product, Snapshot, Trade, User, database, now, utc, write
+from .db import Account, AuthWindow, initialize, Grant, Invite, Ledger, Login, Product, Snapshot, Trade, User, ValuationJob, database, now, utc, write
 from .schema import AccountInput, Credentials, InviteCode, NameInput, ProductInput, Register, TradeInput, validated_trade
 
 router = APIRouter(prefix="/api/v1")
@@ -440,9 +442,9 @@ def export(ledger_id: int, format: str, account_id: int | None = None, start: da
                     headers=attachment("ledger.xlsx", "维序 Vestio.xlsx"))
 
 
-def import_owner(ledger_id: str, uid=UID, db=DB):
+def owner_ledger(ledger_id: str, uid=UID, db=DB):
     if ledger_id in {"family", "0", "-1"}:
-        fail(403, "家庭总览不支持导入")
+        fail(403, "家庭总览仅支持只读访问")
     if not ledger_id.isascii() or not ledger_id.isdigit() or len(ledger_id) > 18:
         fail(404, "账本不存在")
     ledger_id = int(ledger_id)
@@ -450,20 +452,67 @@ def import_owner(ledger_id: str, uid=UID, db=DB):
     return ledger_id
 
 
+@router.post("/family/valuations")
+@router.get("/family/valuations/{job_id}")
+def family_valuation(job_id: int | None = None, uid=UID):
+    fail(403, "家庭总览仅支持只读访问")
+
+
+@router.post("/ledgers/{ledger_id}/valuations", status_code=202)
+def request_valuation(ledger_id: str, request: Request, uid=UID, db=DB):
+    with write(db):
+        ledger_id = owner_ledger(ledger_id, uid, db)
+        stamp = now()
+        jobs = select(ValuationJob).where(ValuationJob.ledger_id == ledger_id)
+        active = db.scalar(jobs.where(ValuationJob.status.in_(("queued", "running"))).with_for_update())
+        if active:
+            if active.created_at > stamp - timedelta(minutes=5):
+                return response(model_data(active))
+            active.status, active.finished_at, active.message = "failed", stamp, "任务超时，请重新估值"
+        cooldown = int(os.getenv("MANUAL_VALUATION_COOLDOWN_SECONDS", "30"))
+        if cooldown > 0:
+            last = db.scalar(jobs.where(ValuationJob.status == "completed")
+                             .order_by(ValuationJob.finished_at.desc()).limit(1))
+            if last:
+                wait = math.ceil(cooldown - (stamp - last.finished_at).total_seconds())
+                if wait > 0:
+                    fail(429, f"估值过于频繁，请 {wait} 秒后重试")
+        job = ValuationJob(ledger_id=ledger_id, requested_by=uid)
+        db.add(job)
+        db.flush()
+        result = response(model_data(job))
+    default_mode = "inline" if db.bind.dialect.name == "sqlite" else "worker"
+    if os.getenv("MANUAL_VALUATION_MODE", default_mode) == "inline":
+        from .worker import run_job
+        state = request.app.state
+        Thread(target=run_job, args=(state.sessions, job.id, getattr(state, "valuation_runner", None)),
+               daemon=True).start()
+    return result
+
+
+@router.get("/ledgers/{ledger_id}/valuations/{job_id}")
+def valuation_status(ledger_id: str, job_id: int, uid=UID, db=DB):
+    ledger_id = owner_ledger(ledger_id, uid, db)
+    job = db.get(ValuationJob, job_id)
+    if not job or job.ledger_id != ledger_id:
+        fail(404, "估值任务不存在")
+    return response(model_data(job))
+
+
 @router.get("/ledgers/{ledger_id}/import/template")
-def import_template(ledger=Depends(import_owner), db=DB):
+def import_template(ledger=Depends(owner_ledger), db=DB):
     return Response(template(db, ledger),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers=attachment("vestio-import.xlsx", "维序Vestio_批量导入模板.xlsx"))
 
 
 @router.post("/ledgers/{ledger_id}/import/preview")
-def import_preview(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(import_owner), db=DB):
+def import_preview(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(owner_ledger), db=DB):
     return ImportPlan(db, ledger, read_upload(file), skip_duplicates).preview()
 
 
 @router.post("/ledgers/{ledger_id}/import/commit")
-def import_commit(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(import_owner), uid=UID, db=DB):
+def import_commit(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(owner_ledger), uid=UID, db=DB):
     source = read_upload(file)
     with write(db):
         ledger_access(db, ledger, uid, owner=True)

@@ -75,6 +75,22 @@ class Ledger(Base):
     name = mapped_column(String(120), nullable=False)
 
 
+class ValuationJob(Base):
+    __tablename__ = "valuation_jobs"
+    id = mapped_column(Integer, primary_key=True)
+    ledger_id = mapped_column(ForeignKey("ledgers.id"), nullable=False, index=True)
+    requested_by = mapped_column(ForeignKey("users.id"), nullable=False)
+    status = mapped_column(String(12), nullable=False, default="queued", index=True)
+    created_at = mapped_column(UTCDateTime(), nullable=False, default=now)
+    started_at = mapped_column(UTCDateTime())
+    finished_at = mapped_column(UTCDateTime())
+    targets_total = mapped_column(Integer, nullable=False, default=0)
+    updated_count = mapped_column(Integer, nullable=False, default=0)
+    missing_count = mapped_column(Integer, nullable=False, default=0)
+    history_fx_count = mapped_column(Integer, nullable=False, default=0)
+    message = mapped_column(String(200), nullable=False, default="等待估值")
+
+
 class Grant(Base):
     __tablename__ = "grants"
     ledger_id = mapped_column(ForeignKey("ledgers.id"), primary_key=True)

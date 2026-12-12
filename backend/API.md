@@ -12,6 +12,8 @@
 | POST `/auth/login` | `username`、`password` |
 | POST `/auth/redeem` | 已注册用户提交 `invite`，得到 `ledger_id`、`role` |
 | GET / POST `/ledgers` | 可访问账本列表或用 `name` 创建，返回 `id`、`owner_id`、`name`、`role` |
+| POST `/ledgers/{id}/valuations` | 仅所有者，无请求体，202 返回新任务或同账本进行中的任务 |
+| GET `/ledgers/{id}/valuations/{job_id}` | 仅所有者，200 返回任务状态与统计。任务不存在或不属于该账本时返回 404 |
 | GET / POST `/ledgers/{id}/accounts` | 投资账户列表或新增，字段 `id`、`ledger_id`、`name`、`platform` |
 | GET `/fx?currency=HKD&day=2026-12-11` | 登录后查询不晚于业务日的最近参考汇率，支持 HKD、USD、CNY。未来日期返回 422，无记录时返回待估值 |
 | GET `/products` | 全局标的目录，字段 `id`、`market`、`code`、`name`、`kind`、`currency` |
@@ -28,6 +30,14 @@
 | GET `/ledgers/{ledger_id}/import/template` | 下载「维序Vestio_批量导入模板.xlsx」，包含空白录入页、说明与示例、本账本账户及系统标的字典 |
 | POST `/ledgers/{ledger_id}/import/preview` | 只读预检，逐行返回校验结果 |
 | POST `/ledgers/{ledger_id}/import/commit` | 重读文件并重新校验，整批写入和重算 |
+
+## 手动估值
+
+任务字段包括整数 `id`、`ledger_id`、`requested_by`，状态 `status`，时间 `created_at`、`started_at`、`finished_at`（未发生时为 null）和面向用户的 `message`。客户端每 1.2 秒查询一次，`queued` 和 `running` 表示等待及执行中，`completed` 后刷新持仓，`failed` 时显示错误。90 秒停止等待不会取消服务端任务。
+
+`targets_total` 统计去重后的现持仓行情和两种即期汇率目标，`updated_count` 统计新增或修正的目标，`missing_count` 统计未取得行情的目标。未变动的有效值不算更新。另以 `history_fx_count` 统计新增或修正的历史汇率条数。上游缺值时任务仍可完成，持仓按 `stale_fallback` 或 `pending_valuation` 提示。
+
+只读账本和家庭总览（含 `/family/valuations` 及其任务查询）返回 403。再次提交时，创建满 5 分钟仍未结束的任务标为失败。完成后的冷却期内返回 429，`detail` 给出剩余秒数，默认冷却 30 秒。
 
 ## Web 批量导入
 
@@ -64,7 +74,9 @@
 
 ## 持仓响应
 
-顶层含 `role`、`ledger_ids`、`totals`、`usd_cny` 和 `positions`。每个合并标的含身份字段、`quantity`、`cost`、`market_value`、`realized`、`unrealized`、`dividends`、`total_pnl`、对应的 `_cny` 金额以及 `accounts` 拆分。总市值缺分项时，`totals.market_value_cny` 为 `null`，`known_market_value_cny` 是已估值账户的部分和。
+顶层含 `role`、`ledger_ids`、`totals`、`usd_cny`、`hkd_cny`、`positions` 和 `closed_positions`。每个合并标的含身份字段、`quantity`、`cost`、`market_value`、`realized`、`unrealized`、`dividends`、`total_pnl`、对应的 `_cny` 金额以及 `accounts` 拆分。总市值缺分项时，`totals.market_value_cny` 为 `null`，`known_market_value_cny` 是已估值账户的部分和。
+
+账本与家庭总览均按账户和标的回放。股票、公募和 QDII 份额大于零、货基平台余额大于零的切片属于 `positions`。其余有交易的切片进入同结构的 `closed_positions`，按最后交易日期、标的 ID 降序。两组可有相同标的，账户不重叠。标的和账户均含本组交易笔数 `trade_count` 与最后业务日 `last_trade_date`（YYYY-MM-DD）。总计汇总全部切片一次。已清仓成本、市值、未实现盈亏均为零，保留已实现盈亏和净分红。缺业务日汇率时相关人民币历史盈亏仍可能为空。Excel 持仓表只列现持仓，交易表和 CSV 保留筛选范围内全部交易。
 
 账户明细额外返回 `account_id`、`account_name`、`ledger_id`、`platform`、`average_cost`、`cost_method`、`lots`、`reinvestments`、`valuation`、`fx`、`public_yield`、`snapshot_ready`。批次包含 `trade_id`、`date`、`kind`、`quantity`、`cost`、`unit_cost`、`cost_cny`、`fx_rate`。普通公募和 QDII 的成本批次为合并后的平均成本池。
 

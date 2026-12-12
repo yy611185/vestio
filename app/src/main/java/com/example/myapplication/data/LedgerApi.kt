@@ -42,6 +42,17 @@ class LedgerApi(private val transport: LedgerApiTransport) {
         transport.request("DELETE", "${LedgerPaths.ledger(ledgerId)}/trades/$tradeId", null)
     }
 
+    fun requestValuation(ledgerId: Int) =
+        obj("POST", "${LedgerPaths.ledger(ledgerId)}/valuations").valuationJob()
+
+    fun valuationStatus(ledgerId: Int, jobId: Int) =
+        obj("GET", "${LedgerPaths.ledger(ledgerId)}/valuations/$jobId").valuationJob()
+
+    private fun JSONObject.valuationJob() = ValuationJob(
+        getInt("id"), getString("status"), getString("message"), getInt("targets_total"),
+        getInt("updated_count"), getInt("missing_count"), getInt("history_fx_count")
+    )
+
     fun snapshots(ledgerId: Int, date: String): List<LedgerSnapshot> {
         require(validBusinessDate(date)) { "请输入有效的业务日期" }
         return array("${LedgerPaths.ledger(ledgerId)}/snapshots?date=$date") {
@@ -79,7 +90,8 @@ class LedgerApi(private val transport: LedgerApiTransport) {
                 totals.decimal("known_market_value_cny"), totals.string("realized_cny"),
                 totals.string("unrealized_cny"), totals.string("dividends_cny"), totals.string("total_pnl_cny")),
             json.getJSONObject("usd_cny").quote(), json.getJSONArray("positions").objects { position() },
-            json.optJSONObject("hkd_cny")?.quote())
+            json.optJSONObject("hkd_cny")?.quote(),
+            json.optJSONArray("closed_positions")?.objects { position() }.orEmpty())
     }
 
     fun trades(ledgerId: Int) = array("${LedgerPaths.ledger(ledgerId)}/trades") { trade() }
@@ -145,6 +157,8 @@ private fun JSONObject.metrics() = Metrics(
     string("total_pnl"), string("total_pnl_cny")
 )
 
+private fun JSONObject.tradeCount() = if (isNull("trade_count")) null else getInt("trade_count")
+
 private fun JSONObject.position() = Position(
     getInt("product_id"), getString("market"), getString("code"), getString("name"),
     AssetKind.fromWire(getString("kind")), getString("currency"), metrics(),
@@ -159,8 +173,9 @@ private fun JSONObject.position() = Position(
                 Reinvestment(getInt("trade_id"), getString("date"), decimal("amount"), decimal("quantity"))
             },
             getJSONObject("valuation").quote(), getJSONObject("fx").quote(),
-            optJSONObject("public_yield")?.quote(), getBoolean("snapshot_ready"), string("money_income"))
-    }
+            optJSONObject("public_yield")?.quote(), getBoolean("snapshot_ready"), string("money_income"),
+            tradeCount(), string("last_trade_date"))
+    }, tradeCount(), string("last_trade_date")
 )
 
 private fun JSONObject.trade(): Trade {

@@ -26,8 +26,8 @@ import java.math.RoundingMode
 @Composable
 internal fun AssetsPage(
     context: LedgerContext, portfolio: Portfolio, accounts: List<Account>,
-    hidden: Boolean, compact: Boolean, dismissedAlerts: Set<String> = emptySet(), onDismissAlert: (String) -> Unit = {},
-    onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
+    hidden: Boolean, compact: Boolean, valuing: Boolean, onValue: (() -> Unit)?,
+    onHistory: () -> Unit, onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
     onAddAccount: () -> Unit, onRedeem: () -> Unit
 ) {
     var platform by rememberSaveable { mutableStateOf<String?>(null) }
@@ -41,35 +41,44 @@ internal fun AssetsPage(
             if (slices.isEmpty()) null else position.copy(accounts = slices, metrics = sumMetrics(slices.map { it.metrics }))
         }
     }
-    val anomalies = portfolio.positions.filter { position ->
-        position.accounts.any { row ->
-            row.valuation.status != "fresh" || (row.fx.status != "fresh" && row.fx.status != "identity")
-        } && alertKey(position) !in dismissedAlerts
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (compact) 16.dp else 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Hero(portfolio, hidden, compact, onPrivacy) }
-        items(anomalies, key = { "status-${it.product_id}" }) { position ->
-            val pending = position.accounts.any { it.valuation.value == null || it.fx.value == null }
-            val key = alertKey(position)
-            StatusBanner("${position.code} ${position.name} · ${if (pending) "待估值" else "沿用历史有效值"}",
-                warn = true, onClick = { onInspect(position.product_id) }, onDismiss = { onDismissAlert(key) })
-        }
         item {
             Column {
-                SectionTitle("持仓")
-                Chips(listOf(null) + AssetKind.entries, category, { it?.label ?: "全部类别" }, { category = it })
-                Chips(platforms, platform, { it ?: "全部平台" }, { platform = it })
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionTitle("持仓")
+                        if (portfolio.positions.isNotEmpty() && portfolio.closed_positions.isNotEmpty()) {
+                            LedgerTextButton(onClick = onHistory) { Text("已清仓 ${portfolio.closed_positions.size} 个") }
+                        }
+                    }
+                    if (onValue != null) LedgerTextButton(onClick = onValue, enabled = !valuing) {
+                        Text(if (valuing) "估值中…" else "立即估值")
+                    }
+                }
+                if (portfolio.positions.isNotEmpty()) {
+                    Chips(listOf(null) + AssetKind.entries, category, { it?.label ?: "全部类别" }, { category = it })
+                    Chips(platforms, platform, { it ?: "全部平台" }, { platform = it })
+                }
             }
         }
-        if (visible.isEmpty()) item {
+        if (portfolio.positions.isEmpty() && portfolio.closed_positions.isNotEmpty()) item {
+            LedgerCard {
+                Text("当前暂无持仓，已有 ${portfolio.closed_positions.size} 个已清仓标的保存在交易历史中。")
+                LedgerTextButton(onClick = onHistory) { Text("查看交易历史") }
+            }
+        } else if (visible.isEmpty()) item {
             LedgerCard {
                 Text(if (category != null) "当前筛选下没有持仓" else if (platform == null) "这个账本还没有持仓" else "这个平台还没有持仓")
-                if (platform == null && context.permits(LedgerAction.Record)) {
+                if (portfolio.positions.isEmpty() && context.permits(LedgerAction.Record)) {
                     LedgerTextButton(onClick = { onEdit(Editor(TradeKind.opening)) }) { Text("录入第一笔期初持仓") }
                     LedgerTextButton(onClick = onAddAccount) { Text("添加投资账户") }
                     LedgerTextButton(onClick = onRedeem) { Text("填写家人邀请码") }
@@ -133,21 +142,15 @@ internal fun AssetsPage(
                 if ((rate != null || pending) && view.valuation.status == "stale_fallback") {
                     Badge(view.valuation.label, colors.warn, colors.warnBg)
                 }
+                position.accounts.map { it.fx }.firstOrNull { it.status == "stale_fallback" }?.let {
+                    Badge("${position.currency}/CNY 汇率 · ${it.label}", colors.warn, colors.warnBg)
+                }
                 val quote = view.valuation
                 Meta(if (position.kind == AssetKind.money) "平台校对 · ${quote.business_date ?: "待更新"}"
                     else "${formatAmount(quote.value, hidden, position.currency, digits = priceDigits(position.kind))} · ${quote.source ?: "等待行情"} · ${quote.business_date ?: "待更新"}")
             }
         }
     }
-}
-
-private fun alertKey(position: Position): String {
-    val states = position.accounts.flatMap { listOf(it.valuation, it.fx) }
-        .filter { it.status == "stale_fallback" || it.status == "pending_valuation" }
-        .map { "${it.status}:${it.business_date ?: it.as_of ?: ""}" }
-        .distinct()
-        .sorted()
-    return "${position.product_id}|${states.joinToString(",")}"
 }
 
 private fun pnlPercent(values: Metrics): String? {
@@ -205,6 +208,8 @@ private fun Hero(portfolio: Portfolio, hidden: Boolean, compact: Boolean, onPriv
                 }
             }
         }
+        ValueRow("总盈亏", formatAmount(totals.total_pnl_cny, hidden, "CNY", signed = true),
+            if (hidden) Color.Unspecified else pnlColor(totals.total_pnl_cny))
         Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             byKind.filterValues { it.signum() > 0 }.forEach { (kind, value) ->
@@ -231,7 +236,7 @@ private fun Hero(portfolio: Portfolio, hidden: Boolean, compact: Boolean, onPriv
 }
 
 @Composable
-private fun AssetTag(kind: AssetKind) {
+internal fun AssetTag(kind: AssetKind) {
     val label = when (kind) {
         AssetKind.us_stock -> "美股"
         AssetKind.hk_stock -> "港股"

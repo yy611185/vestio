@@ -5,13 +5,14 @@ import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { runValuation, valuationAlerts } from './valuation.ts'
 import Decimal from 'decimal.js'
 import { makeClient, ledgerPath, query } from './api.ts'
 
 const backend = fileURLToPath(new URL('../backend/', import.meta.url))
 const python = process.env.LEDGER_TEST_PYTHON ?? join(backend, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python')
 const temp = await mkdtemp(fileURLToPath(new URL('./.smoke-', import.meta.url)))
-const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', DATABASE_URL: 'sqlite:///' + join(temp, 'ledger.db').replaceAll('\\', '/') }
+const env = { ...process.env, MANUAL_VALUATION_MODE: 'inline', MANUAL_VALUATION_COOLDOWN_SECONDS: '30', PYTHONDONTWRITEBYTECODE: '1', DATABASE_URL: 'sqlite:///' + join(temp, 'ledger.db').replaceAll('\\', '/') }
 const opts = { cwd: backend, env }
 let service
 let stopped
@@ -30,7 +31,12 @@ try {
   const port = await freePort()
   const origin = 'http://127.0.0.1:' + port
   const base = origin + '/api/v1'
-  service = spawn(python, ['-m', 'uvicorn', 'ledger.main:app', '--host', '127.0.0.1', '--port', String(port)], opts)
+  service = spawn(python, ['-c', `
+import uvicorn
+from ledger.main import app
+app.state.valuation_runner = lambda sessions, ledger_id: (3, 1, 2, 0)
+uvicorn.run(app, host="127.0.0.1", port=${port})
+`], opts)
   stopped = new Promise(resolve => service.once('close', resolve))
   service.stdout.on('data', data => { logs += data })
   service.stderr.on('data', data => { logs += data })
@@ -109,6 +115,23 @@ try {
   const guest = makeClient(guestAuth.access_token, undefined, base)
   assert.equal((await guest.request(path + '/portfolio')).role, 'viewer')
   assert.equal((await guest.request(path + '/accounts')).length, 2)
+  await rejected(guest.request(path + '/valuations', 'POST'), 403)
+  await rejected(owner.request('/family/valuations', 'POST'), 403)
+  const job = await runValuation(owner, path, AbortSignal.timeout(10000))
+  assert.equal(job.status, 'completed')
+  assert.equal(job.missing_count, 2)
+  await rejected(owner.request(path + '/valuations', 'POST'), 429, '秒')
+  await rejected(guest.request(path + '/valuations/' + job.id), 403)
+  const stale = { status: 'stale_fallback', business_date: date }
+  const pending = { status: 'pending_valuation' }
+  const positions = [
+    { product_id: 1, currency: 'USD', accounts: [{ valuation: stale, fx: stale }] },
+    { product_id: 2, currency: 'HKD', accounts: [{ valuation: stale, fx: pending }] },
+  ]
+  const alerts = valuationAlerts(positions, 'owner')
+  assert.equal(alerts[0].position.product_id, 2)
+  assert.equal(alerts[1].reasons.size, 2)
+  assert.notEqual(alerts[0].key, valuationAlerts(positions, 'family')[0].key)
   const history = await guest.request(path + '/trades' + query({ product_id: stock.id }))
   assert.deepEqual(history.map(t => t.kind), ['buy', 'split', 'sell', 'buy', 'opening'])
   assert.equal(history[0].quantity, stockSecond.quantity)
@@ -159,9 +182,16 @@ try {
   const hkReport = await owner.request(path + '/portfolio')
   assert.equal(hkReport.hkd_cny.status, 'pending_valuation')
   eq(hkReport.positions.find(p => p.product_id === hk.id).cost, '201.246')
+  await add(record(fund, 'sell', { quantity: '12', price: '2' }))
+  const afterSale = await owner.request(path + '/portfolio')
+  assert.ok(!afterSale.positions.some(p => p.product_id === fund.id))
+  eq(afterSale.closed_positions.find(p => p.product_id === fund.id).realized_cny, '12')
+  const fundOnly = await owner.request(path + '/portfolio' + query({ product_id: fund.id }))
+  eq(fundOnly.totals.realized_cny, '12')
+  eq(fundOnly.totals.market_value_cny, '0')
   await owner.request('/auth/logout', 'POST')
   await rejected(owner.request('/ledgers'), 401)
-  console.log('通过真实 SQLite API 冒烟：注册登录、七类交易、精确份额、FIFO、422 回滚、跨账户持仓、只读授权与撤销、CSV 与双工作表 Excel')
+  console.log('通过真实 SQLite API 冒烟：注册登录、手动估值与提示排序、七类交易、精确份额、FIFO、422 回滚、跨账户持仓、清仓分离及历史盈亏、只读授权与撤销、CSV 与双工作表 Excel')
 } catch (error) {
   console.error(logs)
   throw error

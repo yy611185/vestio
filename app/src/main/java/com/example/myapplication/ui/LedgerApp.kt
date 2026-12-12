@@ -29,11 +29,13 @@ import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
 import com.example.myapplication.ui.theme.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 private enum class Page(val title: String, val label: String) {
     Assets("资产总览", "资产"), Verify("标的核对", "核对"),
-    Trades("交易流水", "流水"), Family("家庭与设置", "家庭")
+    Trades("交易历史", "历史"), Family("家庭与设置", "家庭")
 }
 
 internal data class Editor(val kind: TradeKind = TradeKind.buy, val productId: Int? = null,
@@ -63,6 +65,7 @@ fun LedgerApp(
     var selectedLedger by rememberSaveable { mutableStateOf<Int?>(null) }
     var selectedExplicitly by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf(Page.Assets) }
+    var historyClosed by rememberSaveable { mutableStateOf(false) }
     var selectedProduct by rememberSaveable { mutableStateOf<Int?>(null) }
     var dismissedAlerts by rememberSaveable { mutableStateOf(listOf<String>()) }
     var switching by rememberSaveable { mutableStateOf(false) }
@@ -117,6 +120,7 @@ fun LedgerApp(
     fun switchTo(target: LedgerContext) {
         editor = null
         setup = null
+        notice = null
         selectedLedger = target.ledgerId
         selectedExplicitly = true
         selectedProduct = null
@@ -129,6 +133,31 @@ fun LedgerApp(
     fun inspect(productId: Int) {
         selectedProduct = productId
         page = Page.Verify
+    }
+    var showAlerts by remember(context.ledgerId) { mutableStateOf(false) }
+    val alerts = remember(data) { valuationAlerts(data?.portfolio?.positions.orEmpty(), context.ledgerId) }
+    val visibleAlerts = filterAlerts(alerts, dismissedAlerts.toSet())
+    var valuing by remember(repository, context.ledgerId) { mutableStateOf(false) }
+    LaunchedEffect(repository, context.ledgerId, valuing) {
+        if (!valuing || !canRecord) return@LaunchedEffect
+        try {
+            val result = withTimeoutOrNull(90_000L) {
+                var job = ledgerIo { repository.requestValuation(context) }
+                while (job.status == "running" || job.status == "queued") {
+                    delay(1_200L)
+                    job = ledgerIo { repository.valuationStatus(context, job.id) }
+                }
+                job
+            }
+            if (result?.status == "completed") revision++
+            notice = result?.message ?: "等待估值超时，请稍后重试"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            handleFailure(error) { notice = it }
+        } finally {
+            valuing = false
+        }
     }
     BackHandler(page != Page.Assets && editor == null && !switching && !operation.busy) { page = Page.Assets }
 
@@ -149,13 +178,25 @@ fun LedgerApp(
                                 Text(context.name + if (canRecord) "  ▾" else " · 只读  ▾")
                             }
                         }
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween) {
-                            LedgerTextButton(onClick = onConnection, enabled = !operation.busy) { Text(modeLabel) }
-                            if (compact && showRecord) PrimaryButton(onClick = { editor = Editor() }) { Text("+ 记一笔") }
+                            LedgerTextButton(onClick = onConnection, enabled = !operation.busy) {
+                                Text(if (compact) modeLabel.take(2) else modeLabel)
+                            }
+                            LedgerTextButton(onClick = { showAlerts = true }, enabled = data != null) {
+                                Text("提示")
+                                if (visibleAlerts.isNotEmpty()) {
+                                    Spacer(Modifier.width(4.dp))
+                                    val colors = LocalLedgerColors.current
+                                    Badge(visibleAlerts.size.toString(), colors.warn, colors.warnBg)
+                                }
+                            }
+                            if (compact && showRecord) PrimaryButton(
+                                onClick = { editor = Editor() }, contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) { Text("+ 记一笔") }
                             LedgerTextButton(onClick = { revision++ }, enabled = !loading && !operation.busy) { Text("刷新") }
                         }
-                        if (loading || operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (loading || operation.busy || valuing) LinearProgressIndicator(Modifier.fillMaxWidth())
                         loadError?.let { StatusBanner(it, Modifier.padding(horizontal = 16.dp), warn = true) }
                         if (data != null && !canRecord) StatusBanner(
                             if (context.ledgerId == null) "家庭汇总为只读，包含你和家人共享的账本。"
@@ -169,7 +210,7 @@ fun LedgerApp(
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     Page.entries.forEach { destination ->
                         NavigationBarItem(
-                            selected = destination == page, onClick = { page = destination }, enabled = !operation.busy,
+                            selected = destination == page, onClick = { historyClosed = false; page = destination }, enabled = !operation.busy,
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -195,13 +236,13 @@ fun LedgerApp(
                     val editTrade: (Editor) -> Unit = { if (ready) editor = it }
                     when (page) {
                         Page.Assets -> AssetsPage(context, data.portfolio, data.accounts, hidden, compact,
-                            dismissedAlerts = dismissedAlerts.toSet(),
-                            onDismissAlert = { key -> if (key !in dismissedAlerts) dismissedAlerts = dismissedAlerts + key },
-                            onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
+                            valuing = valuing, onValue = if (canRecord) ({ valuing = true }) else null,
+                            onHistory = { historyClosed = true; page = Page.Trades }, onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
                             onAddAccount = { if (ready) setup = Setup.Account }, onRedeem = { if (ready) setup = Setup.Invite })
                         Page.Verify -> VerifyPage(data.portfolio, data.trades, selectedProduct, hidden, context,
                             onSelect = { selectedProduct = it }, onEdit = editTrade)
-                        Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden, onEdit = editTrade)
+                        Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden,
+                            data.portfolio.closed_positions, initialClosed = historyClosed, onInspect = ::inspect, onEdit = editTrade)
                         Page.Family -> FamilyPage(repository, context, data.contexts, data.accounts, data.grants,
                             dark, redUp, hidden, { dark = it }, { redUp = it }, { hidden = it },
                             ::switchTo, owner, onChange = { revision++ }, notify = { notice = it },
@@ -213,6 +254,12 @@ fun LedgerApp(
                 }
             }
         }
+        if (showAlerts && data != null) AlertCenter(
+            visibleAlerts, alerts.size - visibleAlerts.size,
+            dismiss = { dismissedAlerts = dismissedAlerts + it },
+            restore = { dismissedAlerts = dismissedAlerts - alerts.map { it.key }.toSet() },
+            inspect = ::inspect, close = { showAlerts = false }
+        )
         if (switching) ModalBottomSheet(onDismissRequest = { switching = false }) {
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 18.dp)) {
                 SectionTitle("切换账本")
@@ -351,13 +398,14 @@ internal fun NumberText(text: String, style: TextStyle = NumericTextStyles.Body,
 @Composable
 internal fun PrimaryButton(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val background = if (pressed || hovered) LocalLedgerColors.current.primaryHover else MaterialTheme.colorScheme.primary
-    Button(onClick, modifier, enabled, shape = MaterialTheme.shapes.small, interactionSource = interaction,
+    Button(onClick, modifier, enabled, shape = MaterialTheme.shapes.small, interactionSource = interaction, contentPadding = contentPadding,
         colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = MaterialTheme.colorScheme.onPrimary), content = content)
 }
 

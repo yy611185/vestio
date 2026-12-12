@@ -78,7 +78,7 @@ def check_history(browser, origin, root, invite):
     check_widths()
     assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth")
     page.get_by_text("关闭", exact=True).click()
-    for tab in ("流水", "家庭", "资产"):
+    for tab in ("历史", "家庭", "资产"):
         page.locator(".mobile-nav").get_by_text(tab).click()
         expect(page.locator("h1")).to_contain_text(tab)
         page.wait_for_load_state("networkidle")

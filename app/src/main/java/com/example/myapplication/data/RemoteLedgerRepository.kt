@@ -28,6 +28,13 @@ class RemoteLedgerRepository(private val api: LedgerApi) : LedgerRepository {
 
     override fun products() = api.products()
     override fun addProduct(context: LedgerContext, input: ProductInput) = api.addProduct(ledgerId(context), input)
+    private fun valuationLedger(context: LedgerContext): Int {
+        require(context.permits(LedgerAction.Value)) { "仅账本所有者可发起估值" }
+        return ledgerId(context)
+    }
+
+    override fun requestValuation(context: LedgerContext) = api.requestValuation(valuationLedger(context))
+    override fun valuationStatus(context: LedgerContext, jobId: Int) = api.valuationStatus(valuationLedger(context), jobId)
     override fun portfolio(context: LedgerContext, accountId: Int?) = api.portfolio(context.ledgerId, accountId)
     override fun trades(context: LedgerContext) = readLedgers(context).flatMap(api::trades)
         .sortedWith(compareByDescending<Trade> { it.input.date }.thenByDescending { it.id })

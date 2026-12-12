@@ -18,8 +18,13 @@ internal fun VerifyPage(
     portfolio: Portfolio, trades: List<Trade>, selectedId: Int?, hidden: Boolean, context: LedgerContext,
     onSelect: (Int) -> Unit, onEdit: (Editor) -> Unit
 ) {
-    val position = portfolio.positions.firstOrNull { it.product_id == selectedId } ?: portfolio.positions.firstOrNull()
-    val history = remember(position, trades) { position?.history(trades).orEmpty() }
+    val choices = (portfolio.positions + portfolio.closed_positions).associateBy { it.product_id }
+    val id = selectedId?.takeIf { it in choices } ?: choices.keys.firstOrNull()
+    val active = portfolio.positions.find { it.product_id == id }
+    val closed = portfolio.closed_positions.find { it.product_id == id }
+    val position = active ?: closed
+    val accounts = active?.accounts.orEmpty() + closed?.accounts.orEmpty()
+    val history = remember(position, accounts, trades) { position?.copy(accounts = accounts)?.history(trades).orEmpty() }
     val limit = rememberSaveable(position?.product_id) { mutableIntStateOf(5) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -29,19 +34,26 @@ internal fun VerifyPage(
             return@LazyColumn
         }
         item {
-            val ids = portfolio.positions.map { it.product_id }
-            Chips(ids, position.product_id, { id -> portfolio.positions.first { it.product_id == id }.code }, onSelect)
+            Chips(choices.keys.toList(), position.product_id, { key ->
+                choices.getValue(key).code + if (portfolio.positions.none { it.product_id == key }) " · 已清仓" else ""
+            }, onSelect)
         }
         item {
             LedgerCard {
                 SectionTitle("${position.name}  ${position.code}")
                 Meta("${position.kind.label} · ${position.kind.costLabel}")
+                val colors = LocalLedgerColors.current
+                if (active == null) Badge("已清仓", colors.info, colors.infoBg)
+                else if (closed != null) Meta("持仓账户")
                 val amount = position.metrics
                 NumberText(formatAmount(amount.market_value_cny, hidden, "CNY"), NumericTextStyles.Amount)
                 ValueRow("原币市值", formatAmount(amount.market_value, hidden, position.currency))
                 ValueRow("未实现盈亏", formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true), pnlColor(amount.unrealized_cny))
-                ValueRow("已实现盈亏", formatAmount(amount.realized_cny, hidden, "CNY", signed = true), pnlColor(amount.realized_cny))
-                ValueRow("累计净分红", formatAmount(amount.dividends_cny, hidden, "CNY", signed = true))
+                HistoryAmounts(amount, hidden)
+                if (active != null && closed != null) {
+                    Badge("已清仓", colors.info, colors.infoBg)
+                    HistoryAmounts(closed.metrics, hidden)
+                }
                 if (context.permits(LedgerAction.Record)) {
                     val kind = if (position.kind == AssetKind.money) TradeKind.money_update else TradeKind.buy
                     LedgerTextButton(onClick = { onEdit(Editor(kind, position.product_id, position.accounts.first().account_id)) }) {
@@ -65,11 +77,12 @@ internal fun VerifyPage(
             }
         }
         item { SectionTitle("跨账户持仓与成本") }
-        items(position.accounts, key = { it.account_id }) { account ->
+        items(accounts, key = { it.account_id }) { account ->
             LedgerCard {
                 val amount = account.metrics
                 val currency = position.currency
                 SectionTitle(account.account_name)
+                if (closed?.accounts?.contains(account) == true) Meta("已清仓")
                 if (position.kind != AssetKind.money) {
                     ValueRow("持仓份额", formatQuantity(amount.quantity, hidden))
                     ValueRow("原币均价", account.average_cost?.let {
@@ -84,8 +97,9 @@ internal fun VerifyPage(
                 ValueRow("已实现盈亏 · 人民币", formatAmount(amount.realized_cny, hidden, "CNY", signed = true), pnlColor(amount.realized_cny))
                 if (currency != "CNY") {
                     ValueRow("净分红 · 原币", formatAmount(amount.dividends, hidden, currency))
-                    ValueRow("净分红 · 人民币", formatAmount(amount.dividends_cny, hidden, "CNY"))
                 }
+                ValueRow("净分红 · 人民币", formatAmount(amount.dividends_cny, hidden, "CNY"))
+                ValueRow("总盈亏 · 人民币", formatAmount(amount.total_pnl_cny, hidden, "CNY", signed = true), pnlColor(amount.total_pnl_cny))
                 if (position.kind == AssetKind.money) {
                     ValueRow("最近平台校对", account.valuation.business_date ?: "待校对")
                     ValueRow("累计收益", formatAmount(account.money_income, hidden, currency))
@@ -107,8 +121,9 @@ internal fun VerifyPage(
                 }
             }
         }
+        if (active == null) return@LazyColumn
         item { SectionTitle("估值溯源") }
-        items(position.accounts, key = { "valuation-${it.account_id}" }) { account ->
+        items(active.accounts, key = { "valuation-${it.account_id}" }) { account ->
             LedgerCard {
                 val quote = account.valuation
                 SectionTitle(account.account_name)

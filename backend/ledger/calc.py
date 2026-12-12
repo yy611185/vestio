@@ -195,6 +195,12 @@ def rebuild(db, account_id, product_id, start, end=None):
         day += timedelta(days=1)
 
 
+def is_active(kind, result):
+    if kind == "money":
+        return result["market_value"] is not None and result["market_value"] > ZERO
+    return result["quantity"] > ZERO
+
+
 def portfolio(db, ledger_ids, account_id=None, product_id=None):
     query = (select(Trade, Account, Product).join(Account, Account.id == Trade.account_id)
              .join(Product, Product.id == Trade.product_id).where(Account.ledger_id.in_(ledger_ids))
@@ -207,24 +213,32 @@ def portfolio(db, ledger_ids, account_id=None, product_id=None):
     for trade, account, product in db.execute(query):
         groups[account, product].append(trade)
     products = defaultdict(list)
+    slices = []
     day = today()
     with localcontext() as context:
         context.prec = 180
         for (account, product), trades in groups.items():
             result, _ = replay(db, product, trades, day, live=True)
-            products[product].append(dict(**result, account_id=account.id, ledger_id=account.ledger_id,
-                                          account_name=account.name, platform=account.platform,
-                                          snapshot_ready=db.get(Snapshot, (account.id, product.id, day)) is not None))
-        positions = [
-            dict(product_id=product.id, market=product.market, code=product.code, name=product.name,
-                 kind=product.kind, currency=product.currency, accounts=accounts,
-                 **{field: add(*(account[field] for account in accounts)) for field in FIELDS})
-            for product, accounts in products.items()
-        ]
-        totals = {field: add(*(position[field] for position in positions)) for field in FIELDS if field.endswith("_cny")}
-        totals["known_market_value_cny"] = add(*(a["market_value_cny"] or ZERO
-                                                  for accounts in products.values() for a in accounts))
-        return dict(ledger_ids=ledger_ids, positions=positions, totals=totals, usd_cny=fx(db, "USD", day, True),
+            result.update(account_id=account.id, ledger_id=account.ledger_id,
+                          account_name=account.name, platform=account.platform,
+                          trade_count=len(trades), last_trade_date=trades[-1].date,
+                          snapshot_ready=db.get(Snapshot, (account.id, product.id, day)) is not None)
+            slices.append(result)
+            products[product, is_active(product.kind, result)].append(result)
+        positions, closed = [], []
+        for (product, active), accounts in products.items():
+            target = positions if active else closed
+            target.append(dict(
+                product_id=product.id, market=product.market, code=product.code, name=product.name,
+                kind=product.kind, currency=product.currency, accounts=accounts,
+                trade_count=sum(a["trade_count"] for a in accounts),
+                last_trade_date=max(a["last_trade_date"] for a in accounts),
+                **{field: add(*(a[field] for a in accounts)) for field in FIELDS}))
+        closed.sort(key=lambda p: (p["last_trade_date"], p["product_id"]), reverse=True)
+        totals = {field: add(*(a[field] for a in slices)) for field in FIELDS if field.endswith("_cny")}
+        totals["known_market_value_cny"] = add(*(a["market_value_cny"] or ZERO for a in slices))
+        return dict(ledger_ids=ledger_ids, positions=positions, closed_positions=closed,
+                    totals=totals, usd_cny=fx(db, "USD", day, True),
                     hkd_cny=fx(db, "HKD", day, True))
 
 

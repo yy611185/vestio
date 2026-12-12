@@ -32,7 +32,7 @@ def exercise(browser, origin, root, invite):
     page.get_by_text("注册并登录").click()
     expect(page.locator(".sidebar .brand")).to_contain_text("维序")
     expect(page.locator(".sidebar small")).to_have_text("Vestio")
-    page.locator(".sidebar").get_by_text("交易流水").click()
+    page.locator(".sidebar").get_by_text("交易历史").click()
     entry = page.get_by_role("button", name="批量导入")
     entry.click()
     with page.expect_download() as event:
@@ -84,7 +84,7 @@ def exercise(browser, origin, root, invite):
     page.locator(".ledger-switch").select_option("family")
     expect(page.locator("main")).to_contain_text("当前为只读视角")
     expect(entry).to_have_count(0)
-    page.locator(".mobile-nav").get_by_text("流水").click()
+    page.locator(".mobile-nav").get_by_text("历史").click()
     expect(entry).to_have_count(0)
 
     token = page.evaluate("JSON.parse(sessionStorage.getItem('wealth.auth')).access_token")
@@ -97,7 +97,7 @@ def exercise(browser, origin, root, invite):
     page.reload(wait_until="networkidle")
     page.locator(".ledger-switch").select_option("1")
     expect(page.locator("main")).to_contain_text("你拥有只读查看权限")
-    for label in ("流水", "家庭"):
+    for label in ("历史", "家庭"):
         page.locator(".mobile-nav").get_by_text(label).click()
         expect(entry).to_have_count(0)
     assert not errors, errors

@@ -3,6 +3,8 @@ package com.example.myapplication
 import androidx.compose.ui.graphics.Color
 import com.example.myapplication.data.*
 import com.example.myapplication.ui.history
+import com.example.myapplication.ui.valuationAlerts
+import com.example.myapplication.ui.filterAlerts
 import com.example.myapplication.ui.historyFields
 import com.example.myapplication.ui.theme.ledgerColors
 import org.junit.Assert.*
@@ -15,6 +17,52 @@ class LedgerStateTest {
     private val owner = LedgerContext("我的账本", 1, "owner")
     private val viewer = LedgerContext("配偶账本", 2, "viewer")
     private val family = LedgerContext("家庭总览", null, "viewer")
+
+    @Test fun valuationAccessAndWireFormat() {
+        val demo = DemoLedgerRepository("2026-12-12")
+        val complete = demo.requestValuation(owner)
+        assertEquals("completed", complete.status)
+        assertEquals(complete, demo.valuationStatus(owner, complete.id))
+        val requests = mutableListOf<String>()
+        val remote = RemoteLedgerRepository(LedgerApi { method, path, _ ->
+            requests.add("$method $path")
+            val status = if (method == "POST") "queued" else "completed"
+            """{"id":9,"status":"$status","message":"估值","targets_total":4,
+                "updated_count":2,"missing_count":1,"history_fx_count":3}""".toByteArray()
+        })
+        assertEquals("queued", remote.requestValuation(owner).status)
+        assertEquals(ValuationJob(9, "completed", "估值", 4, 2, 1, 3), remote.valuationStatus(owner, 9))
+        for (repo in listOf(demo, remote)) for (context in listOf(viewer, family)) {
+            assertThrows(IllegalArgumentException::class.java) { repo.requestValuation(context) }
+            assertThrows(IllegalArgumentException::class.java) { repo.valuationStatus(context, 9) }
+        }
+        assertEquals(listOf("POST /api/v1/ledgers/1/valuations", "GET /api/v1/ledgers/1/valuations/9"), requests)
+    }
+
+    @Test fun valuationAlertsAreScopedSortedAndDeduplicated() {
+        val apple = DemoLedgerRepository("2026-12-12").portfolio(owner).positions.first { it.code == "AAPL" }
+        val account = apple.accounts.first()
+        val valid = account.valuation.copy(status = "fresh")
+        val stale = account.fx.copy(status = "stale_fallback", business_date = "2026-12-11")
+        val missing = valid.copy(status = "pending_valuation", value = null)
+        val old = account.copy(valuation = valid, fx = stale)
+        val positions = listOf(
+            apple.copy(accounts = listOf(old, old)),
+            apple.copy(product_id = 99, accounts = listOf(old.copy(valuation = missing))),
+            apple.copy(product_id = 100, accounts = listOf(old.copy(fx = valid)))
+        )
+        val alerts = valuationAlerts(positions, 1)
+        assertEquals(2, alerts.size)
+        assertTrue(alerts.first().pending)
+        assertEquals("USD/CNY 汇率 · 沿用 12-11", alerts.last().reasons.single().text)
+        val ignored = alerts.map { it.key }.toSet()
+        assertEquals(listOf(alerts.last()), filterAlerts(alerts, setOf(alerts.first().key)))
+        assertTrue(filterAlerts(alerts, ignored).isEmpty())
+        assertEquals(alerts, filterAlerts(alerts, emptySet()))
+        assertEquals(2, filterAlerts(valuationAlerts(positions, null), ignored).size)
+        val changed = old.copy(fx = stale.copy(business_date = "2026-12-12"))
+        assertFalse(valuationAlerts(listOf(apple.copy(accounts = listOf(changed))), 1).single().key in ignored)
+    }
 
     @Test fun hongKongHistory() {
         val repo = DemoLedgerRepository("2026-12-12")

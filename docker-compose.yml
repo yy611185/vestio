@@ -46,6 +46,7 @@ services:
     build: ./backend
     environment:
       <<: *database
+      MANUAL_VALUATION_COOLDOWN_SECONDS: ${MANUAL_VALUATION_COOLDOWN_SECONDS:-30}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       FORWARDED_ALLOW_IPS: "*"

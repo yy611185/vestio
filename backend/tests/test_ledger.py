@@ -260,7 +260,7 @@ def test_move_correction_rebuilds_both_accounts_and_rolls_back(fx):
 
     moved = fx.payload(fund, "opening", 0, account_id=account2, quantity="10", amount="10")
     assert fx.ledger_call("PUT", f"/trades/{initial['id']}", json=moved).status_code == 422
-    assert fx.report()["positions"][0]["accounts"][0]["account_id"] == fx.account
+    assert fx.report()["closed_positions"][0]["accounts"][0]["account_id"] == fx.account
     assert fx.ledger_call("DELETE", f"/trades/{sale['id']}").status_code == 204
     check(fx.ledger_call("PUT", f"/trades/{initial['id']}", json=moved))
     rows = check(fx.ledger_call("GET", "/snapshots", params={"date": str(fx.days[2])}))

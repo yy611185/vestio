@@ -1,3 +1,4 @@
+import { valuationAlerts } from './valuation'
 import { useState, type ReactNode } from 'react'
 import { ledgerPath, query } from './api'
 import { useTrades } from './use-trades'
@@ -17,7 +18,7 @@ export function Status({ quote }: { quote: Quote }) {
   </span>
 }
 const tags: Record<AssetKind, string> = { us_stock: '美股', hk_stock: '港股', qdii: 'QDII', fund: '公募', money: '货基' }
-function AssetTag({ kind }: { kind: AssetKind }) {
+export function AssetTag({ kind }: { kind: AssetKind }) {
   return <span className={'asset-tag ' + kind} title={assetLabels[kind]}>{tags[kind]}</span>
 }
 function ReturnBadge({ cost, pnl }: { cost: string; pnl: string }) {
@@ -55,29 +56,50 @@ const readDismissedAlerts = (): string[] => {
     return []
   }
 }
-const alertKey = (p: Position) => {
-  const states = p.accounts
-    .flatMap(a => [a.valuation, a.fx])
-    .filter(q => ['stale_fallback', 'pending_valuation'].includes(q.status))
-    .map(q => `${q.status}:${q.business_date ?? q.as_of ?? ''}`)
-    .sort()
-  return `${p.product_id}|${[...new Set(states)].join(',')}`
+export function useAlerts(positions: Position[], scope: string) {
+  const [dismissed, setDismissed] = useState<string[]>(readDismissedAlerts)
+  const all = valuationAlerts(positions, scope)
+  const visible = all.filter(item => !dismissed.includes(item.key))
+  function save(keys: string[]) {
+    setDismissed(keys)
+    try { sessionStorage.setItem(DISMISSED_ALERTS_KEY, JSON.stringify(keys)) } catch {}
+  }
+  return {
+    visible, ignored: all.length - visible.length,
+    dismiss: (keys: string[]) => save([...dismissed, ...keys]),
+    restore: () => save(dismissed.filter(key => !all.some(item => item.key === key))),
+  }
 }
-export function Overview({ report, accounts, hidden, toggleHidden, open, update }: {
+
+export function AlertCenter({ alerts, open }: { alerts: ReturnType<typeof useAlerts>; open: (id: number) => void }) {
+  const { visible, ignored, dismiss, restore } = alerts
+  const pending = visible.filter(item => item.pending).length
+  return <section className="alert-center">
+    <p>待估值 {pending} · 沿用历史有效值 {visible.length - pending}</p>
+    <div className="actions">
+      {!!visible.length && <button onClick={() => dismiss(visible.map(item => item.key))}>全部忽略</button>}
+      {!!ignored && <button onClick={restore}>恢复已忽略（{ignored}）</button>}
+    </div>
+    {!visible.length && <p className="muted">{ignored ? `已忽略 ${ignored} 条提醒` : '当前持仓估值状态正常，暂无待处理提醒'}</p>}
+    {visible.map(({ position: p, key, reasons }) => <article key={key} className="subpanel">
+      <div className="split">
+        <h3><AssetTag kind={p.kind} /> {p.code} {p.name}</h3>
+        <button aria-label={'忽略 ' + p.code + ' 估值提示'} onClick={() => dismiss([key])}>×</button>
+      </div>
+      {Array.from(reasons, ([id, { label, quote }]) => <p key={id}>{label} <Status quote={quote} /></p>)}
+      <button onClick={() => open(p.product_id)}>查看溯源</button>
+    </article>)}
+  </section>
+}
+
+export function Overview({ report, accounts, hidden, toggleHidden, history, open, update }: {
   report: Portfolio; accounts: Account[]; hidden: boolean; toggleHidden: () => void
-  open: (id: number) => void; update?: (id: number, accountId?: number) => void
+  history: () => void; open: (id: number) => void; update?: (id: number, accountId?: number) => void
 }) {
   const [platform, setPlatform] = useState('')
   const [compact, setCompact] = useState(() => !window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.layout') === 'table')
-  const [dismissed, setDismissed] = useState<string[]>(readDismissedAlerts)
-  const dismissAlert = (key: string) => setDismissed(prev => {
-    const next = prev.includes(key) ? prev : [...prev, key]
-    try { sessionStorage.setItem(DISMISSED_ALERTS_KEY, JSON.stringify(next)) } catch {}
-    return next
-  })
+  const closedCount = report.closed_positions?.length ?? 0
   const { totals, positions, usd_cny: fx, hkd_cny: hk } = report
-  const affected = positions.filter(p => p.accounts.some(a => [a.valuation, a.fx].some(q => ['stale_fallback', 'pending_valuation'].includes(q.status))))
-  const visibleAffected = affected.filter(p => !dismissed.includes(alertKey(p)))
   const platforms = [...new Set([...accounts.map(a => a.platform), ...positions.flatMap(p => p.accounts.map(a => a.platform))])]
   const [category, setCategory] = useState<AssetKind | ''>('')
   const shown = positions.filter(p => !category || p.kind === category).map(p => ({ p, rows: p.accounts.filter(a => !platform || a.platform === platform) })).filter(row => row.rows.length)
@@ -94,25 +116,22 @@ export function Overview({ report, accounts, hidden, toggleHidden, open, update 
         ['未实现盈亏', <Pnl value={totals.unrealized_cny} hidden={hidden} />],
         ['已实现盈亏', <Pnl value={totals.realized_cny} hidden={hidden} />],
         ['累计净分红', money(totals.dividends_cny, hidden)],
+        ['总盈亏', <Pnl value={totals.total_pnl_cny} hidden={hidden} />],
       ]} />
-      <Distribution portfolio={report} />
+      {positions.length > 0 && <Distribution portfolio={report} />}
     </section>
-    {visibleAffected.map(p => {
-      const key = alertKey(p)
-      return <div key={p.product_id} className="banner warn valuation-alert">
-        <span>{p.code} {p.name} · <span className="status">{p.accounts.some(a => [a.valuation, a.fx].some(q => q.status === 'pending_valuation')) ? '待估值' : '沿用历史有效值'}</span></span>
-        <div className="valuation-alert-actions">
-          <button type="button" onClick={() => open(p.product_id)}>查看溯源</button>
-          <button type="button" className="alert-close" aria-label={`关闭 ${p.code} ${p.name} 估值提示`} title="关闭提示" onClick={() => dismissAlert(key)}>×</button>
-        </div>
+    <div className="split section-title">
+      <div className="actions">
+        <h2>持仓</h2>
+        {closedCount > 0 && positions.length > 0 && <button className="link" onClick={history}>已清仓 {closedCount} 个 · 查看交易历史</button>}
       </div>
-    })}
-    <div className="split section-title"><h2>持仓</h2><div className="segments" aria-label="持仓布局">
+      {positions.length > 0 && <div className="segments" aria-label="持仓布局">
       {[false, true].map(value => <button key={String(value)} aria-pressed={compact === value} onClick={() => {
         setCompact(value)
         if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.layout', value ? 'table' : 'cards')
       }}>{value ? '紧凑对账表' : 'Bento 卡片'}</button>)}
-    </div></div>
+    </div>}</div>
+    {positions.length > 0 && <>
     <div className="platforms" aria-label="平台筛选">
       {['', ...platforms].map(value => <button key={value} aria-pressed={value === platform} onClick={() => setPlatform(value)}>{value || '全部平台'}</button>)}
     </div>
@@ -120,7 +139,11 @@ export function Overview({ report, accounts, hidden, toggleHidden, open, update 
       <button aria-pressed={!category} onClick={() => setCategory('')}>全部类别</button>
       {kinds.map(k => <button key={k} aria-pressed={k === category} onClick={() => setCategory(k)}>{assetLabels[k]}</button>)}
     </div>
-    {!shown.length ? <div className="panel empty">当前筛选下没有持仓记录</div> : compact ?
+    </>}
+    {!positions.length && closedCount > 0 ? <section className="panel empty">
+      <p>当前暂无持仓，已有 {closedCount} 个已清仓标的保存在交易历史中。</p>
+      <button onClick={history}>查看交易历史</button>
+    </section> : !shown.length ? <div className="panel empty">当前筛选下没有持仓记录</div> : compact ?
       <div className="table-wrap panel"><table><thead><tr>
         <th>标的与账户</th><th>估值来源与状态</th><th>原币市值 / 份额</th><th>人民币市值</th><th>未实现盈亏</th>
       </tr></thead><tbody>
@@ -179,13 +202,17 @@ function Provenance({ title, quote, hidden, moneyCurrency, precision = 4, annual
     ]} />
   </section>
 }
-export function Detail({ client, version, positions, selected, select, hidden, record }: {
-  client: Client; version: number; positions: Position[]; selected: number | null; select: (id: number) => void; hidden: boolean
+export function Detail({ client, version, positions, closedPositions, selected, select, hidden, record }: {
+  client: Client; version: number; positions: Position[]; closedPositions: Position[]; selected: number | null; select: (id: number) => void; hidden: boolean
   record?: (id: number, accountId?: number) => void
 }) {
-  const p = positions.find(row => row.product_id === selected) ?? positions[0]
+  const all = [...positions, ...closedPositions]
+  const p = all.find(row => row.product_id === selected) ?? all[0]
   if (!p) return <div className="panel empty">录入交易后可在这里核对标的</div>
+  const closed = closedPositions.find(row => row.product_id === p.product_id)
+  const accounts = closed && closed !== p ? [...p.accounts, ...closed.accounts] : p.accounts
   const balanceItems = (row: Position | AccountPosition): [string, ReactNode][] => [
+    ['总盈亏', <Pnl value={row.total_pnl_cny} hidden={hidden} />],
     ['人民币市值', row.market_value_cny == null ? '待估值' : money(row.market_value_cny, hidden)], ['原币市值', row.market_value == null ? '待估值' : money(row.market_value, hidden, p.currency)],
     ['未实现盈亏', <Pnl value={row.unrealized_cny} hidden={hidden} />],
     ['已实现盈亏', <Pnl value={row.realized_cny} hidden={hidden} />],
@@ -196,31 +223,36 @@ export function Detail({ client, version, positions, selected, select, hidden, r
       ['原币净分红', money(row.dividends, hidden, p.currency)],
     ] as [string, ReactNode][]),
   ]
+  const closedOnly = closedPositions.filter(row => !positions.some(a => a.product_id === row.product_id))
   return <>
     <div className="actions"><label>当前标的<select value={p.product_id} onChange={e => select(Number(e.target.value))}>
-      {positions.map(row => <option key={row.product_id} value={row.product_id}>{row.name} · {row.code}</option>)}
+      {!!positions.length && <optgroup label="当前持仓">{positions.map(row => <option key={row.product_id} value={row.product_id}>{row.name} · {row.code}</option>)}</optgroup>}
+      {!!closedOnly.length && <optgroup label="已清仓">{closedOnly.map(row =>
+        <option key={row.product_id} value={row.product_id}>{row.name} · {row.code}</option>)}</optgroup>}
     </select></label></div>
     <section className="panel">
-      <div className="split"><div><h2>{p.name} <small>{p.market} · {p.code}</small></h2>
+      <div className="split"><div><h2>{p.name} {closed && <span className="badge">{p === closed ? "已清仓" : "部分账户已清仓"}</span>} <small>{p.market} · {p.code}</small></h2>
         <p className="muted">{assetLabels[p.kind]} · {costLabels[p.kind]} · {p.currency}</p></div>
         {record && <button className="primary" onClick={() => record(p.product_id, p.accounts.length === 1 ? p.accounts[0].account_id : undefined)}>
           {p.kind === 'money' ? '更新余额' : '＋ 记录该标的'}</button>}</div>
+      {closed && p !== closed && <h3>持仓账户</h3>}
       <Metrics items={balanceItems(p)} />
+      {closed && p !== closed && <><h3>已清仓账户</h3><Metrics items={balanceItems(closed)} /></>}
     </section>
-    <InvestmentHistory key={p.product_id} position={p} client={client} version={version} hidden={hidden} />
+    <InvestmentHistory key={p.product_id} position={{ ...p, accounts }} client={client} version={version} hidden={hidden} />
     <h2>跨账户核对</h2>
-    {p.accounts.map(a => <section className="panel" key={a.account_id}>
-      <div className="split"><h3>{a.account_name} <small>{a.platform} · 账本 {a.ledger_id}</small></h3>
+    {accounts.map(a => <section className="panel" key={a.account_id}>
+      <div className="split"><h3>{a.account_name} {closed?.accounts.includes(a) && <span className="badge">已清仓</span>} <small>{a.platform} · 账本 {a.ledger_id}</small></h3>
         <span className="badge">{a.snapshot_ready ? '今日快照已保存' : '今日快照待保存'}</span></div>
       <Metrics items={[...balanceItems(a), ...(p.kind === 'money' ?
         [['累计货基收益', money(a.money_income, hidden)] as [string, ReactNode]] :
         [['持仓份额', numberText(a.quantity, hidden)], ['原币均价', money(a.average_cost, hidden, p.currency, false, 4)]] as [string, ReactNode][])]} />
-      <div className="bento">
+      {!closed?.accounts.includes(a) && <div className="bento">
         <Provenance title={p.kind === 'money' ? '最近手工校对' : '估值溯源'} quote={a.valuation} hidden={hidden} moneyCurrency={p.currency} precision={priceDigits(p.kind)} />
         {p.currency === 'CNY' ? <section className="subpanel"><h3>人民币折算</h3><p>原币 CNY 无需折算</p></section> :
           <Provenance title={p.currency + "/CNY 折算参考汇率"} quote={a.fx} hidden={hidden} />}
         {a.public_yield && <Provenance title="公开万份收益" quote={a.public_yield} hidden={hidden} annualized />}
-      </div>
+      </div>}
       {!!a.lots.length && <details open><summary>{(p.kind === 'us_stock' || p.kind === 'hk_stock') ? 'FIFO 剩余成本批次' : '加权平均成本池'}</summary>
         <div className="table-wrap"><table><thead><tr><th>业务日 / 类型</th><th>剩余份额</th><th>原币单位成本</th><th>原币成本</th><th>业务日汇率</th><th>人民币成本</th></tr></thead>
           <tbody>{a.lots.map((lot, index) => <tr key={index}><td>{lot.date} · {(p.kind === 'us_stock' || p.kind === 'hk_stock') ? tradeLabels[lot.kind] : '加权平均成本'}</td>

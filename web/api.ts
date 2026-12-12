@@ -13,6 +13,7 @@ export interface Quote {
   status: string; annualized?: Amount
 }
 export interface Balances {
+  trade_count?: number; last_trade_date?: string | null
   quantity: Amount; cost: Amount; market_value: Amount; realized: Amount; unrealized: Amount
   dividends: Amount; total_pnl: Amount; cost_cny: Amount; market_value_cny: Amount
   realized_cny: Amount; unrealized_cny: Amount; dividends_cny: Amount; total_pnl_cny: Amount
@@ -43,8 +44,8 @@ export interface Position extends Balances, Omit<Product, 'id'> {
   product_id: number; accounts: AccountPosition[]
 }
 export interface Portfolio {
-  role: Role; ledger_ids: number[]; positions: Position[]; usd_cny: Quote; hkd_cny: Quote
-  totals: Pick<Balances, 'market_value_cny' | 'realized_cny' | 'unrealized_cny' | 'dividends_cny'> & { known_market_value_cny: string }
+  role: Role; ledger_ids: number[]; positions: Position[]; closed_positions?: Position[]; usd_cny: Quote; hkd_cny: Quote
+  totals: Pick<Balances, 'market_value_cny' | 'realized_cny' | 'unrealized_cny' | 'dividends_cny' | 'total_pnl_cny'> & { known_market_value_cny: string }
 }
 
 export class ApiError extends Error {

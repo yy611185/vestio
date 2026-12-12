@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { ledgerPath, makeClient, type Account, type Auth, type Ledger, type Portfolio, type Product, type Trade } from './api'
 import { Form, Maintenance, TradeForm, type TradeSeed } from './forms'
 import { Authentication, Family, Trades, useResource } from './pages'
-import { Detail, Overview } from './portfolio'
+import { runValuation } from './valuation'
+import { AlertCenter, useAlerts, Detail, Overview } from './portfolio'
 import { errorText, tradeLabels } from './format'
 import { ImportTrades } from './import-trades'
 import './style.css'
@@ -11,10 +12,10 @@ import './style.css'
 const tabs = [
   { title: '资产总览', short: '资产', icon: '▥' },
   { title: '标的详情', short: '核对', icon: '◎' },
-  { title: '交易流水', short: '流水', icon: '≡' },
+  { title: '交易历史', short: '历史', icon: '≡' },
   { title: '家庭与导出', short: '家庭', icon: '⌂' },
 ]
-type Drawer = { type: 'import' | 'ledger' | 'account' | 'product' | 'settings' } | { type: 'trade'; seed: TradeSeed } | { type: 'delete'; trade: Trade }
+type Drawer = { type: 'alerts' } | { type: 'import' | 'ledger' | 'account' | 'product' | 'settings' } | { type: 'trade'; seed: TradeSeed } | { type: 'delete'; trade: Trade }
 const readAuth = (): Auth | null => {
   try { const auth = JSON.parse(sessionStorage.getItem('wealth.auth') ?? 'null'); return auth?.access_token ? auth : null }
   catch { return null }
@@ -74,6 +75,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
   client: ReturnType<typeof makeClient>; auth: Auth; hidden: boolean; toggleHidden: () => void; settings: ReactNode
 }) {
   const [view, setView] = useState(0)
+  const [historyClosed, setHistoryClosed] = useState(false)
   const [ledgerId, setLedgerId] = useState<number | 'family' | null>(null)
   const [productId, setProductId] = useState<number | null>(null)
   const [drawer, setDrawer] = useState<Drawer | null>(null)
@@ -102,6 +104,40 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
   const canRecord = owner && accountReady && !!products.data
   const readonly = family || ledger?.role === 'viewer' || report.data?.role === 'viewer'
   const context = family ? 'family' : ledger?.id
+  const alerts = useAlerts(report.data?.positions ?? [], auth.user_id + ':' + context)
+  const activeJob = useRef<AbortController | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    setBusy(false)
+    return () => {
+      activeJob.current?.abort()
+      activeJob.current = null
+    }
+  }, [client, ledgerId])
+  async function startValuation() {
+    if (!owner || activeJob.current) return
+    const controller = new AbortController()
+    activeJob.current = controller
+    setBusy(true)
+    setMessage('')
+    const timer = setTimeout(() => controller.abort(), 90000)
+    try {
+      const job = await runValuation(client, path, controller.signal)
+      controller.signal.throwIfAborted()
+      setMessage(job.message)
+      if (job.status === 'completed') setVersion(v => v + 1)
+    } catch (error) {
+      if (activeJob.current === controller) {
+        setMessage(controller.signal.aborted ? '等待估值超时，可稍后再次点击查看进度' : errorText(error))
+      }
+    } finally {
+      clearTimeout(timer)
+      if (activeJob.current === controller) {
+        activeJob.current = null
+        setBusy(false)
+      }
+    }
+  }
   const error = ledgers.error || products.error || currentAccounts?.error || report.error
   const [committing, setCommitting] = useState(false)
   const openImport = () => setDrawer({ type: 'import' })
@@ -111,7 +147,8 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
     setLedgerId(id); setProductId(null); setMessage(''); close(); window.scrollTo(0, 0)
   }
   const done = (status: string) => { close(); setVersion(v => v + 1); setMessage(status) }
-  const go = (index: number) => { setView(index); setMessage(''); window.scrollTo(0, 0) }
+  const go = (index: number) => { setHistoryClosed(false); setView(index); setMessage(''); window.scrollTo(0, 0) }
+  const openHistory = (closed = false) => { setHistoryClosed(closed); setView(2); setMessage(''); window.scrollTo(0, 0) }
   const openProduct = (id: number) => { setProductId(id); go(1) }
   const record = (id?: number, accountId?: number) => setDrawer({ type: 'trade', seed: { productId: id, accountId } })
   const nav = (mobile: boolean) => tabs.map((item, index) => <button key={item.title} aria-current={view === index ? 'page' : undefined} onClick={() => go(index)}>
@@ -133,6 +170,9 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
         </div>
         <div className="actions top-actions">
           {(view !== 0 || !report.data) && <button aria-pressed={hidden} onClick={toggleHidden}>{hidden ? '显示金额' : '隐藏金额'}</button>}
+          <button onClick={() => setDrawer({ type: 'alerts' })} title="提示中心">提示
+            {!!alerts.visible.length && <span className="badge warn">{alerts.visible.length}</span>}
+          </button>
           <button onClick={() => setDrawer({ type: 'settings' })} title={auth.username}>设置</button>
           {canRecord && <button className="primary" onClick={() => record()}>＋ 记一笔</button>}
         </div>
@@ -142,12 +182,13 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
           <button onClick={() => setDrawer({ type: 'ledger' })}>新增账本</button>
           <button onClick={() => setDrawer({ type: 'account' })}>新增账户</button>
           <button onClick={() => setDrawer({ type: 'product' })}>新增标的</button>
+          <button onClick={startValuation} disabled={busy} aria-busy={busy}>{busy ? '估值中…' : '立即估值'}</button>
         </div>}</div>
         {readonly && <div className="banner info">{family ? '家庭总览 · 汇总本人及获授权的账本，当前为只读视角。' : '家人账本 · 你拥有只读查看权限。'}</div>}
         {message && <p className="banner info" role="status">{message}</p>}
         {error && <div className="banner error" role="alert">{error} <button onClick={() => setVersion(v => v + 1)}>刷新</button></div>}
         {!report.data && !error && <p role="status">正在加载账本…</p>}
-        {view === 0 && owner && report.data?.positions.length === 0 && <section className="panel">
+        {view === 0 && owner && report.data?.positions.length === 0 && !report.data.closed_positions?.length && <section className="panel">
           <h2>开始记录资产</h2>
           <div className="actions">
             <button className="primary" disabled={!canRecord} onClick={() => {
@@ -160,10 +201,10 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
           </div>
         </section>}
         {view === 0 && report.data && <Overview key={context} report={report.data} accounts={accounts} hidden={hidden} toggleHidden={toggleHidden}
-          open={openProduct} update={canRecord ? record : undefined} />}
-        {view === 1 && report.data && <Detail client={client} version={version} positions={report.data.positions} selected={productId} select={setProductId}
+          history={() => openHistory(true)} open={openProduct} update={canRecord ? record : undefined} />}
+        {view === 1 && report.data && <Detail client={client} version={version} positions={report.data.positions} closedPositions={report.data.closed_positions ?? []} selected={productId} select={setProductId}
           hidden={hidden} record={canRecord ? record : undefined} />}
-        {view === 2 && accountReady && ledgers.data && <Trades key={context} client={client} ledgers={scopedLedgers} accounts={accounts}
+        {view === 2 && accountReady && ledgers.data && <Trades report={report.data} open={openProduct} initialClosed={historyClosed} key={context + ':' + String(historyClosed)} client={client} ledgers={scopedLedgers} accounts={accounts}
           products={products.data ?? []} owner={canRecord} hidden={hidden} version={version}
           edit={trade => setDrawer({ type: 'trade', seed: { trade } })} remove={trade => setDrawer({ type: 'delete', trade })} />}
         {view === 3 && <Family openImport={openImport} key={context} client={client} ledger={family ? undefined : ledger} owner={owner} accounts={accounts}
@@ -174,7 +215,11 @@ function Workspace({ client, auth, hidden, toggleHidden, settings }: {
     </div>
     <nav className="mobile-nav" aria-label="移动端导航">{nav(true)}</nav>
     {drawer?.type === 'settings' && <Dialog title={titles.settings} close={close}><div className="settings">{settings}</div></Dialog>}
-    {owner && drawer && drawer.type !== 'settings' && <Dialog locked={committing} title={drawer.type === 'trade' && drawer.seed.trade ? '更正交易' : titles[drawer.type]} close={close}>
+    {drawer?.type === 'alerts' && <Dialog title="提示中心" close={close}>
+      {report.data ? <AlertCenter alerts={alerts} open={id => { close(); openProduct(id) }} /> :
+        <p>{report.error ?? '正在加载估值提示…'}</p>}
+    </Dialog>}
+    {owner && drawer && drawer.type !== 'alerts' && drawer.type !== 'settings' && <Dialog locked={committing} title={drawer.type === 'trade' && drawer.seed.trade ? '更正交易' : titles[drawer.type]} close={close}>
       {drawer.type === 'import' && <ImportTrades client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting} />}
       {drawer.type === 'trade' && <TradeForm client={client} path={path} accounts={accounts} products={products.data ?? []} seed={drawer.seed} report={report.data!} hidden={hidden}
         onDone={() => done(drawer.seed.trade ? '交易已更正' : '交易已保存')} />}

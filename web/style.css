@@ -91,20 +91,20 @@ main { max-width: 1470px; margin: auto; padding: 23px 24px 36px; display: grid; 
 .holding .metrics dd { font-size: 18px; }
 .holding > button { justify-self: start; }
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)); gap: 10px; }
-.hero .metrics, .holding .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hero .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.holding .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .metrics dt { color: var(--secondary); font-size: 12px; }
 .metrics dd { margin: 3px 0 0; font-weight: 650; overflow-wrap: anywhere; }
 .gain { color: var(--gain); }
 .loss { color: var(--loss); }
 .banner { padding: 9px 12px; border-radius: 8px; }
 .banner.warn { border-left: 3px solid var(--warn-stripe); }
-.valuation-alert { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
-.valuation-alert .status { white-space: nowrap; }
-.valuation-alert-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.valuation-alert button { flex: none; padding: 4px 6px; color: inherit; background: transparent; }
-.valuation-alert button:hover { text-decoration: underline; }
-.valuation-alert .alert-close { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; font-size: 16px; line-height: 1; opacity: .72; }
-.valuation-alert .alert-close:hover { opacity: 1; text-decoration: none; background: color-mix(in srgb, currentColor 12%, transparent); }
+.alert-center, .alert-center article { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.alert-center article { gap: 8px; }
+.alert-center article > button { justify-self: start; color: var(--soft-ink); }
+.top-actions button:has(.badge) { display: inline-flex; align-items: center; gap: 4px; }
+.top-actions .badge { border-radius: 12px; padding: 0 6px; }
+
 .warn { background: var(--warn-bg); color: var(--warn); }
 .info { background: var(--info-bg); color: var(--info); }
 .error { background: var(--red-bg); }
@@ -119,7 +119,7 @@ main { max-width: 1470px; margin: auto; padding: 23px 24px 36px; display: grid; 
 .return.gain { background: var(--gain-bg); }
 .return.loss { background: var(--loss-bg); }
 .quote-line { font-size: 12px; color: var(--secondary); }
-.section-title { margin-top: 7px; align-items: center; }
+.section-title { margin-top: 7px; align-items: center; flex-wrap: wrap; }
 .segments { display: inline-flex; padding: 3px; gap: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; width: fit-content; }
 .segments button { padding: 4px 10px; border-radius: 6px; }
 .platforms { overflow-x: auto; flex-wrap: nowrap; padding: 2px; }
@@ -133,6 +133,7 @@ table { overflow-wrap: normal; width: 100%; border-collapse: collapse; font-size
 td, th { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { background: var(--subtle); color: var(--secondary); white-space: nowrap; font-weight: 600; }
 td:not(:first-child) { min-width: 100px; }
+td.date-cell { white-space: nowrap; }
 tr:last-child td { border-bottom: none; }
 summary { cursor: pointer; font-weight: 650; padding: 7px 0; }
 label { display: grid; gap: 4px; color: var(--secondary); font-size: 13px; font-weight: 600; min-width: 0; }
@@ -140,6 +141,9 @@ input, textarea, select { padding: 8px 10px; border-radius: 8px; width: 100%; mi
 textarea { min-height: 65px; resize: vertical; }
 fieldset { display: grid; gap: 12px; padding: 0; margin: 0; border: 0; min-width: 0; }
 fieldset > button { justify-self: start; }
+.history-filters { align-items: end; }
+.history-filters label { min-width: 0; }
+.history-filters select { max-width: 100%; }
 .filters, .form-row { display: flex; flex-wrap: wrap; gap: 12px; }
 .filters label, .form-row label { flex: 1 1 130px; }
 .grant-list { list-style: none; padding: 0; }
@@ -219,4 +223,13 @@ dialog:has(.import-trades) > .split button { flex: none; }
   .import-table td, .import-table th { padding: 8px; }
   .import-table td:first-child { position: sticky; left: 0; background: var(--surface); }
   .import-table th:first-child { left: 0; z-index: 1; }
+}
+
+@media (max-width: 480px) {
+  .top-inner .actions:first-child { flex-basis: 100%; }
+  .top-inner .top-actions { width: 100%; justify-content: flex-end; }
+  .top-inner .ledger-switch { min-width: 0; max-width: none; flex: 1; }
+  .top-inner .badge { flex: none; }
+  .page-heading .actions { display: grid; width: 100%; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .page-heading .actions button { padding-inline: 2px; font-size: 13px; }
 }

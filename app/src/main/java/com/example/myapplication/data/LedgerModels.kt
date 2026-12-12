@@ -29,6 +29,11 @@ data class Invite(val invite: String, val expires: String)
 data class LedgerSession(val token: String, val userId: Int, val username: String)
 data class ProductInput(val market: String, val code: String, val name: String, val kind: AssetKind, val currency: String)
 
+data class ValuationJob(
+    val id: Int, val status: String, val message: String, val targets_total: Int,
+    val updated_count: Int, val missing_count: Int, val history_fx_count: Int
+)
+
 data class Quote(
     val value: String?, val source: String?, val currency: String?,
     val as_of: String? = null, val business_date: String? = null, val session: String? = null,
@@ -60,18 +65,20 @@ data class AccountPosition(
     val account_id: Int, val account_name: String, val ledger_id: Int, val platform: String,
     val metrics: Metrics, val average_cost: String?, val cost_method: String,
     val lots: List<Lot>, val reinvestments: List<Reinvestment>, val valuation: Quote,
-    val fx: Quote, val public_yield: Quote?, val snapshot_ready: Boolean, val money_income: String?
+    val fx: Quote, val public_yield: Quote?, val snapshot_ready: Boolean, val money_income: String?,
+    val trade_count: Int? = null, val last_trade_date: String? = null
 )
 data class Position(
     val product_id: Int, val market: String, val code: String, val name: String,
-    val kind: AssetKind, val currency: String, val metrics: Metrics, val accounts: List<AccountPosition>
+    val kind: AssetKind, val currency: String, val metrics: Metrics, val accounts: List<AccountPosition>,
+    val trade_count: Int? = null, val last_trade_date: String? = null
 )
 data class Totals(
     val cost_cny: String?, val market_value_cny: String?, val known_market_value_cny: String,
     val realized_cny: String?, val unrealized_cny: String?, val dividends_cny: String?, val total_pnl_cny: String?
 )
 data class Portfolio(val role: String, val ledger_ids: List<Int>, val totals: Totals, val usd_cny: Quote, val positions: List<Position>,
-                     val hkd_cny: Quote? = null)
+                     val hkd_cny: Quote? = null, val closed_positions: List<Position> = emptyList())
 
 data class TradeInput(
     val account_id: Int, val product_id: Int, val date: String, val kind: TradeKind,
@@ -94,10 +101,10 @@ object LedgerPaths {
     fun ledger(id: Int) = "$LEDGERS/$id"
 }
 
-enum class LedgerAction { Record, UpdateBalance, Correct, Invite, Revoke, Export }
+enum class LedgerAction { Value, Record, UpdateBalance, Correct, Invite, Revoke, Export }
 data class LedgerContext(val name: String, val ledgerId: Int?, val role: String) {
     fun permits(action: LedgerAction): Boolean = when (action) {
-        LedgerAction.Record, LedgerAction.UpdateBalance, LedgerAction.Correct,
+        LedgerAction.Value, LedgerAction.Record, LedgerAction.UpdateBalance, LedgerAction.Correct,
         LedgerAction.Invite, LedgerAction.Revoke, LedgerAction.Export -> ledgerId != null && role == "owner"
     }
 }
@@ -116,6 +123,8 @@ interface LedgerRepository {
     fun accounts(context: LedgerContext): List<Account>
     fun addAccount(context: LedgerContext, name: String, platform: String): Account
     fun products(): List<Product>
+    fun requestValuation(context: LedgerContext): ValuationJob
+    fun valuationStatus(context: LedgerContext, jobId: Int): ValuationJob
     fun portfolio(context: LedgerContext, accountId: Int? = null): Portfolio
     fun trades(context: LedgerContext): List<Trade>
     fun previewFx(currency: String, date: String): String? = if (currency == "CNY") "1" else null

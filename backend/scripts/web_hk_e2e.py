@@ -42,7 +42,7 @@ def exercise(browser, origin, root, invite):
     expect(page.locator("main")).to_contain_text("FIFO 剩余成本批次")
     page.set_viewport_size({"width": 360, "height": 800})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.locator(".mobile-nav").get_by_text("流水").click()
+    page.locator(".mobile-nav").get_by_text("历史").click()
     page.get_by_role("button", name="更正").click()
     expect(dialog.locator("[name=price]")).to_have_value("100.125")
     dialog.locator("[name=price]").fill("111.125")

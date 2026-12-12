@@ -150,20 +150,36 @@ class DemoLedgerRepository(override val today: String = timestamp("yyyy-MM-dd"))
     override fun trades(context: LedgerContext) = evaluate(context, entries).flatMap { it.trades }
         .sortedWith(compareByDescending<Trade> { it.input.date }.thenByDescending { it.id })
 
+    override fun requestValuation(context: LedgerContext): ValuationJob {
+        val id = owner(context, LedgerAction.Value)
+        return ValuationJob(id, "completed", "演示估值完成，已保留示例行情", 2, 0, 0, 0)
+    }
+
+    override fun valuationStatus(context: LedgerContext, jobId: Int) =
+        requestValuation(context).also { require(it.id == jobId) { "估值任务不存在" } }
+
     override fun portfolio(context: LedgerContext, accountId: Int?): Portfolio {
-        val positions = evaluate(context, entries, accountId).groupBy { it.product }.map { (product, result) ->
+        val slices = evaluate(context, entries, accountId)
+        val (active, closed) = slices.partition {
+            val amounts = it.position.metrics
+            val holding = if (it.product.kind == money) amounts.market_value else amounts.quantity
+            holding.number().signum() > 0
+        }
+        fun aggregate(rows: List<Replay>) = rows.groupBy { it.product }.map { (product, result) ->
             val accounts = result.map { it.position }
             Position(product.id, product.market, product.code, product.name, product.kind, product.currency,
-                sumMetrics(accounts.map { it.metrics }), accounts)
+                sumMetrics(accounts.map { it.metrics }), accounts, result.sumOf { it.trades.size },
+                accounts.mapNotNull { it.last_trade_date }.maxOrNull())
         }
-        val combined = sumMetrics(positions.map { it.metrics })
-        val known = positions.flatMap { it.accounts }.mapNotNull { it.metrics.market_value_cny }
+        val combined = sumMetrics(slices.map { it.position.metrics })
+        val known = slices.mapNotNull { it.position.metrics.market_value_cny }
         return Portfolio(
             ledgerList.firstOrNull { it.id == context.ledgerId }?.role ?: "viewer",
             ledgerIds(context),
             Totals(combined.cost_cny, combined.market_value_cny, sum(known)!!,
                 combined.realized_cny, combined.unrealized_cny, combined.dividends_cny, combined.total_pnl_cny),
-            businessFx("USD", today, live = true), positions, businessFx("HKD", today, live = true)
+            businessFx("USD", today, live = true), aggregate(active), businessFx("HKD", today, live = true),
+            aggregate(closed).sortedWith(compareByDescending<Position> { it.last_trade_date }.thenByDescending { it.product_id })
         )
     }
 
@@ -345,7 +361,8 @@ private fun replay(account: Account, product: Product, entries: List<Entry>, day
             quotient(it.cost, it.quantity).wire(), (it.cost * it.rate).wire(), it.rate.wire()) },
         reinvestments, quote, liveFx,
         if (product.kind == money) Quote("0.3840", "AKShare（演示）", "CNY", day, day, annualized = "1.4100") else null,
-        quote.status != "pending_valuation", income.wire().takeIf { lastMoney != null }
+        quote.status != "pending_valuation", income.wire().takeIf { lastMoney != null },
+        trades.size, trades.maxOfOrNull { it.input.date }
     )
     return Replay(product, position, trades)
 }

@@ -10,6 +10,12 @@
 
 同步重建后端与 Web 镜像。后端通过 requirements.txt 安装 python-multipart、defusedxml 和 openpyxl，Web 镜像包含 nginx.conf 及 api-proxy.inc。额外配置反向代理时，为预检和入库路径预留至少 6 MB 请求体空间以容纳表单边界。文件上限由 API 校验，单个 .xlsx 不超过 5 MB。使用测试账本从「交易流水」下载模板、预检和确认，核对持仓与导出结果，再检查家人只读账本隐藏导入入口。
 
+## 手动估值升级与验收
+
+备份数据库后先运行新版 init 创建 `valuation_jobs` 与索引，同步升级 api、market、Web 和 Android。生产使用 PostgreSQL 默认 worker 模式。api 仅连接 database、application，market 连接 database、outbound，行情凭据仅交给 market。保持 `ledger.worker poll` 常驻，队列空闲时每 1.5 秒检查一次，全量周期仍由 `MARKET_INTERVAL_SECONDS` 控制。可在 .env 设置 `MANUAL_VALUATION_COOLDOWN_SECONDS`，默认 30，0 关闭冷却。修改后重新创建 api 容器。
+
+用所有者账本新增交易后点击「立即估值」，核对结果、持仓与快照，冷却期内再试应看到剩余秒数。若长期排队，检查 market 日志、数据库连接与 init 版本。客户端等待 90 秒后停止查询，服务端继续运行。创建满 5 分钟的未完成任务会在重新发起时标记失败。切换到家庭总览与家人账本，确认只有提示中心可查看估值异常及溯源。
+
 ## 新装
 
 1. 准备已安装 Docker Engine 和 Compose v2 的 Linux 主机，允许拉取镜像、安装依赖和访问行情源。域名 A 记录指向主机，有 AAAA 时确保 IPv6 也可达。开放 TCP 80、443，限制 SSH 来源，不发布 5432、8000、8080。使用独立主机目录和固定 Compose 项目名，避免误连其他卷。

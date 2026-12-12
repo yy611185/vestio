@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 from decimal import Decimal
+from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 
@@ -21,7 +22,18 @@ from ledger.market import daily, record
 
 
 def main():
-    app = create_app("sqlite://")
+    with TemporaryDirectory() as temp:
+        app = create_app("sqlite:///" + (Path(temp) / "ledger.db").as_posix())
+        app.state.valuation_runner = lambda sessions, ledger_id: (4, 0, 1, 0)
+        os.environ["MANUAL_VALUATION_MODE"] = "inline"
+        os.environ["MANUAL_VALUATION_COOLDOWN_SECONDS"] = "30"
+        try:
+            return run_tests(app)
+        finally:
+            app.state.engine.dispose()
+
+
+def run_tests(app):
     day = today()
     with app.state.sessions() as db, write(db):
         invite = issue(db, None)["invite"]
