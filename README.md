@@ -1,19 +1,161 @@
 # 维序 Vestio
 
-维序 Vestio 是个人投资与资产管理平台。记录支付宝、长桥、IBKR、广发基金等平台的持仓和交易，查看跨平台持仓总市值，以及按账户和产品统计的盈亏。
+**个人投资与资产管理平台** · Self-hosted Personal Investment & Asset Management Platform
 
-## 首版范围
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
+![React 19](https://img.shields.io/badge/React-19%20%2B%20TypeScript-61DAFB?logo=react&logoColor=black)
+![Kotlin Compose](https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-7F52FF?logo=kotlin&logoColor=white)
+![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/Docker-Compose%20v2-2496ED?logo=docker&logoColor=white)
 
-- **资产与交易**：支持美股、普通公募、QDII 和货币基金。可手动录入期初持仓和已确认交易，支持分红、分红再投和拆股。货币基金录入平台显示的余额和收益，普通账户现金暂不纳入。
-- **Web 批量导入**：账本所有者从「交易流水」或「家庭与导出 → 数据管理」下载专属 Excel 模板。在「交易导入」第 2 行开始填写，上传后核对新账户、标的、疑似重复及错误行，再确认导入。每次一个 .xlsx 文件，最多 5 MB、2,000 行。Android 暂无导入入口。
-- **估值与盈亏**：云端获取免费行情和正式基金净值，持仓页显示最新可用价格、日期和状态。默认以人民币汇总，明细保留原币。美股卖出按先进先出计算成本，分列已实现和未实现盈亏，并保留每日估值记录。
-- **家庭共享**：邀请注册，账本默认私有。家人可以切换查看获授权的账本，家庭总览汇总已共享账本。账本所有者可以按账户和交易日期导出 CSV 或 Excel。
-- **交付**：网页和签名 Android APK 共用云端后端，服务端每日备份。
+**维序 Vestio** 是一款面向个人与家庭的自托管投资账本，用于统一记录并追踪分散在 **支付宝、长桥、IBKR、广发基金** 等多平台的持仓与交易流水。所有账本计算与权限校验均由云端后端统一处理，支持 **Web 端**与 **Android 原生客户端**双端同步，提供高精度多币种盈亏核算、自动行情净值追踪、Excel 批量导入与家庭只读共享。
 
-## 交付入口
+---
 
-- [生产部署与验收](DEPLOY.md)涵盖 PostgreSQL 17、初始化、FastAPI、行情快照、每日备份、Nginx 和 Caddy HTTPS。
-- [后端开发](backend/README.md) · [REST 契约](backend/API.md) · [行情历史记录](backend/MARKET_DATA_VERIFICATION.md) · [Web 开发](web/README.md)
-- Android 沿用根目录 Gradle 工程。离线演示只使用示例数据，线上账本由后端统一计算和鉴权。
+## 核心特性
 
-上线前请完成部署手册中的验收，历史测试记录仅适用于当时版本。
+- **跨平台多资产管理**：支持 **美股、普通公募基金、QDII 基金与货币基金**；覆盖期初持仓、买入、卖出、分红、分红再投、拆股、货基更新 7 类交易记录，按「总览 → 标的 → 账户明细」清晰对账。
+- **高精度财务核算**：金额、份额与汇率全链路采用十进制定点精度（Python `Decimal` + PostgreSQL `NUMERIC` + API 字符串传输 + 前端 `decimal.js`），杜绝浮点误差。
+  - 美股卖出采用 **FIFO（先进先出）** 批次核算，普通公募与 QDII 采用 **加权平均成本**。
+  - 明细保留原币便于与券商对账，汇总默认按业务日历史汇率及最新汇率折算人民币，独立列示 **已实现盈亏、未实现盈亏与净分红**。
+  - 更正或删除历史流水时，自动从受影响日期回放重算持仓成本与每日快照。
+- **云端行情与估值溯源**：独立行情进程定时拉取美股成交价、正式基金单位净值、货基披露指标与 USD/CNY 汇率，生成每日估值快照；界面明示价格来源、所属业务日与获取时间，上游暂不可用时自动沿用最近有效值并标明状态。
+- **Web Excel 批量导入**：账本所有者可在「交易流水」或「家庭与导出」页下载动态生成的 3 工作表专属模板（内附当前账本账户与标的字典参考）；支持自动匹配复用或新建缺失账户/标的、两步式预检预览（沙盒持仓回放防超卖 + 疑似重复预警与跳过开关）以及单事务原子入库（单文件上限 `5 MB` / `2,000` 行）。
+- **家庭只读共享与导出**：采用邀请码注册机制，个人账本默认私有；所有者可签发一次性邀请码授予家人特定账本的只读查看权限，**家庭总览**自动汇总授权账本并严格去重；所有者支持按账户与日期范围导出 **CSV** 及双工作表（持仓 + 交易）**Excel**。
+- **安全自托管与自动部署**：Docker Compose 一键编排 PostgreSQL 17、FastAPI、独立行情进程、每日 `pg_dump` 校验备份、Nginx 与 Caddy 自动 HTTPS；配套 GitHub Actions + GHCR 自动测试与低内存云端发布流水线。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    Web["Web 端 (React 19 + Vite)"] --> Caddy["Caddy (自动 HTTPS)"]
+    Android["Android 端 (Kotlin + Compose)"] --> Caddy
+    Caddy --> Nginx["Nginx (SPA + /api 代理)"]
+    Nginx --> API["FastAPI 后端 (计算与鉴权)"]
+    API --> DB["PostgreSQL 17"]
+    Market["Market Worker (定时行情与每日快照)"] --> DB
+    Market --> Upstream["外部行情 / 净值 / 汇率源"]
+    Backup["Backup Worker (每日 pg_dump + SHA-256)"] --> DB
+```
+
+---
+
+## 技术栈
+
+| 模块 | 技术选型 | 说明 |
+| --- | --- | --- |
+| 后端服务 | Python 3.13 · FastAPI · SQLAlchemy 2 · Uvicorn · openpyxl | 统一承载账本计算、权限控制、行情轮询、Excel 模板/批量导入与导出 |
+| Web 前端 | Node.js 24 · React 19 · TypeScript · Vite 7 · decimal.js | 极简金融风格双主题（浅色/暗色）与红绿涨跌切换，含批量导入体验 |
+| Android 端 | Kotlin · Jetpack Compose · Material 3 · Gradle | 根目录完整 Android 工程，支持线上同步与本地离线演示模式 |
+| 数据库 | PostgreSQL 17（生产）/ SQLite（本地开发与自动化测试） | 业务角色最小权限隔离，每日自动逻辑备份与校验和归档 |
+| 部署与 CI/CD | Docker Compose v2 · Nginx · Caddy 2 · GitHub Actions · GHCR | 推送 `main` 自动测试、云端构建镜像并平滑发布到云服务器 |
+
+---
+
+## 项目结构
+
+```text
+.
+├── app/                         # Android 原生工程（Kotlin / Jetpack Compose）
+├── backend/                     # FastAPI 后端、计算引擎、行情进程与备份脚本
+│   ├── ledger/                  # 核心模块：api / calc / db / imports / market / workbook / worker
+│   ├── scripts/                 # 备份恢复、行情探测与 Playwright 浏览器导入验收脚本
+│   └── tests/                   # pytest 自动化测试（核算、权限、导出、批量导入）
+├── web/                         # React + TypeScript 前端工程与 Nginx 配置
+├── deploy/                      # Caddyfile、数据库角色初始化、生产发布脚本与 CI/CD 指南
+├── .github/workflows/           # GitHub Actions 自动测试、GHCR 构建与 SSH 发布流水线
+├── docker-compose.yml           # 完整 Docker Compose 编排（支持本地构建）
+├── docker-compose.prod.yml      # 生产预构建镜像覆盖配置（配合 GHCR 使用）
+├── DEPLOY.md                    # 生产部署、升级迁移、备份与隔离恢复手册
+├── UI_UX_DESIGN.md              # 双端设计规范与视觉 Token
+└── DEVELOPMENT_PLAN.md          # 架构选型与核算口径说明
+```
+
+---
+
+## 快速开始（本地开发）
+
+### 1. 启动后端（Python 3.13）
+
+在 `backend` 目录执行：
+
+```powershell
+cd backend
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.txt
+.venv/Scripts/python.exe -m ledger.worker init
+.venv/Scripts/python.exe -m ledger.worker invite
+.venv/Scripts/python.exe -m uvicorn ledger.main:app
+```
+
+> 默认使用本地 SQLite 数据库；记录终端打印的一次性 `invite` 邀请码，用于注册首个用户。
+
+### 2. 启动 Web 前端（Node.js 24）
+
+新开终端在 `web` 目录执行：
+
+```powershell
+cd web
+npm ci
+npm run dev
+```
+
+打开 Vite 输出的地址即可访问（开发服务器自动将 `/api/` 代理至 `http://127.0.0.1:8000`）。
+
+### 3. 构建 Android 客户端（JDK 17 + Android SDK 37）
+
+在项目根目录执行：
+
+```powershell
+.\gradlew.bat testDebugUnitTest assembleDebug
+```
+
+Release 签名打包与环境变量要求见 [DEPLOY.md](DEPLOY.md#android-完整工程构建)。
+
+### 4. 运行自动化测试
+
+```powershell
+# 后端单元测试与接口精度验收
+cd backend && .venv/Scripts/python.exe -m pytest -q
+
+# Web 类型检查、生产构建与全链路冒烟测试（自动拉起临时 FastAPI + SQLite）
+cd web && npm run build && npm test
+```
+
+---
+
+## 生产部署与自动更新
+
+本项目提供两种部署方式：
+
+1. **GitHub Actions 自动部署（推荐，尤其适合 2GB RAM 等轻量云主机）**
+   推送到 `main` 分支后自动完成测试、云端构建并推送 4 个私有 GHCR 镜像，再由云服务器直接拉取镜像、执行升级前备份并平滑重启，支持一键按历史标签回滚。完整配置步骤见 **[deploy/CI_CD_GUIDE.md](deploy/CI_CD_GUIDE.md)**。
+2. **服务器手动 Docker Compose 部署**
+   包含环境初始化、`.env` 密钥生成、Caddy HTTPS、PostgreSQL 17 旧卷升级、每日备份检查与隔离库恢复演练。完整操作与验收清单见 **[DEPLOY.md](DEPLOY.md)**。
+
+> 上线接入真实资产数据前，请先按部署手册完成 HTTPS、权限隔离及备份恢复演练验收。
+
+---
+
+## 首版范围与边界
+
+- **纳入范围**：美股、普通公募、QDII、货币基金持仓与 7 类交易流水；Web 端 Excel 模板批量导入（单次 ≤ 5 MB / 2,000 行）；云端自动行情/净值估值与每日快照；多账本与家庭只读共享；CSV 与双工作表 Excel 导出；Web 与签名 Android APK 交付。
+- **暂未纳入（后续迭代）**：普通证券/基金账户现金余额暂不纳入统计；Android 端暂不提供 Excel 批量导入入口；券商 API 自动同步、券商原始对账单直导、家庭代记与历史收益曲线规划在后续版本。
+
+---
+
+## 文档导航
+
+| 文档 | 内容说明 |
+| --- | --- |
+| [DEPLOY.md](DEPLOY.md) | 生产环境部署、旧库迁移、每日备份、隔离恢复与 Android 签名打包 |
+| [deploy/CI_CD_GUIDE.md](deploy/CI_CD_GUIDE.md) | GitHub Actions + GHCR 自动部署与一键回滚指南 |
+| [backend/README.md](backend/README.md) | 后端本地运行、行情轮询策略与批量导入实现说明 |
+| [backend/API.md](backend/API.md) | REST API 契约与 Web 批量导入接口规范 |
+| [backend/MARKET_DATA_VERIFICATION.md](backend/MARKET_DATA_VERIFICATION.md) | 行情、基金净值与汇率实测验证记录 |
+| [web/README.md](web/README.md) | Web 本地开发、构建、冒烟测试与 Playwright 浏览器导入验收 |
+| [UI_UX_DESIGN.md](UI_UX_DESIGN.md) | 双端界面结构、色彩 Token 与交互规范 |
+| [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 架构方案、开源对标与盈亏核算口径详解 |
