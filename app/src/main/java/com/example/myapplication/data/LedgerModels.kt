@@ -1,0 +1,206 @@
+package com.example.myapplication.data
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
+
+enum class AssetKind(val label: String, val costLabel: String) {
+    stock("美股", "FIFO 先进先出"), fund("普通公募", "加权平均成本"),
+    qdii("QDII", "加权平均成本"), money("货币基金", "手填余额与收益")
+}
+
+enum class TradeKind(val label: String) {
+    buy("买入"), sell("卖出"), dividend("分红"), reinvest("分红再投"),
+    split("拆股"), opening("期初持仓"), money_update("货基更新")
+}
+
+data class Ledger(val id: Int, val owner_id: Int, val name: String, val role: String)
+data class Account(val id: Int, val ledger_id: Int, val name: String, val platform: String)
+data class Product(val id: Int, val market: String, val code: String, val name: String, val kind: AssetKind, val currency: String)
+data class Grant(val user_id: Int, val username: String, val role: String = "viewer")
+data class Invite(val invite: String, val expires: String)
+data class LedgerSession(val token: String, val userId: Int, val username: String)
+data class ProductInput(val market: String, val code: String, val name: String, val kind: AssetKind, val currency: String)
+
+data class Quote(
+    val value: String?, val source: String?, val currency: String?,
+    val as_of: String? = null, val business_date: String? = null, val session: String? = null,
+    val fetched_at: String? = null, val status: String = "fresh", val annualized: String? = null
+) {
+    val label: String get() = when (status) {
+        "pending_valuation" -> "待估值"
+        "stale_fallback" -> "沿用 ${business_date?.takeLast(5).orEmpty()}"
+        else -> "有效"
+    }
+}
+
+data class Lot(
+    val trade_id: Int, val date: String, val kind: String, val quantity: String,
+    val cost: String, val unit_cost: String, val cost_cny: String?, val fx_rate: String?
+)
+data class Reinvestment(val trade_id: Int, val date: String, val amount: String, val quantity: String)
+
+data class Metrics(
+    val quantity: String = "0", val cost: String = "0", val cost_cny: String? = "0",
+    val market_value: String? = null, val market_value_cny: String? = null,
+    val realized: String = "0", val realized_cny: String? = "0",
+    val unrealized: String? = null, val unrealized_cny: String? = null,
+    val dividends: String = "0", val dividends_cny: String? = "0",
+    val total_pnl: String? = null, val total_pnl_cny: String? = null
+)
+
+data class AccountPosition(
+    val account_id: Int, val account_name: String, val ledger_id: Int, val platform: String,
+    val metrics: Metrics, val average_cost: String?, val cost_method: String,
+    val lots: List<Lot>, val reinvestments: List<Reinvestment>, val valuation: Quote,
+    val fx: Quote, val public_yield: Quote?, val snapshot_ready: Boolean, val money_income: String?
+)
+data class Position(
+    val product_id: Int, val market: String, val code: String, val name: String,
+    val kind: AssetKind, val currency: String, val metrics: Metrics, val accounts: List<AccountPosition>
+)
+data class Totals(
+    val cost_cny: String?, val market_value_cny: String?, val known_market_value_cny: String,
+    val realized_cny: String?, val unrealized_cny: String?, val dividends_cny: String?, val total_pnl_cny: String?
+)
+data class Portfolio(val role: String, val ledger_ids: List<Int>, val totals: Totals, val usd_cny: Quote, val positions: List<Position>)
+
+data class TradeInput(
+    val account_id: Int, val product_id: Int, val date: String, val kind: TradeKind,
+    val quantity: String? = null, val price: String? = null, val amount: String? = null,
+    val fee: String = "0", val ratio: String? = null, val balance: String? = null,
+    val income: String? = null, val income_mode: String? = null, val note: String = ""
+)
+data class Trade(
+    val id: Int, val input: TradeInput, val currency: String, val recorded_at: String,
+    val fx_rate: String?, val business_fx: Quote, val cash: String?, val cash_cny: String?,
+    val realized: String? = null, val realized_cny: String? = null
+)
+
+object LedgerPaths {
+    const val ROOT = "/api/v1"
+    const val PRODUCTS = "$ROOT/products"
+    const val FAMILY = "$ROOT/family/portfolio"
+    const val REDEEM = "$ROOT/auth/redeem"
+    const val LEDGERS = "$ROOT/ledgers"
+    fun ledger(id: Int) = "$LEDGERS/$id"
+}
+
+enum class LedgerAction { Record, UpdateBalance, Correct, Invite, Revoke, Export }
+data class LedgerContext(val name: String, val ledgerId: Int?, val role: String) {
+    fun permits(action: LedgerAction): Boolean = when (action) {
+        LedgerAction.Record, LedgerAction.UpdateBalance, LedgerAction.Correct,
+        LedgerAction.Invite, LedgerAction.Revoke, LedgerAction.Export -> ledgerId != null && role == "owner"
+    }
+}
+
+enum class ExportFormat(val extension: String, val mime: String) {
+    Excel("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), Csv("csv", "text/csv")
+}
+data class ExportFilter(val account_id: Int?, val start: String?, val end: String?, val format: ExportFormat)
+
+interface LedgerRepository {
+    val today: String
+    fun ledgers(): List<Ledger>
+    fun createLedger(name: String): Ledger
+    fun addProduct(context: LedgerContext, input: ProductInput): Product
+    fun deleteTrade(context: LedgerContext, tradeId: Int)
+    fun accounts(context: LedgerContext): List<Account>
+    fun addAccount(context: LedgerContext, name: String, platform: String): Account
+    fun products(): List<Product>
+    fun portfolio(context: LedgerContext, accountId: Int? = null): Portfolio
+    fun trades(context: LedgerContext): List<Trade>
+    fun previewFx(currency: String, date: String): String? = if (currency == "CNY") "1" else null
+    fun save(context: LedgerContext, input: TradeInput, correctionId: Int? = null): Trade
+    fun grants(context: LedgerContext): List<Grant>
+    fun invite(context: LedgerContext): Invite
+    fun redeem(code: String): LedgerContext
+    fun revoke(context: LedgerContext, userId: Int)
+    fun export(context: LedgerContext, filter: ExportFilter): ByteArray
+}
+
+private val exactPattern = Regex("-?[0-9]{1,30}(?:\\.[0-9]{1,24})?")
+fun exactDecimal(text: String): BigDecimal? =
+    text.trim().takeIf(exactPattern::matches)?.toBigDecimalOrNull()
+
+fun formatAmount(
+    value: String?, hidden: Boolean, currency: String = "", signed: Boolean = false, digits: Int = 2
+): String {
+    val amount = value?.toBigDecimalOrNull() ?: return "待估值"
+    if (hidden) return "****"
+    val format = DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.US)).apply {
+        minimumFractionDigits = digits
+        maximumFractionDigits = digits
+        roundingMode = RoundingMode.HALF_UP
+    }
+    val prefix = when {
+        amount.signum() < 0 -> "-"
+        signed && amount.signum() > 0 -> "+"
+        else -> ""
+    }
+    val symbol = when (currency) {
+        "USD" -> "$"
+        "CNY" -> "¥"
+        else -> ""
+    }
+    return prefix + symbol + format.format(amount.abs())
+}
+
+fun formatQuantity(value: String, hidden: Boolean) = if (hidden) "****" else value
+fun Product.supports(kind: TradeKind): Boolean =
+    (this.kind == AssetKind.money) == (kind == TradeKind.money_update) &&
+        (kind != TradeKind.split || this.kind == AssetKind.stock)
+
+fun TradeInput.validationError(today: String): String? {
+    if (account_id <= 0 || product_id <= 0) return "请选择账户和标的"
+    if (!validBusinessDate(date) || date > today) return "请输入有效的业务日期，且不能晚于今天"
+    val required = when (kind) {
+        TradeKind.buy, TradeKind.sell -> listOf(quantity, price)
+        TradeKind.dividend -> listOf(amount)
+        TradeKind.reinvest -> listOf(amount, quantity)
+        TradeKind.split -> listOf(ratio)
+        TradeKind.opening -> listOf(quantity, amount ?: price)
+        TradeKind.money_update -> listOf(balance, income)
+    }
+    if (required.any { it == null }) return "请填写全部必填数值"
+    val supplied = listOfNotNull(quantity, price, amount, fee, ratio, balance, income)
+    if (supplied.any { exactDecimal(it) == null }) return "请输入十进制数，最多 30 位整数和 24 位小数"
+    val fields = buildSet {
+        if (quantity != null) add("quantity")
+        if (price != null) add("price")
+        if (amount != null) add("amount")
+        if (exactDecimal(fee)?.signum() != 0) add("fee")
+        if (ratio != null) add("ratio")
+        if (balance != null) add("balance")
+        if (income != null) add("income")
+        if (income_mode != null) add("income_mode")
+    }
+    val allowed = when (kind) {
+        TradeKind.opening -> setOf("quantity", "price", "amount", "fee")
+        TradeKind.buy, TradeKind.sell -> setOf("quantity", "price", "fee")
+        TradeKind.dividend -> setOf("amount", "fee")
+        TradeKind.reinvest -> setOf("amount", "quantity", "fee")
+        TradeKind.split -> setOf("ratio")
+        TradeKind.money_update -> setOf("balance", "income", "income_mode")
+    }
+    if (!allowed.containsAll(fields)) return "交易类型与提供字段不匹配"
+    if (listOfNotNull(quantity, price, ratio).any { exactDecimal(it)!!.signum() <= 0 }) return "份额、单价与拆股比例须大于零"
+    if (listOfNotNull(amount, fee, balance).any { exactDecimal(it)!!.signum() < 0 }) return "金额、费用与余额须大于等于零"
+    if (kind in listOf(TradeKind.dividend, TradeKind.reinvest) && exactDecimal(fee)!! > exactDecimal(amount.orEmpty())!!) {
+        return "税费不能超过分红"
+    }
+    if (kind == TradeKind.opening && amount != null && price != null) return "请选择总成本或均价"
+    if (kind == TradeKind.money_update && income_mode !in listOf("cumulative", "incremental")) return "请选择收益录入口径"
+    if (note.length > 500) return "备注最多 500 字"
+    return null
+}
+
+private val datePattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+fun validBusinessDate(value: String): Boolean {
+    if (!datePattern.matches(value) || value.startsWith("0000")) return false
+    return runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { isLenient = false }.parse(value)
+    }.getOrNull() != null
+}

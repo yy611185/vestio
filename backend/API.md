@@ -1,0 +1,71 @@
+# 维序 Vestio REST API v1
+
+服务路径前缀为 `/api/v1`。登录和注册返回 `access_token`、`token_type`、`user_id`、`username`。除健康检查、登录和注册外，请求带 `Authorization: Bearer <access_token>`。开发服务的 `/docs` 和 `/openapi.json` 提供交互文档与请求定义。
+
+业务日期使用 `YYYY-MM-DD`。行情时间和服务端获取时间使用带时区的 ISO 8601 字符串。金额、份额、价格、费用、比率全部以精确十进制字符串传输。待估值和缺汇率的派生值为 `null`。资源 ID 保持整数。
+
+| 方法及路径 | 作用和主要字段 |
+| --- | --- |
+| GET `/health` | 匿名数据库连通与初始化检查，成功 200，数据库不可用 503 |
+| POST `/auth/logout` | 注销当前 Bearer 会话，返回 204 |
+| POST `/auth/register` | `username`、`password`、`invite`，注册后建立私有账本，账本邀请同时授予只读权限 |
+| POST `/auth/login` | `username`、`password` |
+| POST `/auth/redeem` | 已注册用户提交 `invite`，得到 `ledger_id`、`role` |
+| GET / POST `/ledgers` | 可访问账本列表或用 `name` 创建，返回 `id`、`owner_id`、`name`、`role` |
+| GET / POST `/ledgers/{id}/accounts` | 投资账户列表或新增，字段 `id`、`ledger_id`、`name`、`platform` |
+| GET `/products` | 全局标的目录，字段 `id`、`market`、`code`、`name`、`kind`、`currency` |
+| POST `/ledgers/{id}/products` | 所有者登记标的，`kind` 为 `stock/fund/qdii/money`。美股指定市场和 USD，例如 NASDAQ，基金固定 FUND 和 CNY |
+| GET / POST `/ledgers/{id}/trades` | 查看流水或新增。GET 支持 `account_id`、`start`、`end`、`kind` |
+| PUT / DELETE `/ledgers/{id}/trades/{trade_id}` | 完整更正或删除。原、新账户与标的组合从最早受影响日期重算。重算中发现超卖时返回 422 并回滚 |
+| GET `/ledgers/{id}/portfolio` | 账本持仓，可传 `account_id`、`product_id` |
+| GET `/family/portfolio` | 本人和授权账本汇总，账本 ID 去重，返回只读角色 |
+| GET `/ledgers/{id}/snapshots?date=YYYY-MM-DD` | 返回按账户和标的保存的 `account_id`、`product_id`、`date`、`data` |
+| POST `/ledgers/{id}/invites` | 生成七天有效的一次性邀请码，返回 `invite`、`expires` |
+| GET `/ledgers/{id}/grants` | 所有者查授权名单，返回 `user_id`、`username`、`role` |
+| DELETE `/ledgers/{id}/grants/{user_id}` | 所有者撤销查询权限，返回 204 |
+| GET `/ledgers/{id}/export/{format}` | 所有者导出 `csv` 或 `xlsx`，支持 `account_id`、`start`、`end`。CSV 为带 BOM 的 UTF-8 流水，Excel 包含「持仓」和「交易」。日期筛选含起止日并用于流水，持仓采用当前估值 |
+| GET `/ledgers/{ledger_id}/import/template` | 下载「维序Vestio_批量导入模板.xlsx」，包含空白录入页、说明与示例、本账本账户及系统标的字典 |
+| POST `/ledgers/{ledger_id}/import/preview` | 只读预检，逐行返回校验结果 |
+| POST `/ledgers/{ledger_id}/import/commit` | 重读文件并重新校验，整批写入和重算 |
+
+## Web 批量导入
+
+三条接口均要求账本所有者权限。家人只读账本、家庭总览（`/family/import/...`）返回 403。POST 使用 `multipart/form-data`，字段 `file` 为单个 .xlsx，`skip_duplicates` 为可选布尔值，默认 false。超过 5 MB 返回 413，超过 2,000 条非空数据、文件损坏或表头不匹配返回 422。工作簿解压后限 64 MB。
+
+保留「交易导入」的表头和列序，从第 2 行填写。支持中文和下方英文枚举，业务日期支持 Excel 日期、`YYYY-MM-DD`、`YYYY/MM/DD`。数量及金额等高精度值建议以文本填写，禁用公式。账户以当前账本的平台和名称匹配，多个同名匹配时拒绝。标的以市场和代码匹配，已有标的沿用系统名称，新标的必须填写名称。美股市场必填，默认 USD，基金默认 FUND、CNY。基金短数字代码补足六位并提示核对。
+
+预检成功返回 200，包含 `can_commit`、`skip_duplicates`、`new_accounts`（platform、name）、`new_products`（kind、market、code、name、currency）及以下字段。
+
+- `summary` 包括 total_rows、valid_rows、importable_rows、error_rows、duplicate_rows、warning_rows、new_account_count、new_product_count。有效行含跳过行，待导入行不含错误及跳过行。
+- `rows` 按表格顺序返回 row_number、date、platform、account_name、kind、product_code、product_name、trade_kind、summary、status（ok / warning / error）、is_duplicate、will_skip、warnings、errors。
+- 同账户、标的、日期、类型以及份额、单价、金额、费用、比例、余额、收益和口径均相同则提示疑似重复，备注不参与。选择跳过后排除与已有流水或表内前行重复的行，重新回放。按业务日期升序，同日已有流水先按 ID，新增流水再按原行号处理。
+
+仅无错误且有待写入行时允许提交。提交时重新检查，未通过返回 422，`detail` 含预检结果。成功在同一事务内建档、写入并从每个账户和标的组合最早受影响日期重算，返回 `created_accounts`、`created_products`、`imported_trades`、`skipped_duplicates`。任一步失败整批回滚。
+
+## 流水录入
+
+业务日期限定为 1900-01-01 至上海当天。各类型共用 `account_id`、`product_id`、`date`、`kind`，可传 `note`。交易币种取标的币种。相同业务日期按服务器交易 ID 顺序处理。
+
+| kind | 专属字段 |
+| --- | --- |
+| `opening` | `quantity`，`amount` 总成本或 `price` 均价二选一，可传 `fee` |
+| `buy` / `sell` | `quantity`、`price`，可传 `fee` |
+| `dividend` | `amount` 分红总额，可传 `fee` 税费 |
+| `reinvest` | `amount` 分红额、`quantity` 再投份额，可传 `fee`。净分红用于新增买入成本 |
+| `split` | `ratio`，例如每一旧股拆成两新股传 `"2"` |
+| `money_update` | `balance`、`income`、`income_mode`，后者为 `cumulative` 或 `incremental` |
+
+流水响应包含上述字段和 `id`、`currency`、`recorded_at`、`fx_rate`、`business_fx`、`cash`、`cash_cny`、`realized`、`realized_cny`。货基收益进入已实现收益，并单独显示 `money_income`。
+
+## 持仓响应
+
+顶层含 `role`、`ledger_ids`、`totals`、`usd_cny` 和 `positions`。每个合并标的含身份字段、`quantity`、`cost`、`market_value`、`realized`、`unrealized`、`dividends`、`total_pnl`、对应的 `_cny` 金额以及 `accounts` 拆分。总市值缺分项时，`totals.market_value_cny` 为 `null`，`known_market_value_cny` 是已估值账户的部分和。
+
+账户明细额外返回 `account_id`、`account_name`、`ledger_id`、`platform`、`average_cost`、`cost_method`、`lots`、`reinvestments`、`valuation`、`fx`、`public_yield`、`snapshot_ready`。批次包含 `trade_id`、`date`、`kind`、`quantity`、`cost`、`unit_cost`、`cost_cny`、`fx_rate`。普通公募和 QDII 的成本批次为合并后的平均成本池。
+
+`valuation` 和外币 `fx` 含 `value`、`source`、`currency`、`as_of`、`business_date`、`session`、`fetched_at`、`status`。货基公开指标采用 `public_yield.value` 万份收益及 `public_yield.annualized` 七日年化百分数。无同一业务日数据时采用最近一条有效历史记录，状态为 `stale_fallback`。当日探测失败也显示沿用。首次缺值为 `pending_valuation`。USD/CNY 采用业务日参考汇率，非报价日沿用最近历史参考值。
+
+新注册密码 8–128 位，需包含小写字母和数字。兼容旧用户登录，最少 8 位。沿用输入首尾空白清理。会话有效期 30 天，邀请 7 天且一次有效，禁止兑换自己的账本邀请。登录和注册分别按用户名每自然分钟最多 10 次，生产入口另有来源限流。429 表示请求过频。导出提供 ASCII filename 和中文 UTF-8 filename*。手填余额跨日显示沿用前值。
+
+401 表示登录无效，403 表示账本权限不足，404 表示资源缺失，409 表示数据冲突，422 表示参数或业务校验失败。错误响应包含 `detail`。
+

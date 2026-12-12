@@ -1,0 +1,158 @@
+# 维序 Vestio 自动部署指南（GitHub Actions + GHCR + 香港 2G2C 云服务器）
+
+本方案采用 **CI 构建并推送私有 GHCR 镜像 → 云服务器仅拉取预构建镜像并平滑更新** 的架构：
+- **零编译内存占用**：Node 24 / Vite / Python 依赖全部在 GitHub Actions 云端构建，香港 2G RAM / 2 vCPU 服务器只负责拉取增量镜像并重启容器，杜绝本地编译 OOM。
+- **测试门禁**：每次推送 `main` 先自动执行后端 `pytest` 和前端 `npm run build && npm test`，任一失败绝不上线。
+- **数据安全**：发布脚本永远不执行 `down -v`，不覆盖服务器 `.env` 和 `backups/`，每次升级已有库前自动触发一次 `pg_dump` 备份。
+- **Web 自动跟随最新**：Nginx 对 `/` 禁用缓存（`expires -1`）、对带哈希的 `/assets/` 长期缓存，发版后刷新页面即刻切到最新版。
+
+---
+
+## 一、本地电脑一次性接入 GitHub 私有仓库
+
+1. 在 GitHub 新建一个 **Private（私有）** 仓库（例如 `vestio`，先不要勾选初始化 README / .gitignore）。
+2. 在本地项目根目录 `D:\Projects` 打开 PowerShell，初始化仓库并推送到 `main`：
+
+```powershell
+cd D:\Projects
+git init -b main
+git status   # 确认没有 .env、*.jks、backups/、ledger-server.tar.gz 等敏感文件
+git add .
+git commit -m "chore: init vestio project with ci-cd"
+git remote add origin https://github.com/<你的用户名>/<你的仓库名>.git
+git push -u origin main
+```
+
+> 首次推送前若尚未配置 GitHub Secrets，Actions 仍会完成自动测试与 4 个镜像推送到私有 GHCR，并在部署步骤友好跳过。
+
+---
+
+## 二、香港 2G2C 服务器一次性准备
+
+登录你的香港 Linux 服务器，按顺序完成以下 4 项配置（只需执行一次）：
+
+### 1. 开启 2GB Swap（2G 内存主机强烈建议）
+
+```sh
+if [ ! -f /swapfile ]; then
+  sudo fallocate -l 2G /swapfile
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile
+  sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+fi
+free -h
+```
+
+### 2. 确认 Docker Engine 与 Compose v2 可用
+
+```sh
+docker --version
+docker compose version
+```
+
+> 若后续部署使用非 root 运维账号（推荐），确保该用户已加入 `docker` 用户组：`sudo usermod -aG docker <部署用户名>`（重新登录后生效）。
+
+### 3. 创建固定部署目录、`.env` 与 `backups/`
+
+假设部署目录为 `/opt/vestio`（如果服务器已按 `DEPLOY.md` 部署在旧目录，直接使用原目录即可，**切勿更换目录名或 Compose 项目名以免找不到原数据库卷**）：
+
+```sh
+sudo mkdir -p /opt/vestio/deploy
+sudo chown -R "$USER:$USER" /opt/vestio
+cd /opt/vestio
+
+# 创建备份目录（postgres:17-alpine 内 postgres 用户 UID/GID 默认为 70）
+sudo install -d -m 0700 -o 70 -g 70 /opt/vestio/backups
+
+# 仅首次新装时创建 .env（已有 .env 请保留不动！）
+umask 077
+cat > /opt/vestio/.env <<'EOF'
+POSTGRES_PASSWORD=替换为_openssl_rand_-hex_32_生成的密码1
+LEDGER_DB_PASSWORD=替换为_openssl_rand_-hex_32_生成的密码2
+DOMAIN=ledger.example.com
+CORS_ORIGINS=
+WEB_CONCURRENCY=2
+MARKET_INTERVAL_SECONDS=900
+APCA_API_KEY_ID=
+APCA_API_SECRET_KEY=
+BACKUP_KEEP_DAYS=14
+EOF
+chmod 600 /opt/vestio/.env
+```
+
+> 2G 内存小主机若同时运行其他服务，可将 `.env` 中的 `WEB_CONCURRENCY` 调为 `1`（个人/家庭使用完全够用且更省内存）。
+
+### 4. 生成部署专用 SSH 密钥对
+
+在本地或服务器上生成一对专门给 GitHub Actions 用的 ed25519 密钥（**不要设密码短语**）：
+
+```sh
+ssh-keygen -t ed25519 -C "github-actions-vestio-deploy" -f ~/.ssh/vestio_ci_deploy -N ""
+```
+
+- 将**公钥** `~/.ssh/vestio_ci_deploy.pub` 的内容追加到服务器的 `~/.ssh/authorized_keys`（权限 `600`）。
+- 记下**私钥** `~/.ssh/vestio_ci_deploy` 的完整内容，下一步填入 GitHub Secret `SERVER_SSH_KEY`。
+- （可选但更安全）在服务器或本机获取服务器指纹用于固定主机校验：
+  ```sh
+  ssh-keyscan -p 22 -H <你的服务器IP>
+  ```
+
+---
+
+## 三、在 GitHub 仓库配置 Secrets
+
+打开你的 GitHub 仓库 → **Settings → Secrets and variables → Actions → Repository secrets**，添加：
+
+| Secret 名称 | 必填 | 说明 / 示例 |
+| --- | --- | --- |
+| `SERVER_HOST` | 必填 | 香港服务器公网 IP 或管理域名 |
+| `SERVER_USER` | 必填 | SSH 登录用户名（需有 `docker` 权限及 `/opt/vestio` 写权限） |
+| `SERVER_SSH_KEY` | 必填 | 部署专用 SSH **私钥**完整内容（含 `BEGIN/END OPENSSH PRIVATE KEY`） |
+| `SERVER_DEPLOY_DIR` | 选填 | 服务器部署目录绝对路径，默认 `/opt/vestio` |
+| `SERVER_PORT` | 选填 | SSH 端口，默认 `22` |
+| `SERVER_SSH_KNOWN_HOSTS` | 推荐 | `ssh-keyscan` 输出结果，用于严格校验服务器指纹 |
+
+> **ARM64 服务器注意**：如果香港 VPS 是 ARM 架构（运行 `uname -m` 输出 `aarch64`），请在仓库 **Settings → Secrets and variables → Actions → Variables** 中新建变量 `DOCKER_PLATFORM`，值填 `linux/arm64`（默认 `linux/amd64` 适用于常规 x86_64 服务器）。
+
+> **GHCR 权限**：流水线直接使用 GitHub 内置短效 `GITHUB_TOKEN` 推送并在部署时以标准输入方式临时登录拉取镜像，结束后立即 `docker logout`，**无需额外配置长期 PAT**。
+
+---
+
+## 四、日常开发与一键自动更新
+
+完成以上一次性配置后，日常只需在电脑上正常开发并推送：
+
+```powershell
+git add .
+git commit -m "feat: 你的改动说明"
+git push
+```
+
+GitHub Actions 会在约 1.5~3 分钟内自动完成：
+1. 跑通后端 `pytest` 与前端 `npm run build && npm test`；
+2. 构建并推送 4 个精简镜像（`backend`、`backup`、`web`、`caddy`）到私有 GHCR；
+3. 同步 Compose 清单和 `deploy/release.sh` 到香港服务器；
+4. 在服务器自动执行 **配置校验 → 拉镜像 → 升级前 `pg_dump` 备份 → `init` 建表/索引 → 等待 `api` 与 `web` 健康 → 启动 `market` / `backup` → 健康检查 → 清理 7 天前悬空旧镜像**。
+
+### 首次新装完成后的初始化邀请码
+如果是全新空库首次通过 CI 部署成功，登录服务器执行一次以下命令生成首个注册邀请码：
+
+```sh
+cd /opt/vestio
+source .last-release
+IMAGE_PREFIX="$IMAGE_PREFIX" IMAGE_TAG="$IMAGE_TAG" \
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm init python -m ledger.worker invite
+```
+
+---
+
+## 五、一键版本回滚与运维红线
+
+### 1. 在 GitHub 网页上一键回滚
+如果某次发布后发现异常：
+1. 在服务器查看上次版本记录：`cat /opt/vestio/.last-release`，或在 GitHub 仓库右侧 **Packages** 中找到之前的稳定标签（如 `sha-a1b2c3d4e5f6`）。
+2. 打开 GitHub 仓库 → **Actions → CI & Deploy (Vestio) → Run workflow**，在 `rollback_tag` 中填入该标签并点击运行，即可跳过构建直接把云端和 Web 端切回该版本。
+
+### 2. 数据库表结构变更提醒
+当前 `init` 容器仅负责创建尚不存在的表与索引，不会自动修改已有表的字段。如后续开发涉及修改已有数据库表结构（加列、改类型、改约束），请先引入 Alembic 迁移脚本并在测试环境验证后再推到 `main`。

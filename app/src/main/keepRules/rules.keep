@@ -1,0 +1,3 @@
+# REST JSON uses enum name/valueOf. Keep wire identifiers stable under R8.
+-keep enum com.example.myapplication.data.AssetKind { *; }
+-keep enum com.example.myapplication.data.TradeKind { *; }

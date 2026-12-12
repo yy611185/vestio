@@ -1,0 +1,6 @@
+FROM postgres:17-alpine
+RUN apk add --no-cache python3
+COPY scripts/backup_restore.py /backup_restore.py
+USER postgres
+WORKDIR /backups
+ENTRYPOINT ["python3","-u","/backup_restore.py"]

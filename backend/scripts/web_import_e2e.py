@@ -1,0 +1,133 @@
+"""Run from backend with python -m scripts.web_import_e2e after building web/dist."""
+import os
+import socket
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import sleep
+
+import uvicorn
+from fastapi.staticfiles import StaticFiles
+from openpyxl import load_workbook
+from playwright.sync_api import expect, sync_playwright
+
+from ledger.api import create_app, issue
+from ledger.calc import today
+from ledger.db import write
+
+
+def exercise(browser, origin, root, invite):
+    page = browser.new_page()
+    page.set_default_timeout(9000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(origin, wait_until="networkidle")
+    expect(page).to_have_title("维序 Vestio")
+    expect(page.locator("h1")).to_have_text("维序 Vestio")
+    expect(page.get_by_text("个人投资与资产管理平台")).to_be_visible()
+    page.get_by_role("button", name="使用邀请码注册").click()
+    page.locator("[name=username]").fill("owner")
+    page.locator("[name=password]").fill("test12345")
+    page.locator("[name=invite]").fill(invite)
+    page.get_by_text("注册并登录").click()
+    expect(page.locator(".sidebar .brand")).to_contain_text("维序")
+    expect(page.locator(".sidebar small")).to_have_text("Vestio")
+    page.locator(".sidebar").get_by_text("交易流水").click()
+    entry = page.get_by_role("button", name="批量导入")
+    entry.click()
+    with page.expect_download() as event:
+        page.get_by_text("下载专属 Excel 模板").click()
+    download = event.value
+    assert download.suggested_filename == "维序Vestio_批量导入模板.xlsx"
+    path = root / download.suggested_filename
+    download.save_as(path)
+    book = load_workbook(path)
+    for n in (2, 3):
+        for col, value in enumerate(["测试平台", "长期", "QDII", "", "014978", "海外基金", "",
+                                     today(), "买入", 10, "1.123456789"], 1):
+            book.active.cell(n, col, value)
+    book.save(path)
+    page.locator("input[type=file]").set_input_files(path)
+    expect(page.locator("footer")).to_contain_text("待导入 2 笔")
+    expect(page.locator(".import-table")).to_contain_text("与表格第 2 行重复")
+    page.get_by_text("仅看异常行").click()
+    expect(page.locator(".import-table tbody tr")).to_have_count(1)
+    with page.expect_response("**/import/preview") as response:
+        page.get_by_role("switch").click()
+    assert response.value.json()["skip_duplicates"]
+    expect(page.locator("footer")).to_contain_text("待导入 1 笔")
+    expect(page.locator(".import-new")).to_contain_text("海外基金")
+    if os.getenv("VESTIO_SCREENSHOT"):
+        page.screenshot(path=os.environ["VESTIO_SCREENSHOT"])
+    page.get_by_text("确认导入").click()
+    expect(page.get_by_text("已导入 1 笔交易", exact=False)).to_be_visible()
+    expect(page.locator("tbody tr")).to_have_count(1)
+    expect(page.locator("tbody")).to_contain_text("长期 / 海外基金")
+    page.locator(".sidebar").get_by_text("资产总览").click()
+    expect(page.locator("main")).to_contain_text("海外基金")
+    page.locator(".sidebar").get_by_text("家庭与导出").click()
+    entry.click()
+    # Importing both buys again would cover this sale. Skipping them must block it.
+    for col, value in enumerate(["测试平台", "长期", "QDII", "", "014978", "海外基金", "",
+                                 today(), "卖出", 20, "2"], 1):
+        book.active.cell(4, col, value)
+    book.save(path)
+    page.locator("input[type=file]").set_input_files(path)
+    expect(page.get_by_text("确认导入")).to_be_enabled()
+    page.get_by_role("switch").click()
+    expect(page.locator(".import-table")).to_contain_text("卖出份额超过可用持仓")
+    expect(page.get_by_text("确认导入")).to_be_disabled()
+    page.get_by_text("关闭", exact=True).click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.locator(".mobile-brand")).to_contain_text("维序")
+    expect(page.locator(".mobile-brand small")).to_have_text("Vestio")
+    page.locator(".ledger-switch").select_option("family")
+    expect(page.locator("main")).to_contain_text("当前为只读视角")
+    expect(entry).to_have_count(0)
+    page.locator(".mobile-nav").get_by_text("流水").click()
+    expect(entry).to_have_count(0)
+
+    token = page.evaluate("JSON.parse(sessionStorage.getItem('wealth.auth')).access_token")
+    api = origin + "/api/v1"
+    headers = {"Authorization": "Bearer " + token}
+    code = page.request.post(api + "/ledgers/1/invites", headers=headers).json()["invite"]
+    viewer = page.request.post(api + "/auth/register", data=dict(username="viewer", password="test12345", invite=code))
+    assert viewer.ok
+    page.evaluate("auth => sessionStorage.setItem('wealth.auth', JSON.stringify(auth))", viewer.json())
+    page.reload(wait_until="networkidle")
+    page.locator(".ledger-switch").select_option("1")
+    expect(page.locator("main")).to_contain_text("你拥有只读查看权限")
+    for label in ("流水", "家庭"):
+        page.locator(".mobile-nav").get_by_text(label).click()
+        expect(entry).to_have_count(0)
+    assert not errors, errors
+    print("Vestio Chrome E2E passed: brand, template, preview, duplicate skip, commit, refresh, permissions")
+
+
+def main():
+    with TemporaryDirectory() as directory, socket.socket() as sock:
+        root = Path(directory)
+        app = create_app("sqlite:///" + (root / "ledger.db").as_posix())
+        with app.state.sessions() as db, write(db):
+            invite = issue(db, None)["invite"]
+        app.mount("/", StaticFiles(directory=Path(__file__).resolve().parents[2] / "web/dist", html=True))
+        sock.bind(("127.0.0.1", 0))
+        origin = "http://127.0.0.1:" + str(sock.getsockname()[1])
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            while not server.started and thread.is_alive():
+                sleep(0.05)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(channel=os.getenv("VESTIO_BROWSER", "chrome"))
+                exercise(browser, origin, root, invite)
+                browser.close()
+        finally:
+            server.should_exit = True
+            thread.join()
+            app.state.engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

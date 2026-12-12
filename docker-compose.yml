@@ -1,0 +1,123 @@
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+x-ready: &ready
+  init: {condition: service_completed_successfully}
+
+services:
+  db:
+    <<: *service
+    image: postgres:17
+    user: postgres
+    environment:
+      POSTGRES_DB: ledger
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:?Set LEDGER_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ledger", "-d", "ledger"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./deploy/db-init.sh:/docker-entrypoint-initdb.d/10-ledger.sh:ro
+    networks: [database]
+
+  init:
+    <<: *service
+    restart: "no"
+    build: ./backend
+    environment: &database
+      POSTGRES_HOST: db
+      POSTGRES_DB: ledger
+      POSTGRES_USER: ledger_app
+      POSTGRES_PASSWORD: ${LEDGER_DB_PASSWORD:?Set LEDGER_DB_PASSWORD}
+    depends_on:
+      db: {condition: service_healthy}
+    command: ["python", "-m", "ledger.worker", "init"]
+    networks: [database]
+
+  api:
+    <<: *service
+    build: ./backend
+    environment:
+      <<: *database
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on: *ready
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+    networks: [database, application]
+
+  market:
+    <<: *service
+    build: ./backend
+    environment:
+      <<: *database
+      APCA_API_KEY_ID: ${APCA_API_KEY_ID:-}
+      APCA_API_SECRET_KEY: ${APCA_API_SECRET_KEY:-}
+      MARKET_INTERVAL_SECONDS: ${MARKET_INTERVAL_SECONDS:-900}
+    depends_on: *ready
+    command: ["python", "-m", "ledger.worker", "poll"]
+    networks: [database, outbound]
+
+  backup:
+    <<: *service
+    build: {context: ./backend, dockerfile: Dockerfile.backup}
+    environment:
+      PGHOST: db
+      PGUSER: ledger_app
+      PGPASSWORD: ${LEDGER_DB_PASSWORD:?Set LEDGER_DB_PASSWORD}
+      POSTGRES_BACKUP_DSN: ledger
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    command: ["daily", "--out-dir", "/backups"]
+    depends_on: *ready
+    volumes:
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import time,pathlib;assert any(time.time()-p.stat().st_mtime<93600 for p in pathlib.Path('/backups').glob('ledger_pg_*.dump.sha256'))"]
+      interval: 30m
+      timeout: 5s
+      start_period: 2m
+    networks: [database]
+
+  web:
+    <<: *service
+    build: ./web
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+    networks: [application, edge]
+
+  caddy:
+    <<: *service
+    build: ./deploy
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN}
+    depends_on:
+      web: {condition: service_healthy}
+    volumes:
+      - certificates:/state
+    ports: ["80:8080", "443:8443"]
+    networks: [edge]
+
+networks:
+  database: {internal: true}
+  application: {internal: true}
+  outbound: {}
+  edge: {}
+volumes:
+  postgres: {}
+  certificates: {}

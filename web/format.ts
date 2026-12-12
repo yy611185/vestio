@@ -1,0 +1,30 @@
+import Decimal from 'decimal.js'
+import type { Amount, AssetKind, Quote, TradeKind } from './api'
+
+export const Exact = Decimal.clone({ precision: 180 })
+export const assetLabels: Record<AssetKind, string> = { stock: '美股', fund: '普通公募', qdii: 'QDII', money: '货币基金' }
+export const tradeLabels: Record<TradeKind, string> = {
+  opening: '期初持仓', buy: '买入', sell: '卖出', dividend: '现金分红', reinvest: '分红再投', split: '拆股', money_update: '货基余额更新',
+}
+export const costLabels: Record<AssetKind, string> = { stock: 'FIFO 先进先出', fund: '加权平均成本', qdii: '加权平均成本', money: '手填余额与收益' }
+export const statusLabels: Record<string, string> = { fresh: '可用', stale_fallback: '沿用前值', pending_valuation: '待估值', identity: '原币无需换算' }
+export const sessionLabels: Record<string, string> = { premarket: '盘前', afterhours: '盘后', regular_close: '常规收盘', daily_reference: '日参考', overnight: '隔夜', nav: '正式净值', money_yield: '公开收益', regular: '常规交易', pre: '盘前', after: '盘后', manual: '手工', reference: '参考汇率' }
+export const sourceLabel = (quote: Quote) => quote.source === 'manual' ? '手填余额' : quote.source || '—'
+export function sign(value: Amount) {
+  return value == null ? 0 : new Exact(value).comparedTo(0)
+}
+export function numberText(value: Amount | undefined, hidden: boolean, precision?: number, prefix = '', signed = false) {
+  if (value == null) return '—'
+  if (hidden) return '****'
+  const amount = new Exact(value)
+  const magnitude = amount.abs()
+  const decimal = precision == null ? magnitude.toFixed() : magnitude.toFixed(precision)
+  const [integer, fractional] = decimal.split('.')
+  const signText = amount.lt(0) ? '-' : signed && amount.gt(0) ? '+' : ''
+  return signText + prefix + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fractional ? '.' + fractional : '')
+}
+export const money = (value: Amount | undefined, hidden: boolean, currency = 'CNY', signed = false, precision = 2) =>
+  numberText(value, hidden, precision, currency === 'USD' ? '$' : '¥', signed)
+export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', dateStyle: 'short' }).format(new Date())
+export const errorText = (error: unknown) => error instanceof Error && error.message !== 'Failed to fetch' ? error.message : '无法连接服务，请检查网络后重试'
+export const exactPattern = '-?[0-9]{1,30}([.][0-9]{1,24})?'

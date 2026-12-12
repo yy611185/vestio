@@ -1,0 +1,51 @@
+package com.example.myapplication.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+data class LedgerSnapshot(val accountId: Int, val productId: Int, val date: String, val data: JSONObject)
+
+/** Synchronous business interface. UI callers schedule disk and HTTP via [ledgerIo]. */
+class RemoteLedgerRepository(private val api: LedgerApi) : LedgerRepository {
+    override val today: String
+        get() = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Shanghai")
+        }.format(Date())
+
+    override fun ledgers() = api.ledgers()
+    override fun createLedger(name: String) = api.createLedger(name)
+    override fun accounts(context: LedgerContext) = readLedgers(context).flatMap(api::accounts)
+    override fun addAccount(context: LedgerContext, name: String, platform: String) =
+        api.addAccount(ledgerId(context), name, platform)
+
+    override fun products() = api.products()
+    override fun addProduct(context: LedgerContext, input: ProductInput) = api.addProduct(ledgerId(context), input)
+    override fun portfolio(context: LedgerContext, accountId: Int?) = api.portfolio(context.ledgerId, accountId)
+    override fun trades(context: LedgerContext) = readLedgers(context).flatMap(api::trades)
+        .sortedWith(compareByDescending<Trade> { it.input.date }.thenByDescending { it.id })
+
+    override fun save(context: LedgerContext, input: TradeInput, correctionId: Int?) =
+        api.save(ledgerId(context), input, correctionId)
+
+    override fun deleteTrade(context: LedgerContext, tradeId: Int) = api.deleteTrade(ledgerId(context), tradeId)
+    override fun grants(context: LedgerContext) = api.grants(ledgerId(context))
+    override fun invite(context: LedgerContext) = api.invite(ledgerId(context))
+    override fun revoke(context: LedgerContext, userId: Int) = api.revoke(ledgerId(context), userId)
+    override fun export(context: LedgerContext, filter: ExportFilter) = api.export(ledgerId(context), filter)
+    fun snapshots(context: LedgerContext, date: String) = api.snapshots(ledgerId(context), date)
+
+    override fun redeem(code: String): LedgerContext {
+        val (id, role) = api.redeem(code)
+        return LedgerContext("家人账本", id, role)
+    }
+
+    private fun readLedgers(context: LedgerContext) = context.ledgerId?.let(::listOf) ?: ledgers().map { it.id }
+    private fun ledgerId(context: LedgerContext) = requireNotNull(context.ledgerId) { "请选择一个账本" }
+}
+
+internal suspend fun <T> ledgerIo(block: () -> T): T = withContext(Dispatchers.IO) { block() }

@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import Decimal from 'decimal.js'
+import { makeClient, ledgerPath, query } from './api.ts'
+
+const backend = fileURLToPath(new URL('../backend/', import.meta.url))
+const python = process.env.LEDGER_TEST_PYTHON ?? join(backend, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python')
+const temp = await mkdtemp(fileURLToPath(new URL('./.smoke-', import.meta.url)))
+const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', DATABASE_URL: 'sqlite:///' + join(temp, 'ledger.db').replaceAll('\\', '/') }
+const opts = { cwd: backend, env }
+let service
+let stopped
+let logs = ''
+async function freePort() {
+  const server = createServer()
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  return port
+}
+const eq = (actual, expected) => assert.ok(new Decimal(actual).eq(expected), `${actual} != ${expected}`)
+const rejected = (result, status, message) => assert.rejects(result, e => e.status === status && (!message || e.message.includes(message)))
+
+try {
+  const port = await freePort()
+  const origin = 'http://127.0.0.1:' + port
+  const base = origin + '/api/v1'
+  service = spawn(python, ['-m', 'uvicorn', 'ledger.main:app', '--host', '127.0.0.1', '--port', String(port)], opts)
+  stopped = new Promise(resolve => service.once('close', resolve))
+  service.stdout.on('data', data => { logs += data })
+  service.stderr.on('data', data => { logs += data })
+  service.on('error', error => { logs += error.message })
+  let ready = false
+  for (let attempt = 0; attempt < 60; attempt++) {
+    if (await fetch(origin + '/openapi.json').then(r => r.ok).catch(() => false)) { ready = true; break }
+    if (service.exitCode !== null) break
+    await delay(100)
+  }
+  assert.ok(ready, '临时 SQLite API 未启动')
+  const bootstrap = () => JSON.parse(execFileSync(python, ['-m', 'ledger.worker', 'invite'], { ...opts, encoding: 'utf8' })).invite
+  const anonymous = makeClient(undefined, undefined, base)
+  const register = (username, invite) => anonymous.request('/auth/register', 'POST', { username, password: 'smoke1234', invite })
+  const ownerAuth = await register('测试所有者', bootstrap())
+  let invalidated = false
+  await rejected(makeClient('invalid', () => { invalidated = true }, base).request('/ledgers'), 401)
+  assert.equal(invalidated, true)
+  const login = await anonymous.request('/auth/login', 'POST', { username: '测试所有者', password: 'smoke1234' })
+  assert.equal(login.user_id, ownerAuth.user_id)
+  const owner = makeClient(login.access_token, undefined, base)
+  const [{ id: defaultId }] = await owner.request('/ledgers')
+  const ledger = await owner.request('/ledgers', 'POST', { name: '测试账本' })
+  assert.notEqual(ledger.id, defaultId)
+  const path = ledgerPath(ledger.id)
+  const primary = await owner.request(path + '/accounts', 'POST', { name: '股票与基金', platform: 'IBKR' })
+  const secondary = await owner.request(path + '/accounts', 'POST', { name: '现金管理', platform: '支付宝' })
+  const addProduct = (name, kind, code, market, currency) => owner.request(path + '/products', 'POST', { name, kind, code, market, currency })
+  const stock = await addProduct('样本股票', 'stock', 'AAPL', 'NASDAQ', 'USD')
+  const fund = await addProduct('样本基金', 'fund', '270002', 'FUND', 'CNY')
+  const money = await addProduct('样本货基', 'money', '000198', 'FUND', 'CNY')
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', dateStyle: 'short' }).format(new Date())
+  const record = (product, kind, values, account = primary) => ({
+    account_id: account.id, product_id: product.id, date, kind, ...values,
+  })
+  const add = input => owner.request(path + '/trades', 'POST', input)
+  await add(record(stock, 'opening', { quantity: '2', amount: '20' }))
+  await add(record(stock, 'buy', { quantity: '1', price: '14', fee: '1' }))
+  const sellInput = record(stock, 'sell', { quantity: '1', price: '18', fee: '1' })
+  const sale = await add(sellInput)
+  eq(sale.realized, '7')
+  await rejected(owner.request(path + '/trades/' + sale.id, 'PUT', { ...sellInput, quantity: '4' }), 422, '超过可用持仓')
+  const corrected = await owner.request(path + '/trades/' + sale.id, 'PUT', { ...sellInput, price: '19' })
+  eq(corrected.realized, '8')
+  await add(record(stock, 'split', { ratio: '2' }))
+  const stockSecond = await add(record(stock, 'buy', { quantity: '0.123456789012345678901234', price: '8' }, secondary))
+  assert.equal(stockSecond.quantity, '0.123456789012345678901234')
+  const dividend = await add(record(stock, 'dividend', { amount: '3', fee: '1' }))
+  await add(record(fund, 'opening', { quantity: '10', price: '1' }))
+  await add(record(fund, 'reinvest', { quantity: '2', amount: '3', fee: '1' }))
+  await add(record(money, 'money_update', { balance: '100.25', income: '0.25', income_mode: 'cumulative' }, secondary))
+  await add(record(money, 'money_update', { balance: '100.31', income: '0.06', income_mode: 'incremental' }, secondary))
+  const report = await owner.request(path + '/portfolio')
+  assert.equal(report.role, 'owner')
+  assert.equal(report.totals.market_value_cny, null)
+  eq(report.totals.known_market_value_cny, '100.31')
+  const aapl = report.positions.find(p => p.product_id === stock.id)
+  eq(aapl.quantity, '4.123456789012345678901234')
+  eq(aapl.realized, '8')
+  eq(aapl.dividends, '2')
+  assert.equal(aapl.accounts.length, 2)
+  assert.equal(aapl.accounts[0].valuation.status, 'pending_valuation')
+  assert.equal(aapl.accounts[0].snapshot_ready, true)
+  eq(aapl.accounts[0].lots[0].quantity, '2')
+  eq(aapl.accounts[0].lots[0].unit_cost, '5')
+  const fundPosition = report.positions.find(p => p.product_id === fund.id).accounts[0]
+  eq(fundPosition.average_cost, '1')
+  eq(fundPosition.reinvestments[0].quantity, '2')
+  eq(report.positions.find(p => p.product_id === money.id).accounts[0].money_income, '0.31')
+  await owner.request(path + '/trades/' + dividend.id, 'DELETE')
+  const filtered = await owner.request(path + '/trades' + query({ account_id: primary.id, kind: 'sell', start: date, end: date }))
+  assert.deepEqual(filtered.map(row => row.id), [sale.id])
+  eq(filtered[0].realized, '8')
+  const invite = () => owner.request(path + '/invites', 'POST').then(value => value.invite)
+  const guestAuth = await register('受邀成员', await invite())
+  const guest = makeClient(guestAuth.access_token, undefined, base)
+  assert.equal((await guest.request(path + '/portfolio')).role, 'viewer')
+  assert.equal((await guest.request(path + '/accounts')).length, 2)
+  assert.ok((await guest.request(path + '/trades')).length > 0)
+  const family = await guest.request('/family/portfolio')
+  assert.equal(family.role, 'viewer')
+  assert.equal(family.ledger_ids.filter(id => id === ledger.id).length, 1)
+  eq(family.totals.known_market_value_cny, '100.31')
+  await Promise.all([
+    rejected(guest.request(path + '/trades', 'POST', sellInput), 403),
+    rejected(guest.request(path + '/trades/' + sale.id, 'PUT', sellInput), 403),
+    rejected(guest.request(path + '/trades/' + sale.id, 'DELETE'), 403),
+    rejected(guest.request(path + '/accounts', 'POST', { name: '越权', platform: '测试' }), 403),
+    rejected(guest.request(path + '/invites', 'POST'), 403),
+    rejected(guest.request(path + '/grants'), 403),
+    rejected(guest.download(path + '/export/csv'), 403),
+    rejected(guest.download(path + '/export/xlsx'), 403),
+  ])
+  const otherAuth = await register('已有用户', bootstrap())
+  const other = makeClient(otherAuth.access_token, undefined, base)
+  assert.equal((await other.request('/auth/redeem', 'POST', { invite: await invite() })).ledger_id, ledger.id)
+  const grants = await owner.request(path + '/grants')
+  assert.equal(grants.length, 2)
+  await owner.request(path + '/grants/' + guestAuth.user_id, 'DELETE')
+  await rejected(guest.request(path + '/portfolio'), 403)
+  const exportFilter = query({ account_id: secondary.id, start: date, end: date })
+  const csv = await owner.download(path + '/export/csv' + exportFilter)
+  assert.equal(csv.filename, '交易.csv')
+  const csvBytes = Buffer.from(await csv.blob.arrayBuffer())
+  assert.deepEqual([...csvBytes.subarray(0, 3)], [239, 187, 191])
+  const csvRows = csvBytes.toString('utf8').trim().split(/\r?\n/)
+  assert.equal(csvRows.length, 4)
+  assert.ok(csvRows.slice(1).every(row => row.split(',')[2] === String(secondary.id)))
+  const excel = await owner.download(path + '/export/xlsx' + exportFilter)
+  assert.equal(excel.filename, '维序 Vestio.xlsx')
+  const xlsx = join(temp, 'ledger.xlsx')
+  await writeFile(xlsx, Buffer.from(await excel.blob.arrayBuffer()))
+  execFileSync(python, ['-c', 'from openpyxl import load_workbook; import sys; w = load_workbook(sys.argv[1], read_only=True); assert w.sheetnames == ["持仓", "交易"]; assert w["持仓"].max_row == 3; assert w["交易"].max_row == 4', xlsx], opts)
+  await owner.request('/auth/logout', 'POST')
+  await rejected(owner.request('/ledgers'), 401)
+  console.log('通过真实 SQLite API 冒烟：注册登录、七类交易、精确份额、FIFO、422 回滚、跨账户持仓、只读授权与撤销、CSV 与双工作表 Excel')
+} catch (error) {
+  console.error(logs)
+  throw error
+} finally {
+  if (service) { service.kill(); await stopped }
+  await rm(temp, { force: true, recursive: true, maxRetries: 3, retryDelay: 100 })
+}

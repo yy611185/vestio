@@ -1,0 +1,17 @@
+        limit_req zone=credentials burst=10 nodelay;
+        limit_req_status 429;
+        resolver 127.0.0.11 valid=10s ipv6=off;
+        set $upstream_api http://api:8000;
+        proxy_pass $upstream_api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_set_header X-Forwarded-For $http_x_forwarded_for;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+        proxy_buffering off;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;

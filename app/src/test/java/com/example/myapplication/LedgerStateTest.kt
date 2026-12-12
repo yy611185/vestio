@@ -1,0 +1,163 @@
+package com.example.myapplication
+
+import androidx.compose.ui.graphics.Color
+import com.example.myapplication.data.*
+import com.example.myapplication.ui.theme.ledgerColors
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.math.BigDecimal
+import java.util.zip.ZipInputStream
+
+class LedgerStateTest {
+    private val owner = LedgerContext("我的账本", 1, "owner")
+    private val viewer = LedgerContext("配偶账本", 2, "viewer")
+    private val family = LedgerContext("家庭总览", null, "viewer")
+
+    @Test fun themeSwapsBothForegroundAndBackgroundInEachMode() {
+        listOf(false, true).forEach { dark ->
+            val redUp = ledgerColors(dark, true)
+            val greenUp = ledgerColors(dark, false)
+            assertEquals(redUp.pnlPositive, greenUp.pnlNegative)
+            assertEquals(redUp.pnlNegative, greenUp.pnlPositive)
+            assertEquals(redUp.pnlPositiveBg, greenUp.pnlNegativeBg)
+            assertEquals(redUp.pnlNegativeBg, greenUp.pnlPositiveBg)
+            assertEquals(redUp.warn, greenUp.warn)
+            assertEquals(redUp.infoBg, greenUp.infoBg)
+        }
+        assertEquals(Color(0xFF00A870), ledgerColors(false, true).pnlNegative)
+        assertEquals(Color(0xFF18C389), ledgerColors(true, true).pnlNegative)
+        assertEquals(Color(0xFFF0F2F5), ledgerColors(false, true).heroDivider)
+        assertEquals(Color(0xFF202530), ledgerColors(true, true).heroDivider)
+        assertEquals(Color(0xFFE53935), ledgerColors(false, true).pnlPositive)
+        assertEquals(Color(0xFFF25555), ledgerColors(true, true).pnlPositive)
+    }
+
+    @Test fun onlyOwnerSeesMutatingAndExportActions() {
+        LedgerAction.entries.forEach {
+            assertTrue(owner.permits(it))
+            assertFalse(viewer.permits(it))
+            assertFalse(family.permits(it))
+            assertFalse(family.copy(role = "owner").permits(it))
+        }
+    }
+
+    @Test fun maskingShieldsValuesAndPreservesMissingValuation() {
+        assertEquals("****", formatAmount("1234.567", true, "USD", signed = true))
+        assertEquals("****", formatQuantity("0.000000000000000012", true))
+        assertEquals("0.000000000000000012", formatQuantity("0.000000000000000012", false))
+        assertEquals("-¥1,234.57", formatAmount("-1234.567", false, "CNY", signed = true))
+        assertEquals("7.2480", formatAmount("7.248", false, digits = 4))
+        assertEquals("待估值", formatAmount(null, true, "CNY"))
+    }
+
+    @Test fun decimalInputMatchesBackendPrecisionLimits() {
+        val exact = "123456789012345678901234567890.123456789012345678901234"
+        assertEquals(BigDecimal(exact), exactDecimal(exact))
+        listOf("1e-7", "+1", ".5", "1.", "NaN", "1,000", "1 ".repeat(3),
+            "1$exact", "${exact}5").forEach { assertNull(it, exactDecimal(it)) }
+        val today = "2026-12-09"
+        val input = TradeInput(1, 1, today, TradeKind.buy, "0.000000000000000001", "2")
+        assertNull(input.validationError(today))
+        assertNotNull(input.copy(quantity = "0").validationError(today))
+        assertNotNull(input.copy(ratio = "2").validationError(today))
+        assertNotNull(input.copy(date = "2026-02-30").validationError(today))
+        assertNotNull(input.copy(date = "2027-01-01").validationError(today))
+        val dividend = TradeInput(1, 1, today, TradeKind.dividend, amount = "1", fee = "2")
+        assertNotNull(dividend.validationError(today))
+        assertNull(TradeInput(3, 4, today, TradeKind.money_update, balance = "5",
+            income = "-0.12", income_mode = "incremental").validationError(today))
+    }
+
+    @Test fun valuationFallbackRetainsProvenanceAndPendingIsExcludedFromKnownTotal() {
+        val portfolio = DemoLedgerRepository("2026-12-09").portfolio(owner)
+        val fallback = portfolio.positions.first { it.code == "000179" }.accounts.single().valuation
+        assertEquals("stale_fallback", fallback.status)
+        assertEquals("2026-12-05", fallback.business_date)
+        assertNotNull(fallback.fetched_at)
+        val missing = portfolio.positions.first { it.code == "270048" }.accounts.single()
+        assertEquals("pending_valuation", missing.valuation.status)
+        assertNull(missing.metrics.market_value_cny)
+        assertNull(portfolio.totals.market_value_cny)
+        assertTrue(portfolio.totals.known_market_value_cny.toBigDecimal().signum() > 0)
+    }
+
+    @Test fun newTradeReplaysSplitDividendReinvestmentAndMoneyUpdate() {
+        val repository = DemoLedgerRepository("2026-12-09")
+        val day = repository.today
+        repository.save(owner, TradeInput(1, 1, day, TradeKind.split, ratio = "2"))
+        val apple = repository.portfolio(owner).positions.first { it.code == "AAPL" }.accounts.first()
+        assertEquals("130", apple.metrics.quantity)
+        assertEquals("12151.25", apple.metrics.cost)
+        repository.save(owner, TradeInput(1, 1, day, TradeKind.dividend, amount = "5", fee = "1"))
+        assertEquals("27.4", repository.portfolio(owner).positions.first { it.code == "AAPL" }.metrics.dividends)
+        repository.save(owner, TradeInput(3, 2, day, TradeKind.reinvest, quantity = "0.000000000000000001", amount = "2"))
+        val fund = repository.portfolio(owner).positions.first { it.code == "270002" }.accounts.single()
+        assertEquals("50055.052600000000000001", fund.metrics.quantity)
+        assertEquals("2", fund.reinvestments.last().amount)
+        repository.save(owner, TradeInput(3, 4, day, TradeKind.money_update, balance = "86600",
+            income = "-0.25", income_mode = "incremental"))
+        val money = repository.portfolio(owner).positions.first { it.code == "000198" }.accounts.single()
+        assertEquals("86600", money.metrics.market_value_cny)
+        assertEquals("156.5", money.money_income)
+    }
+
+    @Test fun demoUsesFifoBusinessFxAndRollsBackFailedCorrection() {
+        val repository = DemoLedgerRepository("2026-12-09")
+        val apple = repository.portfolio(owner).positions.first { it.code == "AAPL" }
+        assertEquals(2, apple.accounts.size)
+        val ibkr = apple.accounts.first { it.account_id == 2 }
+        assertEquals("85", ibkr.lots.single().quantity)
+        assertEquals("434", ibkr.metrics.realized)
+        val sale = repository.trades(owner).first { it.input.kind == TradeKind.sell }
+        val expectedCny = BigDecimal("3209") * BigDecimal("7.2110") - BigDecimal("2775") * BigDecimal("7.1860")
+        assertEquals(0, expectedCny.compareTo(sale.realized_cny!!.toBigDecimal()))
+        assertThrows(IllegalArgumentException::class.java) {
+            repository.save(owner, sale.input.copy(quantity = "101"), sale.id)
+        }
+        assertEquals(sale, repository.trades(owner).first { it.id == sale.id })
+        repository.save(owner, sale.input.copy(quantity = "12"), sale.id)
+        assertEquals("88", repository.portfolio(owner).positions.first { it.code == "AAPL" }
+            .accounts.first { it.account_id == 2 }.lots.single().quantity)
+    }
+
+    @Test fun familyAndViewerStayReadOnlyAndUseSeparateLedgerScopes() {
+        val repository = DemoLedgerRepository("2026-12-09")
+        assertEquals(listOf(1, 2), repository.portfolio(family).ledger_ids)
+        assertEquals(listOf(2), repository.portfolio(viewer).ledger_ids)
+        assertEquals("viewer", repository.portfolio(family).role)
+        assertTrue(repository.trades(viewer).all { it.input.account_id == 5 })
+        assertThrows(IllegalArgumentException::class.java) { repository.invite(viewer) }
+        assertThrows(IllegalArgumentException::class.java) { repository.invite(viewer.copy(role = "owner")) }
+        assertThrows(IllegalArgumentException::class.java) { repository.revoke(family, 2) }
+        assertThrows(IllegalArgumentException::class.java) {
+            repository.export(family, ExportFilter(null, null, null, ExportFormat.Csv))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            repository.save(viewer, TradeInput(5, 2, "2026-12-09", TradeKind.buy, "1", "1"))
+        }
+    }
+
+    @Test fun exportsHonorAccountAndInclusiveDatesAndExcelHasTwoSheets() {
+        val repository = DemoLedgerRepository("2026-12-09")
+        val filter = ExportFilter(2, "2026-11-25", "2026-11-25", ExportFormat.Csv)
+        val csv = repository.export(owner, filter).decodeToString()
+        assertTrue(csv.startsWith("\uFEFF"))
+        assertTrue(csv.contains("2026-11-25"))
+        assertFalse(csv.contains("2026-10-15"))
+        assertFalse(csv.contains("长桥证券"))
+        val xlsx = repository.export(owner, filter.copy(format = ExportFormat.Excel))
+        val members = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(xlsx)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                members[entry.name] = zip.readBytes().decodeToString()
+            }
+        }
+        assertTrue(members.getValue("xl/workbook.xml").contains("name=\"持仓\""))
+        assertTrue(members.getValue("xl/workbook.xml").contains("name=\"交易\""))
+        assertTrue(members.getValue("xl/worksheets/sheet1.xml").contains("AAPL"))
+        assertTrue(members.getValue("xl/worksheets/sheet2.xml").contains("2026-11-25"))
+        assertFalse(members.getValue("xl/worksheets/sheet2.xml").contains("2026-10-15"))
+    }
+}

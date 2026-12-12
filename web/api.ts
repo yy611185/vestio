@@ -1,0 +1,96 @@
+export type Role = 'owner' | 'viewer'
+export interface Ledger { id: number; owner_id: number; name: string; role: Role }
+export interface Account { id: number; ledger_id: number; name: string; platform: string }
+export type AssetKind = 'stock' | 'fund' | 'qdii' | 'money'
+export interface Product { id: number; market: string; code: string; name: string; kind: AssetKind; currency: string }
+export interface Auth { access_token: string; username: string; user_id: number }
+export interface Grant { user_id: number; username: string; role: Role }
+export interface Invite { invite: string; expires: string }
+export type Amount = string | null
+export interface Quote {
+  value: Amount; currency: string | null; source: string | null; as_of?: string | null
+  business_date?: string | null; session?: string | null; fetched_at?: string | null
+  status: string; annualized?: Amount
+}
+export interface Balances {
+  quantity: Amount; cost: Amount; market_value: Amount; realized: Amount; unrealized: Amount
+  dividends: Amount; total_pnl: Amount; cost_cny: Amount; market_value_cny: Amount
+  realized_cny: Amount; unrealized_cny: Amount; dividends_cny: Amount; total_pnl_cny: Amount
+}
+export type TradeKind = 'opening' | 'buy' | 'sell' | 'dividend' | 'reinvest' | 'split' | 'money_update'
+export type DecimalField = 'quantity' | 'price' | 'amount' | 'fee' | 'ratio' | 'balance' | 'income'
+export type TradeInput = Partial<Record<DecimalField, string>> & {
+  account_id: number; product_id: number; date: string; kind: TradeKind
+  income_mode?: 'cumulative' | 'incremental'; note: string
+}
+export type Trade = Omit<TradeInput, DecimalField> & Record<DecimalField, Amount> & {
+  id: number; currency: string; recorded_at: string; fx_rate: Amount
+  business_fx: Quote; cash: Amount; cash_cny: Amount; realized_cny: Amount
+}
+export interface Lot {
+  trade_id: number; date: string; kind: TradeKind; quantity: string; cost: string
+  unit_cost: string; cost_cny: Amount; fx_rate: Amount
+}
+export interface Reinvestment {
+  trade_id: number; date: string; amount: string; quantity: string
+}
+export interface AccountPosition extends Balances {
+  account_id: number; ledger_id: number; account_name: string; platform: string
+  average_cost: Amount; cost_method: string; lots: Lot[]; reinvestments: Reinvestment[]
+  valuation: Quote; fx: Quote; public_yield: Quote | null; snapshot_ready: boolean; money_income: Amount
+}
+export interface Position extends Balances, Omit<Product, 'id'> {
+  product_id: number; accounts: AccountPosition[]
+}
+export interface Portfolio {
+  role: Role; ledger_ids: number[]; positions: Position[]; usd_cny: Quote
+  totals: Pick<Balances, 'market_value_cny' | 'realized_cny' | 'unrealized_cny' | 'dividends_cny'> & { known_market_value_cny: string }
+}
+
+export class ApiError extends Error {
+  constructor(status: number, message: string, detail?: unknown) { super(message); this.status = status; this.detail = detail }
+  readonly detail?: unknown
+  readonly status: number
+}
+export function query(values: Record<string, string | number | undefined>) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(values)) if (value != null && value !== '') params.set(key, String(value))
+  return params.size ? '?' + params.toString() : ''
+}
+export const ledgerPath = (id: number) => '/ledgers/' + id
+type ValidationIssue = { loc?: (string | number)[]; msg?: string }
+
+export function makeClient(token?: string, onUnauthorized?: () => void, base = import.meta.env?.VITE_API_BASE || '/api/v1') {
+  async function send(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
+    const headers = new Headers()
+    if (token) headers.set('Authorization', 'Bearer ' + token)
+    if (body !== undefined && !(body instanceof FormData)) headers.set('Content-Type', 'application/json')
+    const response = await fetch(base.replace(/\/$/, '') + path, {
+      method, headers, body: body instanceof FormData ? body : JSON.stringify(body), signal,
+    })
+    if (!response.ok) {
+      if (response.status === 401 && token) onUnauthorized?.()
+      const payload = await response.json().catch(() => null)
+      const detail = payload?.detail
+      const message = typeof detail === 'string' ? detail : Array.isArray(detail)
+        ? detail.map((issue: ValidationIssue) => [issue.loc?.slice(1).join(' / '), issue.msg?.replace(/^Value error, /, '')].filter(Boolean).join('：')).join('；')
+        : ({ 401: '请重新登录', 403: '没有操作权限', 404: '找不到记录', 409: '记录冲突，请刷新', 422: '请检查输入', 429: '操作频繁，请稍后重试' } as Record<number, string>)[response.status] ?? '请求失败（' + response.status + '）'
+      throw new ApiError(response.status, message, detail)
+    }
+    return response
+  }
+  return {
+    async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+      const response = await send(path, method, body, signal)
+      return response.status === 204 ? undefined as T : response.json()
+    },
+    async download(path: string) {
+      const response = await send(path)
+      const disposition = response.headers.get('Content-Disposition') || ''
+      const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1]
+      const filename = encoded ? decodeURIComponent(encoded) : /filename="([^"]+)"/.exec(disposition)?.[1]
+      return { blob: await response.blob(), filename }
+    },
+  }
+}
+export type Client = ReturnType<typeof makeClient>

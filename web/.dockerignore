@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!*.ts
+!*.tsx
+!style.css
+!index.html
+!tsconfig.json
+!nginx.conf
+!api-proxy.inc

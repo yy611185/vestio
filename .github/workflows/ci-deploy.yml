@@ -1,0 +1,240 @@
+name: CI & Deploy (Vestio)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollback_tag:
+        description: "可选：回滚到指定历史镜像标签（如 sha-a1b2c3d4e5f6）；留空则正常测试、构建并部署"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-deploy-${{ github.event_name == 'pull_request' && github.head_ref || 'production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: 后端与 Web 自动验收
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.rollback_tag == '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Backend pytest
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install --upgrade pip
+          backend/.venv/bin/python -m pip install -r backend/requirements.txt
+          (cd backend && .venv/bin/python -m pytest -q)
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Web build & smoke test
+        env:
+          LEDGER_TEST_PYTHON: ${{ github.workspace }}/backend/.venv/bin/python
+        run: |
+          cd web
+          npm ci
+          npm run build
+          npm test
+
+  build-and-push:
+    name: 构建并推送镜像 (${{ matrix.name }})
+    needs: [test]
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.rollback_tag == '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: backend
+            context: ./backend
+            file: ./backend/Dockerfile
+          - name: backup
+            context: ./backend
+            file: ./backend/Dockerfile.backup
+          - name: web
+            context: ./web
+            file: ./web/Dockerfile
+          - name: caddy
+            context: ./deploy
+            file: ./deploy/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute image metadata
+        id: meta
+        run: |
+          repo_lower="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          sha_tag="sha-${GITHUB_SHA:0:12}"
+          echo "image=ghcr.io/${repo_lower}-${{ matrix.name }}" >> "${GITHUB_OUTPUT}"
+          echo "sha_tag=${sha_tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: ${{ vars.DOCKER_PLATFORM || 'linux/amd64' }}
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}
+            ${{ steps.meta.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          build-args: |
+            VITE_API_BASE=${{ vars.VITE_API_BASE || '' }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  deploy:
+    name: 部署到香港云服务器
+    needs: [test, build-and-push]
+    if: >-
+      !cancelled() &&
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.result == 'success' && needs.build-and-push.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.rollback_tag == '' && needs.test.result == 'success' && needs.build-and-push.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.rollback_tag != '')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout deploy manifests
+        uses: actions/checkout@v4
+
+      - name: Sync manifests and trigger remote release
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_SSH_KNOWN_HOSTS: ${{ secrets.SERVER_SSH_KNOWN_HOSTS }}
+          SERVER_DEPLOY_DIR: ${{ secrets.SERVER_DEPLOY_DIR || '/opt/vestio' }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_READ_TOKEN || secrets.GITHUB_TOKEN }}
+          ROLLBACK_TAG: ${{ inputs.rollback_tag || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${SERVER_HOST}" ]]; then
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              echo "::error::未配置 SERVER_HOST Secret，无法执行手动部署。"
+              exit 1
+            fi
+            echo "::warning::未配置 SERVER_HOST Secret，本次仅完成测试与镜像推送到 GHCR，已跳过服务器自动部署。"
+            exit 0
+          fi
+
+          : "${SERVER_USER:?请配置 SERVER_USER Secret}"
+          : "${SERVER_SSH_KEY:?请配置 SERVER_SSH_KEY Secret}"
+          : "${SERVER_DEPLOY_DIR:?请配置 SERVER_DEPLOY_DIR Secret}"
+
+          if [[ ! "${SERVER_PORT}" =~ ^[0-9]+$ ]]; then
+            echo "::error::SERVER_PORT 必须为数字端口。"
+            exit 1
+          fi
+
+          if [[ ! "${SERVER_DEPLOY_DIR}" =~ ^/[a-zA-Z0-9._/-]+$ ]]; then
+            echo "::error::SERVER_DEPLOY_DIR 必须为不含空格和特殊字符的绝对路径（如 /opt/vestio）。"
+            exit 1
+          fi
+
+          repo_lower="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_PREFIX="ghcr.io/${repo_lower}"
+          if [[ -n "${ROLLBACK_TAG}" ]]; then
+            IMAGE_TAG="${ROLLBACK_TAG}"
+          else
+            IMAGE_TAG="sha-${GITHUB_SHA:0:12}"
+          fi
+
+          if [[ ! "${IMAGE_TAG}" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "::error::非法镜像标签格式: ${IMAGE_TAG}"
+            exit 1
+          fi
+
+          mkdir -p "${HOME}/.ssh"
+          chmod 700 "${HOME}/.ssh"
+          printf '%s\n' "${SERVER_SSH_KEY}" > "${HOME}/.ssh/deploy_key"
+          chmod 600 "${HOME}/.ssh/deploy_key"
+
+          if [[ -n "${SERVER_SSH_KNOWN_HOSTS}" ]]; then
+            printf '%s\n' "${SERVER_SSH_KNOWN_HOSTS}" > "${HOME}/.ssh/known_hosts"
+          else
+            ssh-keyscan -p "${SERVER_PORT}" -H "${SERVER_HOST}" > "${HOME}/.ssh/known_hosts"
+          fi
+          chmod 600 "${HOME}/.ssh/known_hosts"
+
+          SSH_OPTS=(
+            -i "${HOME}/.ssh/deploy_key"
+            -p "${SERVER_PORT}"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${HOME}/.ssh/known_hosts"
+            -o ConnectTimeout=15
+          )
+          SCP_OPTS=(
+            -i "${HOME}/.ssh/deploy_key"
+            -P "${SERVER_PORT}"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${HOME}/.ssh/known_hosts"
+            -o ConnectTimeout=15
+          )
+
+          echo "同步部署清单到 ${SERVER_HOST}:${SERVER_DEPLOY_DIR} ..."
+          ssh "${SSH_OPTS[@]}" "${SERVER_USER}@${SERVER_HOST}" \
+            "mkdir -p '${SERVER_DEPLOY_DIR}/deploy'"
+
+          scp "${SCP_OPTS[@]}" \
+            docker-compose.yml \
+            docker-compose.prod.yml \
+            "${SERVER_USER}@${SERVER_HOST}:${SERVER_DEPLOY_DIR}/"
+
+          scp "${SCP_OPTS[@]}" \
+            deploy/db-init.sh \
+            deploy/release.sh \
+            "${SERVER_USER}@${SERVER_HOST}:${SERVER_DEPLOY_DIR}/deploy/"
+
+          echo "触发远程安全发布 (${IMAGE_PREFIX}-*:${IMAGE_TAG}) ..."
+          printf '%s\n' "${GHCR_TOKEN}" | ssh "${SSH_OPTS[@]}" "${SERVER_USER}@${SERVER_HOST}" \
+            "chmod 755 '${SERVER_DEPLOY_DIR}/deploy/release.sh' && cd '${SERVER_DEPLOY_DIR}' && IMAGE_PREFIX='${IMAGE_PREFIX}' IMAGE_TAG='${IMAGE_TAG}' GHCR_USERNAME='${GHCR_USERNAME}' ./deploy/release.sh --ghcr-token-stdin"

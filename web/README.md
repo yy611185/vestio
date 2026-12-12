@@ -1,0 +1,32 @@
+# 维序 Vestio Web
+
+需要 Node.js 24。后端配置和首个邀请码签发见 [后端 README](../backend/README.md)。
+
+```powershell
+cd web
+npm ci
+npm run dev
+```
+
+打开终端显示的 Vite 地址。开发代理将 `/api/` 路径前缀转发到 `http://127.0.0.1:8000`。生产默认同源访问 `/api/v1`。可在 `.env.local` 中设置 `VITE_API_BASE`，值包含 `/api/v1` 前缀。覆盖为不同源地址时，那个服务需要允许网页源的跨域访问及导出响应头读取。生产也可在构建时传入同名 Docker build arg。
+
+```powershell
+npm run build
+npm test
+```
+
+`npm test` 使用与网页相同的 API 客户端。它在随机端口启动真实 Uvicorn 服务，使用一次性 SQLite 数据库并在结束时清理进程与文件。默认使用 `backend/.venv` 的 Python，可通过 `LEDGER_TEST_PYTHON` 指定其他已安装后端依赖的解释器。
+
+生产镜像通过 `docker build -t vestio-web ./web` 构建。Nginx 提供 SPA 回退，并将 `/api/` 转发至同一 Docker 网络中名为 `api` 的服务（8000 端口）。Web 容器监听 8080，生产由 Caddy 提供 HTTPS，见 [部署手册](../DEPLOY.md)。登录凭证保存在当前标签页 sessionStorage，退出时请求注销当前会话。
+
+## Excel 导入浏览器验收
+
+先在 web 目录执行 `npm run build`。以下命令从项目根目录运行，需要已安装后端依赖与 Chrome。脚本启动临时 SQLite 和本地 FastAPI，挂载生产构建，使用独立浏览器会话验证品牌、模板下载、上传预检、异常筛选、跳过重复后的超卖拦截、入库刷新和只读权限。
+
+```powershell
+backend/.venv/Scripts/python.exe -m pip install playwright
+Set-Location backend
+.venv/Scripts/python.exe -m scripts.web_import_e2e
+```
+
+可通过 `VESTIO_BROWSER=msedge` 使用 Edge。生产部署须同时更新 API 和 Web 镜像，Nginx 仅为预检与入库路径预留 6 MB 请求空间，后端文件限额为 5 MB。

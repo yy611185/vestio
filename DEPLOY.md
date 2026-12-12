@@ -1,0 +1,119 @@
+# 维序 Vestio 部署与运维
+
+以下为 Linux 服务器操作步骤和验收标准，尚未在本版执行。服务端压缩包包含构建源码，不含镜像、生产数据、Android 工程或签名密钥。
+
+## Excel 导入升级
+
+同步重建后端与 Web 镜像。后端通过 requirements.txt 安装 python-multipart、defusedxml 和 openpyxl，Web 镜像包含 nginx.conf 及 api-proxy.inc。额外配置反向代理时，为预检和入库路径预留至少 6 MB 请求体空间以容纳表单边界。文件上限由 API 校验，单个 .xlsx 不超过 5 MB。使用测试账本从「交易流水」下载模板、预检和确认，核对持仓与导出结果，再检查家人只读账本隐藏导入入口。
+
+## 新装
+
+1. 准备已安装 Docker Engine 和 Compose v2 的 Linux 主机，允许拉取镜像、安装依赖和访问行情源。域名 A 记录指向主机，有 AAAA 时确保 IPv6 也可达。开放 TCP 80、443，限制 SSH 来源，不发布 5432、8000、8080。使用独立主机目录和固定 Compose 项目名，避免误连其他卷。
+2. 解压到空目录，在含 docker-compose.yml 的目录执行以下命令。仅新装时复制模板。
+
+```sh
+umask 077
+cp .env.example .env
+chmod 600 .env
+openssl rand -hex 32
+openssl rand -hex 32
+vi .env
+sudo install -d -m 0700 -o 70 -g 70 backups
+docker compose config --quiet
+docker compose build --pull
+docker compose up -d
+docker compose ps -a
+docker compose logs --tail=60 init api web caddy market backup
+```
+
+分别将两次随机值填入 POSTGRES_PASSWORD（数据库管理员 ledger）和 LEDGER_DB_PASSWORD（业务角色 ledger_app）。DOMAIN 只填真实域名。备份镜像使用 postgres:17-alpine 的 postgres 用户，默认 UID/GID 为 70，启用用户映射时按实际映射调整宿主目录。db 使用官方镜像内的 postgres 用户和 Docker 命名卷。若使用旧卷，须确认 postgres 对数据目录拥有读写权限。常驻服务均配置为非 root 运行。
+
+WEB_CONCURRENCY 默认 2，MARKET_INTERVAL_SECONDS 默认 900，BACKUP_KEEP_DAYS 默认 14 且必须为正。APCA_API_KEY_ID 和 APCA_API_SECRET_KEY 可成对提供给行情进程。CORS_ORIGINS 同源留空，跨域填逗号分隔的完整 HTTPS 来源，Web 单独构建时可设 VITE_API_BASE=https://域名/api/v1。不要公开 .env、完整 compose config 输出、邀请码、备份或签名资料。
+
+Caddy 自动申请与续期证书，证书保存在 certificates 卷。公网只经 Caddy → web:8080 → api:8000。转发头仅适用于当前隔离网络，禁止将 api 直接暴露或接入不受信的容器。init 正常结束应为退出码 0。替换下方示例域名后检查 HTTPS 和重定向。
+
+```sh
+curl -I http://ledger.example.com/
+curl -fsS https://ledger.example.com/api/v1/health
+docker compose exec web nginx -t
+docker compose run --rm init python -m ledger.worker invite
+```
+
+期望跳转到同域 HTTPS，健康响应为 {"status":"ok"}。在网页选择邀请注册，输入输出中的 invite。首个用户拥有自己的账本，系统没有跨账本超级管理员。后续家人使用账本所有者生成的一次性邀请。
+
+## 旧版 PostgreSQL 17 升级
+
+旧版由 ledger 超级用户建表，已有卷不会再执行 db-init.sh。保留旧密码、原目录与项目名。先在旧环境暂停写入并保存独立备份。以下适用于原项目独占的 ledger 数据库，其他结构需先核对所有权。
+
+```sh
+umask 077
+docker compose stop api market
+docker compose exec -T db pg_dump -U ledger -d ledger -Fc > before-upgrade.dump
+docker compose exec -T db pg_restore --list < before-upgrade.dump > /dev/null
+```
+
+切换文件并补齐 .env 和备份目录。以下仅在旧版尚无 ledger_app 角色时执行一次。迁移限定为应用表，关联自增序列随表转移。
+
+```sh
+docker compose up -d --wait db
+docker compose exec -T db sh /docker-entrypoint-initdb.d/10-ledger.sh
+docker compose exec -T db psql -U ledger -d ledger -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SELECT format('ALTER TABLE public.%I OWNER TO ledger_app', tablename)
+FROM pg_tables WHERE schemaname='public' AND tableowner='ledger'
+AND tablename IN ('users','login_sessions','ledgers','grants','invites','accounts','products','trades','quotes','quote_probes','daily_snapshots','auth_windows')
+\gexec
+COMMIT;
+SQL
+docker compose up -d --build
+```
+
+日常升级先备份，保留上一版文件、镜像和卷。执行 docker compose config --quiet 和 docker compose up -d --build，复核 init、健康、日志及持仓。初始化只补表和索引，不负责任意列迁移。失败时暂停写入，兼容时恢复上一版镜像，否则先恢复到独立库核对。禁止 down -v。修改已有数据库密码需先在 PostgreSQL 中同步轮换角色密码，再更新 .env 并重建相关容器。
+
+## 每日备份及隔离恢复
+
+backup 启动立即备份，完成后间隔 24 小时。新归档经过目录检查并生成 SHA-256 文件后清理过期归档。监控 backup 健康及日志，每日将 dump 和同名 .sha256 成对加密复制到异地，定期演练。备份含会话、授权和金融数据，限制访问。校验和只能检测损坏，须确保备份来自可信来源。
+
+```sh
+docker compose logs --tail=10 backup
+docker compose exec backup ls -lt /backups
+docker compose run --rm --no-deps backup backup --out-dir /backups
+```
+
+从输出选择完整文件名，替换下方示例。使用未存在的空库，建库失败立即停止。恢复使用单事务，成功后打印用户、交易、快照行数。与备份时记录及样本持仓对账。不要对在线库执行恢复。
+
+```sh
+set -e
+FILE=ledger_pg_YYYYMMDDTHHMMSSffffffZ.dump
+DRILL=ledger_drill_$(date +%s)
+docker compose exec -T db createdb -U ledger -O ledger_app "$DRILL"
+docker compose run --rm --no-deps backup restore --pg-dsn "$DRILL" --backup "/backups/$FILE"
+docker compose exec -T db psql -U ledger -d "$DRILL" -c 'SELECT count(*),max(date) FROM trades'
+```
+
+演练库核验后按数据保留制度清理。灾难恢复切换前停止 api、market、backup，确认恢复目标，清除恢复库的 login_sessions 与 invites，防止恢复已注销会话或已消费邀请码。统一修改 Compose 中业务连接 POSTGRES_DB 和 POSTGRES_BACKUP_DSN 指向已核对的恢复库，确认 ledger_app 可建表，再启动并复查健康、权限和备份。
+
+## 故障处理及验收
+
+- 502 或健康异常时检查 docker compose logs --tail=100 db init api web，确认数据库角色、应用密码和初始化结果。证书失败查看 caddy 日志、DNS 和端口。备份失败检查 UID、磁盘、密码及归档目录。
+- 行情沿用时核对来源、业务日期、获取时间及 market 日志。在服务器执行 docker compose run --rm --no-deps market python scripts/verify_market_data.py 单独探测，不写业务库。历史长区间重算可能占用数据库锁，超时先查流水是否已写入再重试。
+- 在独立验收环境执行以下命令。pytest 默认使用隔离 SQLite，生产同版本 PostgreSQL 需另用测试部署检查注册、同时写入、超卖回滚和快照一致性。
+
+```sh
+(cd backend && python3.13 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt && .venv/bin/python -m pytest -q)
+(cd web && npm ci && npm run build && npm test)
+```
+
+Web 使用 Node 24。检查七种流水、FIFO 与平均成本、汇率和货基收益。用两个测试账号核对只读授权、家庭去重、撤销、注销后 401、导出日期边界和双工作表。确认 HTTPS 和隔离恢复后再接入真实数据。
+
+## Android 完整工程构建
+
+在含 gradlew.bat 的完整工程设置 JDK 17、Android SDK 37、local.properties 和 Python 3.13 后端虚拟环境。用安全凭证系统注入 LEDGER_KEYSTORE_FILE（绝对路径）、LEDGER_KEYSTORE_PASSWORD、LEDGER_KEY_ALIAS、LEDGER_KEY_PASSWORD。缺少全部签名参数时只生成未签名包，部分缺失会终止配置。密钥库和密码分开保管，后续升级沿用原签名。
+
+```powershell
+.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease
+backend\.venv\Scripts\python.exe app\src\test\run_fastapi_integration.py
+apksigner verify --verbose --print-certs app\build\outputs\apk\release\app-release.apk
+```
+
+将 SDK build-tools 所在目录加入 PATH 并核对证书指纹。Release 仅用 HTTPS。在「家庭 → 切换数据源」填写 https://ledger.example.com，不加 /api/v1。离线演示记录不会上传。真机验收登录、邀请兑换、只读隔离、导出保存与主动分享。

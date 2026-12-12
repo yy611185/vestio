@@ -1,0 +1,14 @@
+*
+!requirements.txt
+!ledger/
+ledger/*
+!ledger/*.py
+!scripts/
+scripts/*
+!scripts/*.py
+**/__pycache__/
+**/.env*
+**/*.db*
+**/*.pem
+**/*.key
+**/*.jks
