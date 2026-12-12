@@ -1,11 +1,11 @@
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion, usePresenceData } from 'motion/react'
 import { useState } from 'react'
 import { type Account, type Client, type Ledger, type Product, type Quote, ledgerPath, query } from './api'
-import { money, numberText, today, errorText, exactPattern } from './format'
+import { Exact, money, normalizeDecimal, numberText, today, errorText, exactPattern } from './format'
 import { Input, Form, field } from './forms'
 import { useResource } from './pages'
 import { Status } from './portfolio'
-import { Banner, Collapsible, EASE_EXIT, EASE_QUINT } from './motion-primitives'
+import { Banner, Collapsible, ConfirmDialog, ExpandSection, QuietSkeleton, TRANSITION_ENTER, TRANSITION_EXIT } from './motion-primitives'
 
 type Props = { client: Client; accounts: Account[]; done: (s: string) => void; owner: boolean; version: number }
 type Entry = { id: number; account_id: number; target_id?: number; product_id?: number; kind: string; currency: string;
@@ -22,59 +22,97 @@ const currencies = ['CNY','USD','HKD']
 const options = (labels: Record<string, string>) => Object.entries(labels).map(([k, v]) => <option key={k} value={k}>{v}</option>)
 const accountLabel = (a: Account) => a.platform + ' · ' + a.name + (a.archived ? '（已归档）' : '')
 const accountOptions = (rows: Account[]) => rows.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)
+const validDecimal = new RegExp('^' + exactPattern + '$')
 
-function EntryForm({ client, path, accounts, products, hidden, done, check }: Props & {
+function EntryForm({ client, path, accounts, products, hidden: masked, done, check }: Props & {
   path: string; products: Product[]; hidden: boolean; check: boolean
 }) {
+  const hidden = Boolean(usePresenceData()) || masked
   const [id] = useState(() => crypto.randomUUID())
   const [kind, setKind] = useState(check ? 'cash' : 'opening')
   const [account, choose] = useState(String(accounts[0]?.id ?? ''))
   const [currency, setCurrency] = useState('CNY')
+  const [targetCurrency, setTargetCurrency] = useState('USD')
   const [instrument, pick] = useState('')
+  const [amountInput, setAmountInput] = useState('')
+  const [receivedInput, setReceivedInput] = useState('')
   const custody = kind === 'stock_transfer'
   const needsProduct = custody || (check && !['cash', 'net_assets_cny'].includes(kind))
   const paired = custody || kind === 'transfer'
   const product = products.find(p => String(p.id) === instrument)
   const ccy = needsProduct ? product?.currency : kind === 'net_assets_cny' ? 'CNY' : currency
-  const amountField = (name: string, label: string) => <Input key={kind + name} name={name} label={label}
-    type={hidden ? 'password' : 'text'} required inputMode="decimal" pattern={exactPattern} maxLength={56} />
-  if (!accounts.length) return <p>请在设置中添加或恢复投资账户。</p>
+  const effectiveTargetCurrency = targetCurrency === currency ? currencies.find(c => c !== currency)! : targetCurrency
+  const cleanPaid = normalizeDecimal(amountInput)
+  const cleanReceived = normalizeDecimal(receivedInput)
+  const exchangeRateText = (() => {
+    if (kind !== 'exchange' || !validDecimal.test(cleanPaid) || !validDecimal.test(cleanReceived)) return null
+    const paid = new Exact(cleanPaid)
+    const got = new Exact(cleanReceived)
+    if (!paid.gt(0) || !got.gt(0)) return null
+    return currency === 'CNY'
+      ? `1 ${effectiveTargetCurrency} ≈ ${paid.div(got).toFixed(4)} CNY`
+      : `1 ${currency} ≈ ${got.div(paid).toFixed(4)} ${effectiveTargetCurrency}`
+  })()
+  const amountField = (name: string, label: string, value: string, onChange: (v: string) => void) => <Input key={kind + name} name={name} label={label}
+    type={hidden ? 'password' : 'text'} required inputMode="decimal" placeholder="支持粘贴含逗号数字"
+    value={value} onChange={e => onChange(e.target.value)} />
+  if (!accounts.length) return <p className="muted">请先在「设置 → 账本与账户」中添加或恢复投资账户。</p>
+  const needsTwoAccounts = paired && accounts.length < 2
   return <Form label={check ? '计算差额并保存' : '保存流水'} onSave={async data => {
+    if (needsTwoAccounts) throw new Error(`至少需要两个未归档的投资账户，才能执行${kinds[kind]}`)
     const body: Record<string, unknown> = { date: field(data,'date'), account_id: Number(account), currency: ccy, note: field(data,'note') }
     body[check ? 'metric' : 'kind'] = kind
     if (needsProduct) body.product_id = Number(instrument)
     if (paired) body.target_id = Number(field(data,'target'))
-    for (const k of ['actual','quantity','amount','received','target_currency']) if (data.has(k)) body[k] = field(data,k)
+    for (const k of ['actual','quantity','amount','received']) {
+      if (data.has(k)) {
+        const clean = normalizeDecimal(field(data, k))
+        if (!validDecimal.test(clean)) throw new Error('请输入有效的十进制数字')
+        body[k] = clean
+      }
+    }
+    if (data.has('target_currency')) body.target_currency = field(data, 'target_currency')
     await client.request(path + (check ? '/checks' : '/funds') + '?request_id=' + id, 'POST', body)
     done(check ? '对账结果已保存' : '资金流水已保存')
   }}>
     <div className="entry-grid">
-      <label>{check ? '核对项目' : '变动类型'}<select value={kind} onChange={e => { setKind(e.target.value); pick('') }}>{options(check ? metrics : kinds)}</select></label>
-      <Input label="业务日期" name="date" required type="date" defaultValue={today()} max={today()} min="1900-01-01" />
-      <label>{paired ? '转出账户' : '投资账户'}<select value={account} required onChange={e => choose(e.target.value)}>{accountOptions(accounts)}</select></label>
-      {paired && <label>转入账户<select name="target" required><option value="">请选择账户</option>{accountOptions(accounts.filter(a => String(a.id) !== account))}</select></label>}
-      {needsProduct ? <label>标的<select value={instrument} onChange={e => pick(e.target.value)} required><option value="">请选择标的</option>
-        {products.filter(p => !custody || p.kind.endsWith('_stock')).map(p => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}</select></label> :
-        kind !== 'net_assets_cny' && <label>{kind === 'exchange' ? '付出币种' : '币种'}<select value={currency} onChange={e => setCurrency(e.target.value)}>{currencies.map(c => <option key={c}>{c}</option>)}</select></label>}
-      {amountField(check ? 'actual' : custody ? 'quantity' : 'amount', (check ? '对账单数值' : custody ? '转仓股数' : kind === 'exchange' ? '实际付出' : '金额') +
-        (custody || kind === 'quantity' ? '' : ' ' + (ccy ?? '')))}
-      {kind === 'exchange' && <><label>到账币种<select name="target_currency">{currencies.filter(c => c !== currency).map(c => <option key={c}>{c}</option>)}</select></label>
-        {amountField('received','实际到账')}</>}
-      <Input label="备注（选填）" name="note" maxLength={500} type={hidden ? 'password' : 'text'} />
+      <label>{check ? '核对项目' : '变动类型'}<select value={kind} onChange={e => { setKind(e.target.value); pick(''); setAmountInput(''); setReceivedInput('') }}>{options(check ? metrics : kinds)}</select></label>
+      {!needsTwoAccounts && <>
+        <Input label="业务日期" name="date" required type="date" defaultValue={today()} max={today()} min="1900-01-01" />
+        <label>{paired ? '转出账户' : '投资账户'}<select value={account} required onChange={e => choose(e.target.value)}>{accountOptions(accounts)}</select></label>
+        {paired && <label>转入账户<select name="target" required><option value="">请选择账户</option>{accountOptions(accounts.filter(a => String(a.id) !== account))}</select></label>}
+        {needsProduct ? <label>标的<select value={instrument} onChange={e => pick(e.target.value)} required><option value="">请选择标的</option>
+          {products.filter(p => !custody || p.kind.endsWith('_stock')).map(p => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}</select></label> :
+          kind !== 'net_assets_cny' && <label>{kind === 'exchange' ? '付出币种' : '币种'}<select value={currency} onChange={e => setCurrency(e.target.value)}>{currencies.map(c => <option key={c}>{c}</option>)}</select></label>}
+        {amountField(check ? 'actual' : custody ? 'quantity' : 'amount', (check ? '对账单数值' : custody ? '转仓股数' : kind === 'exchange' ? '实际付出' : '金额') +
+          (custody || kind === 'quantity' ? '' : ' ' + (ccy ?? '')), amountInput, setAmountInput)}
+        {kind === 'exchange' && <><label>到账币种<select name="target_currency" value={effectiveTargetCurrency} onChange={e => setTargetCurrency(e.target.value)}>{currencies.filter(c => c !== currency).map(c => <option key={c}>{c}</option>)}</select></label>
+          {amountField('received','实际到账 ' + effectiveTargetCurrency, receivedInput, setReceivedInput)}</>}
+        <Input label="备注（选填）" name="note" maxLength={500} placeholder="可选备注说明" type={hidden ? 'password' : 'text'} />
+      </>}
     </div>
+    <AnimatePresence initial={false}>
+      {needsTwoAccounts && <Banner key="two-acc-warn" tone="warn">至少需要两个未归档的投资账户，才能执行{kinds[kind]}。你也可以切换上方的「变动类型」。</Banner>}
+    </AnimatePresence>
+    <ExpandSection key={String(hidden)} open={Boolean(exchangeRateText && !hidden)}>
+      {exchangeRateText && !hidden && <p className="muted">折算汇率参考：{exchangeRateText}</p>}
+    </ExpandSection>
     <small>{check ? '差额为对账单数值减去系统日末数值。保存结果不会调整持仓。' : custody ? '转仓保留原批次和成本，不产生卖出收益。' : '现金从期初或第一笔资金流水当日开始统计，自动计入买卖净额和现金分红。费用和税费只记未计入交易的部分。'}</small>
   </Form>
 }
 
 export function MoneyDesk(props: Props & { path: string; products: Product[]; hidden: boolean }) {
+  const reduced = useReducedMotion()
   const { client, path, accounts, owner, version, hidden, products, done } = props
   const { data, error } = useResource<Report>(client, path ? path + '/funds' : null, version)
   const [mode, setMode] = useState<'none'|'funds'|'checks'>('none')
   const [notice, notify] = useState('')
-  const account = (id: number) => { const a = accounts.find(a => a.id === id); return a ? accountLabel(a) : '#' + id }
+  const [revoking, setRevoking] = useState<Entry | null>(null)
+  const [busy, setBusy] = useState(false)
+  const account = (id: number) => { const a = accounts.find(a => a.id === id); return a ? accountLabel(a) : '账户 #' + id }
   const product = (id?: number) => products.find(p => p.id === id)?.code
   const finish = (s: string) => { setMode('none'); notify(''); done(s) }
-  if (!data) return <p role="status">{error || '正在读取资金记录…'}</p>
+  if (!data) return error ? <Banner tone="error" role="alert">{error}</Banner> : <QuietSkeleton label="正在读取资金记录…" lines={2} />
   return <>
     <section className="panel">
       <div className="split"><div><small>现金合计 · 人民币</small><h2>{money(data.totals.cash_cny, hidden)}</h2></div>
@@ -83,20 +121,22 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
         <div>{account(b.account_id)}<small>自 {b.start} 起 · {b.currency} <Status quote={b.fx} /></small></div>
         <div>{money(b.amount,hidden,b.currency)}<small>折合 {money(b.amount_cny,hidden)}</small></div>
       </div>)}
-      <small>总盈亏包含利息并扣除独立费用和税费，未计入现金汇兑损益。</small>
-      {!data.balances.length && <p>尚未启用现金统计。按账户和币种录入日初余额后，系统会自动结算当日及之后的交易。</p>}
+      {!!data.balances.length && <small>总盈亏包含利息并扣除独立费用和税费，未计入现金汇兑损益。</small>}
+      {!data.balances.length && <p className="muted">尚未启用现金统计。按账户和币种录入期初现金或首笔资金变动后，系统会自动结算当日及之后的买卖与现金分红。</p>}
       {owner && <div className="actions">
-        <button className="primary" onClick={() => setMode('funds')}>记录资金或转仓</button>
-        <button onClick={() => setMode('checks')}>新建对账</button>
-        {mode !== 'none' && <button onClick={() => setMode('none')}>取消</button>}
+        <button type="button" className={mode === 'funds' ? undefined : 'primary'} aria-pressed={mode === 'funds'}
+          onClick={() => setMode(m => m === 'funds' ? 'none' : 'funds')}>记录资金或转仓</button>
+        <button type="button" aria-pressed={mode === 'checks'}
+          onClick={() => setMode(m => m === 'checks' ? 'none' : 'checks')}>新建对账</button>
+        {mode !== 'none' && <button type="button" onClick={() => setMode('none')}>收起</button>}
       </div>}
-      <AnimatePresence initial={false}>
+      <AnimatePresence custom={hidden} mode="wait" initial={false}>
         {owner && mode !== 'none' && (
           <motion.div
             key={mode}
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1, transition: { duration: 0.22, ease: EASE_QUINT } }}
-            exit={{ height: 0, opacity: 0, transition: { duration: 0.15, ease: EASE_EXIT } }}
+            initial={reduced ? false : { height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1, transition: TRANSITION_ENTER }}
+            exit={reduced ? { opacity: 0, transition: { duration: 0 } } : { height: 0, opacity: 0, transition: TRANSITION_EXIT }}
             style={{ overflow: 'hidden' }}
           >
             <EntryForm {...props} accounts={accounts.filter(a => !a.archived)} check={mode === 'checks'} done={finish} />
@@ -104,13 +144,16 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
         )}
       </AnimatePresence>
     </section>
-    {notice && <Banner tone="error" role="alert">{notice}</Banner>}
+    <AnimatePresence initial={false}>
+      {notice && <Banner key="funds-notice" tone="error" role="alert" onDismiss={() => notify('')}>{notice}</Banner>}
+    </AnimatePresence>
     <section className="panel"><h2>对账中心</h2>
       <small>对账结果保留核对当时的日末数值。补录或更正流水后，请重新对账。</small>
       {data.checks.length === 0 && <small>暂无对账记录</small>}
       {data.checks.map(r => {
         const fmt = (v: string) => r.metric === 'quantity' ? numberText(v, hidden) : money(v,hidden,r.currency)
-        return <div className="fund-line" key={r.id}><div>{account(r.account_id)} · {product(r.product_id)} {metrics[r.metric]}
+        const matched = !hidden && /^-?0(\.0+)?$/.test(r.difference)
+        return <div className="fund-line" key={r.id}><div>{account(r.account_id)}{product(r.product_id) ? ' · ' + product(r.product_id) : ''} · {metrics[r.metric]}
           <small>{r.date} · 系统 {fmt(r.expected)} · 对账单 {fmt(r.actual)} {!hidden && r.note}</small>
           {!!r.sources?.length && (
             <Collapsible title={`估值依据 · ${r.sources.some(q => q.status === 'stale_fallback') ? '含沿用数据' : '当日数据'}`}>
@@ -118,24 +161,43 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
                 <br/>所属 {q.as_of ?? q.business_date} · 获取 {q.fetched_at}</small>)}
             </Collapsible>
           )}</div>
-          <strong>{!hidden && /^-?0(\.0+)?$/.test(r.difference) ? '一致' : '差额 ' + (hidden ? '****' : r.difference + (r.metric === 'quantity' ? ' 份' : ' '+r.currency))}</strong></div>
+          {matched ? <span className="badge info">一致</span>
+            : <strong className={hidden ? '' : 'diff-warn'}>{'差额 ' + (hidden ? '****' : r.difference + (r.metric === 'quantity' ? ' 份' : ' '+r.currency))}</strong>}</div>
       })}
     </section>
     <section className="panel"><h2>资金与转仓记录</h2>
       {!data.entries.length && <small>暂无流水</small>}
       {data.entries.map(r => <div className="fund-line" key={r.origin+r.id}>
         <div>{kinds[r.kind] ?? auto[r.kind]} · {account(r.account_id)}{r.target_id && ' → ' + account(r.target_id)}
-          <small>{r.date} · {product(r.product_id)} {r.origin === 'trade' ? '交易联动' : '手工记录'} {!hidden && r.note}</small></div>
+          <small>{r.date}{product(r.product_id) ? ' · ' + product(r.product_id) : ''} · {r.origin === 'trade' ? '交易联动' : '手工记录'} {!hidden && r.note}</small></div>
         <div>{r.kind === 'stock_transfer' ? numberText(r.quantity,hidden)+' 股' : money(r.amount,hidden,r.currency)}
           {r.received && <small>到账 {money(r.received,hidden,r.target_currency)} · 汇率 {numberText(r.rate,hidden,6)}</small>}
-          {owner && r.origin === 'manual' && <button className="link danger" onClick={async () => {
-            if (!confirm('撤销这笔记录并重新计算余额和持仓？')) return
-            try { await client.request(path+'/funds/'+r.id+query({ revision:r.recorded_at }), 'DELETE'); finish('已撤销流水') }
-            catch (e) { notify(errorText(e)) }
-          }}>撤销</button>}
+          {owner && r.origin === 'manual' && <button type="button" className="link danger" onClick={() => setRevoking(r)}>撤销</button>}
         </div>
       </div>)}
     </section>
+    <ConfirmDialog
+      open={Boolean(revoking)}
+      title="撤销资金或转仓流水？"
+      message={revoking && <p>将撤销 {revoking.date} 的「{kinds[revoking.kind] ?? revoking.kind}」（{revoking.kind === 'stock_transfer' ? numberText(revoking.quantity, hidden) + ' 股' : money(revoking.amount, hidden, revoking.currency)}），并重新计算余额和持仓。</p>}
+      confirmLabel="确认撤销"
+      busy={busy}
+      onCancel={() => setRevoking(null)}
+      onConfirm={async () => {
+        if (!revoking || busy) return
+        setBusy(true)
+        try {
+          await client.request(path + '/funds/' + revoking.id + query({ revision: revoking.recorded_at }), 'DELETE')
+          setRevoking(null)
+          finish('已撤销流水')
+        } catch (e) {
+          setRevoking(null)
+          notify(errorText(e))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    />
   </>
 }
 
@@ -147,27 +209,43 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
   const [target, setTarget] = useState('')
   const [message, notify] = useState('')
   const [busy, lock] = useState(false)
+  const [pendingAction, setPendingAction] = useState<{ id: number; action: string; title: string; body: string; label: string; danger: boolean } | null>(null)
   const account = accounts.find(a => String(a.id) === source)
   const book = !source
   const others = ledgers.filter(l => l.id !== ledger?.id && l.role === 'owner')
+  const mergeTargets = book ? others : accounts.filter(a => !a.archived && a.id !== account?.id)
   const entity = book ? '账本' : '账户'
-  async function act(id: number, action: string, name?: string) {
+  async function execute(id: number, action: string, name?: string) {
     if (busy) return
-    const label = book ? ledger?.name : account?.name
-    const choice = book ? others.find(l => l.id === Number(target))?.name : accounts.find(a => a.id === Number(target))?.name
-    const prompts: Record<string,string> = {
-      archive: '归档“'+label+'”？' + (book ? '将撤销此账本全部共享和邀请，并移出家庭汇总。' : '历史资产仍计入总览，暂停新增流水。'),
-      merge: '将“'+label+'”合并至“'+choice+'”？原'+entity+'将移除，按历史顺序重算持仓。这项操作无法撤销。',
-      delete: '永久移除空'+entity+'“'+label+'”？',
-    }
-    if (prompts[action] && !confirm(prompts[action])) return
     lock(true)
     try {
       await client.request(ledgerPath(id)+(book || id !== ledger?.id ? '' : '/accounts/'+source)+'/manage','POST',
         { action, name, target_id: action === 'merge' ? Number(target) : undefined })
       if (book && ['archive','delete','merge'].includes(action)) selectLedger(action === 'merge' ? Number(target) : others[0].id)
-      setSource(''); setTarget(''); notify(''); done('账本与账户已更新')
-    } catch(e) { notify(errorText(e)) } finally { lock(false) }
+      setSource(''); setTarget(''); notify(''); setPendingAction(null); done('账本与账户已更新')
+    } catch(e) { setPendingAction(null); notify(errorText(e)) } finally { lock(false) }
+  }
+  function requestAction(id: number, action: string) {
+    if (busy) return
+    if (action === 'restore') return void execute(id, action)
+    const label = book ? ledger?.name : account?.name
+    const choice = book ? others.find(l => l.id === Number(target))?.name : accounts.find(a => a.id === Number(target))?.name
+    if (action === 'archive') {
+      setPendingAction({
+        id, action, title: `归档${entity}「${label}」？`, danger: false, label: '确认归档',
+        body: book ? '归档后将撤销此账本全部共享和邀请，并移出家庭汇总。之后可随时恢复。' : '历史资产仍计入总览，暂停新增交易和资金流水。之后可随时恢复。',
+      })
+    } else if (action === 'merge') {
+      setPendingAction({
+        id, action, title: `确认合并${entity}？`, danger: true, label: '确认合并',
+        body: `将「${label}」合并至「${choice}」？原${entity}将被移除，并按历史顺序重算持仓。此操作不可撤销。`,
+      })
+    } else if (action === 'delete') {
+      setPendingAction({
+        id, action, title: `永久删除空${entity}？`, danger: true, label: '确认删除',
+        body: `永久移除空${entity}「${label}」？删除后无法恢复。`,
+      })
+    }
   }
   return <>
     {owner && ledger && <div className="settings">
@@ -182,23 +260,37 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
           <Input label="平台" name="platform" defaultValue={account.platform} required maxLength={120} />
           <Input label="账户名称" name="name" defaultValue={account.name} required maxLength={120} />
         </Form>}
-      {book && <Form key={ledger.id} label="保存账本名称" onSave={async form => act(ledger.id, 'rename',field(form,'name'))}>
+      {book && <Form key={ledger.id} label="保存账本名称" onSave={async form => execute(ledger.id, 'rename', field(form,'name'))}>
         <Input name="name" label="账本名称" required defaultValue={ledger.name} maxLength={120}/>
       </Form>}
       <div className="actions">
-        <button disabled={busy} onClick={() => act(ledger.id,account?.archived?'restore':'archive')}>{account?.archived?'恢复':'归档'}{entity}</button>
-        <button className="danger" disabled={busy} onClick={() => act(ledger.id,'delete')}>删除空{entity}</button>
+        <button type="button" disabled={busy} onClick={() => requestAction(ledger.id, account?.archived ? 'restore' : 'archive')}>{account?.archived ? '恢复' : '归档'}{entity}</button>
+        <button type="button" className="danger-subtle" disabled={busy} onClick={() => requestAction(ledger.id, 'delete')}>删除空{entity}</button>
       </div>
-      <Collapsible title={`合并${entity}`}>
+      {mergeTargets.length > 0 && <Collapsible title={`合并${entity}`}>
         <label>合并至<select value={target} onChange={e=>setTarget(e.target.value)}>
           <option value="">请选择目标{entity}</option>
           {book ? others.map(l=><option key={l.id} value={l.id}>{l.name}</option>) : accountOptions(accounts.filter(a=>!a.archived && a.id!==account?.id))}
         </select></label>
-        <button className="danger" disabled={busy || !target} onClick={() => act(ledger.id,'merge')}>确认合并</button>
-      </Collapsible>
+        <button type="button" className="danger" disabled={busy || !target} onClick={() => requestAction(ledger.id,'merge')}>确认合并</button>
+      </Collapsible>}
     </div>}
-    {archived.error && <Banner tone="error" role="alert">{archived.error}</Banner>}
-    {archived.data?.map(l=><div key={l.id} className="split"><span>{l.name} · 已归档</span><button disabled={busy} onClick={()=>act(l.id,'restore')}>恢复账本</button></div>)}
-    {message && <Banner tone="error" role="alert">{message}</Banner>}
+    <AnimatePresence initial={false}>
+      {archived.error && <Banner key="archived-err" tone="error" role="alert">{archived.error}</Banner>}
+    </AnimatePresence>
+    {archived.data?.map(l=><div key={l.id} className="split"><span>{l.name} · 已归档</span><button disabled={busy} onClick={()=>execute(l.id,'restore')}>恢复账本</button></div>)}
+    <AnimatePresence initial={false}>
+      {message && <Banner key="maint-err" tone="error" role="alert" onDismiss={() => notify('')}>{message}</Banner>}
+    </AnimatePresence>
+    <ConfirmDialog
+      open={Boolean(pendingAction)}
+      title={pendingAction?.title ?? ''}
+      message={pendingAction?.body}
+      confirmLabel={pendingAction?.label ?? '确认'}
+      danger={pendingAction?.danger ?? true}
+      busy={busy}
+      onCancel={() => setPendingAction(null)}
+      onConfirm={() => { if (pendingAction) void execute(pendingAction.id, pendingAction.action) }}
+    />
   </>
 }

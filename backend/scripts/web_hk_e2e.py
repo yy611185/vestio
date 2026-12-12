@@ -36,7 +36,11 @@ def exercise(browser, origin, root, invite):
     expect(dialog).to_contain_text("HK$200.25")
     dialog.locator("[type=submit]").click()
     expect(dialog).not_to_be_visible()
-    page.get_by_role("button", name="港股", exact=True).click()
+    # A single holding category needs no filter. The missing FX status stays visible.
+    expect(page.locator(".hero")).to_contain_text("港元兑人民币")
+    expect(page.locator(".hero")).to_contain_text("待估值")
+    expect(page.get_by_role("button", name="港股", exact=True)).to_have_count(0)
+    expect(page.locator(".holding .asset-tag.hk_stock")).to_have_text("港股")
     page.get_by_role("button", name="腾讯控股", exact=True).click()
     expect(page.locator(".history")).to_contain_text("HKD/CNY")
     expect(page.locator(".history")).to_contain_text("100.125")

@@ -69,9 +69,15 @@ internal fun FundsPage(repository: LedgerRepository, context: LedgerContext, acc
                     }
                 }
                 if (owner && active.isNotEmpty()) {
-                    Row {
-                        LedgerTextButton(enabled = ready, onClick = { editor = false }) { Text("资金或转仓") }
-                        LedgerTextButton(enabled = ready, onClick = { editor = true }) { Text("新建对账") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (editor == false) {
+                            LedgerTextButton(enabled = ready, onClick = { editor = null }) { Text("收起资金表单") }
+                        } else {
+                            PrimaryButton(enabled = ready, onClick = { editor = false }) { Text("资金或转仓") }
+                        }
+                        LedgerTextButton(enabled = ready, onClick = { editor = if (editor == true) null else true }) {
+                            Text(if (editor == true) "收起对账表单" else "新建对账")
+                        }
                     }
                 } else if (owner) Meta("请先在设置中添加或恢复投资账户。")
                 error?.let { StatusBanner(it, warn = true) }
@@ -94,7 +100,10 @@ internal fun FundsPage(repository: LedgerRepository, context: LedgerContext, acc
             item { SectionTitle(if (section == "checks") "对账中心" else "资金与转仓记录") }
             if (section == "checks") item { Meta("结果保留核对当时的日末数值。更正流水后，请重新对账。") }
             if (rows.length() == 0) item { Meta("暂无记录") }
-            items(rows.length()) { index ->
+            items(rows.length(), key = { index ->
+                val row = rows.getJSONObject(index)
+                "$section-${row.optString("origin")}-${row.getInt("id")}"
+            }) { index ->
                 val row = rows.getJSONObject(index)
                 val kind = row.optString("kind")
                 val metric = row.optString("metric")
@@ -132,12 +141,13 @@ internal fun FundsPage(repository: LedgerRepository, context: LedgerContext, acc
         }
     }
     cancel?.let { row ->
-        AlertDialog(onDismissRequest = { cancel = null }, title = { Text("撤销后重新计算余额和持仓？") },
+        AlertDialog(onDismissRequest = { cancel = null }, title = { Text("撤销资金或转仓流水？") },
+            text = { Text("撤销 ${row.getString("date")} 的「${movementNames[row.optString("kind")] ?: row.optString("kind")}」后，系统将重新计算余额和持仓。") },
             confirmButton = { LedgerTextButton(enabled = ready, onClick = {
                 cancel = null
                 operation.run({ api.removeEntry(requireNotNull(context.ledgerId), row.getInt("id"), row.getString("recorded_at")) },
                     { changed(); notify("已撤销") }, failure)
-            }) { Text("确认撤销") } }, dismissButton = { LedgerTextButton(onClick = { cancel = null }) { Text("取消") } })
+            }) { Text("确认撤销", color = MaterialTheme.colorScheme.error) } }, dismissButton = { LedgerTextButton(onClick = { cancel = null }) { Text("取消") } })
     }
 }
 
@@ -161,28 +171,54 @@ private fun EntryEditor(accounts: List<Account>, products: List<Product>, checki
     val paired = custody || kind == "transfer"
     val needsProduct = custody || checking && kind !in listOf("cash", "net_assets_cny")
     var product by remember(kind) { mutableStateOf<Product?>(null) }
-    DropdownField("项目", options.keys.toList(), kind, { options[it].orEmpty() }, { kind = it })
-    InputField("业务日期", date, { date = it })
-    DropdownField(if (paired) "转出账户" else "投资账户", accounts, account, { it.platform + " · " + it.name }, { account = it })
-    if (paired) DropdownField("转入账户", targets, target, { it.platform + " · " + it.name }, { target = it })
-    if (needsProduct) DropdownField("标的", products.filter { !custody || it.kind.name.endsWith("_stock") },
-        product, { it.code + " · " + it.name }, { product = it })
-    else if (kind != "net_assets_cny") DropdownField("币种", currencies, currency, { it }, { currency = it })
-    InputField(if (checking) "对账单数值" else if (custody) "股数" else "金额", amount, { amount = it }, KeyboardType.Decimal, hidden)
-    if (kind == "exchange") {
-        DropdownField("到账币种", currencies.filterNot { it == currency }, other, { it }, { other = it })
-        InputField("实际到账", received, { received = it }, KeyboardType.Decimal, hidden)
+    val cleanAmount = normalizeDecimalText(amount)
+    val cleanReceived = normalizeDecimalText(received)
+    val invalidAmount = cleanAmount.isNotEmpty() && exactDecimal(cleanAmount) == null
+    val invalidReceived = kind == "exchange" && cleanReceived.isNotEmpty() && exactDecimal(cleanReceived) == null
+    val exchangeRateText = remember(kind, currency, other, cleanAmount, cleanReceived) {
+        if (kind != "exchange") null else {
+            val paid = exactDecimal(cleanAmount)
+            val got = exactDecimal(cleanReceived)
+            if (paid != null && got != null && paid.signum() > 0 && got.signum() > 0) {
+                if (currency == "CNY") "1 $other ≈ ${paid.divide(got, 4, java.math.RoundingMode.HALF_UP).toPlainString()} CNY"
+                else "1 $currency ≈ ${got.divide(paid, 4, java.math.RoundingMode.HALF_UP).toPlainString()} $other"
+            } else null
+        }
     }
-    InputField("备注（选填）", note, { note = it }, obscure = hidden)
-    Meta(if (checking) "差额为对账单减系统日末值，不会调整持仓。" else "费用和税费只记未计入交易的部分。")
-    PrimaryButton(enabled = ready && (!paired || target != null) && (!needsProduct || product != null) && amount.isNotBlank(), onClick = {
-        val body = JSONObject().put("date", date).put("account_id", account.id).put("note", note)
-            .put("currency", product?.currency ?: currency).put(if (checking) "metric" else "kind", kind)
-            .put(if (checking) "actual" else if (custody) "quantity" else "amount", amount.trim())
-        if (paired) body.put("target_id", target?.id)
-        if (needsProduct) body.put("product_id", product?.id)
-        if (kind == "exchange") body.put("target_currency", other).put("received", received.trim())
-        submit(request, body)
-    }) { Text("保存") }
+    DropdownField(if (checking) "核对项目" else "变动类型", options.keys.toList(), kind, { options[it].orEmpty() }, { kind = it })
+    if (paired && accounts.size < 2) {
+        StatusBanner("至少需要两个未归档的投资账户，才能执行${options[kind].orEmpty()}。", warn = true)
+    } else {
+        InputField("业务日期", date, { date = it })
+        DropdownField(if (paired) "转出账户" else "投资账户", accounts, account, { it.platform + " · " + it.name }, { account = it })
+        if (paired) DropdownField("转入账户", targets, target, { it.platform + " · " + it.name }, { target = it })
+        if (needsProduct) DropdownField("标的", products.filter { !custody || it.kind.name.endsWith("_stock") },
+            product, { it.code + " · " + it.name }, { product = it })
+        else if (kind != "net_assets_cny") DropdownField(if (kind == "exchange") "付出币种" else "币种", currencies, currency, { it }, { currency = it })
+        val ccyLabel = product?.currency ?: if (kind == "net_assets_cny") "CNY" else currency
+        InputField(
+            (if (checking) "对账单数值" else if (custody) "转仓股数" else if (kind == "exchange") "实际付出" else "金额") +
+                if (custody || kind == "quantity") "" else " ($ccyLabel)",
+            amount, { amount = it }, KeyboardType.Decimal, hidden
+        )
+        if (kind == "exchange") {
+            DropdownField("到账币种", currencies.filterNot { it == currency }, other, { it }, { other = it })
+            InputField("实际到账 ($other)", received, { received = it }, KeyboardType.Decimal, hidden)
+            if (exchangeRateText != null && !hidden) Meta("折算汇率参考：$exchangeRateText")
+        }
+        InputField("备注（选填）", note, { note = it }, obscure = hidden)
+        Meta(if (checking) "差额为对账单减系统日末值，不会调整持仓。" else if (custody) "转仓保留原批次和成本，不产生卖出收益。" else "费用和税费只记未计入交易的部分。")
+        if (invalidAmount || invalidReceived) Meta("请检查数字格式，千分位须每组三位，小数点请用 .")
+        PrimaryButton(enabled = ready && !invalidAmount && !invalidReceived && (!paired || target != null) && (!needsProduct || product != null) && cleanAmount.isNotBlank() && (kind != "exchange" || cleanReceived.isNotBlank()), onClick = {
+            val body = JSONObject().put("date", date.trim()).put("account_id", account.id).put("note", note.trim())
+                .put("currency", product?.currency ?: if (kind == "net_assets_cny") "CNY" else currency)
+                .put(if (checking) "metric" else "kind", kind)
+                .put(if (checking) "actual" else if (custody) "quantity" else "amount", cleanAmount)
+            if (paired) body.put("target_id", target?.id)
+            if (needsProduct) body.put("product_id", product?.id)
+            if (kind == "exchange") body.put("target_currency", other).put("received", cleanReceived)
+            submit(request, body)
+        }) { Text(if (checking) "计算差额并保存" else "保存流水") }
+    }
     LedgerTextButton(enabled = ready, onClick = close) { Text("取消") }
 }

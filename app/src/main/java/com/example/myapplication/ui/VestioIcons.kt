@@ -32,10 +32,15 @@ internal enum class IconTier(val size: Dp, val strokeWidth: Float) {
     Lg(20.dp, 1.75f),
 }
 
+// Lucide and Feather paths. See assets/lucide-license.txt.
 internal enum class VestioIcon(val paths: List<String>) {
     Overview(listOf(
         "M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z",
         "M21.21 15.89A10 10 0 1 1 8 2.83"
+    )),
+    Analysis(listOf(
+        "M3 3v16a2 2 0 0 0 2 2h16",
+        "m19 9-5 5-4-4-3 3"
     )),
     Verify(listOf(
         "M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6",

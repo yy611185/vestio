@@ -1,10 +1,10 @@
+import { AnimatePresence } from 'motion/react'
 import { useState } from 'react'
 import type { Client } from './api'
 import { Form, Input, field } from './forms'
 import { useResource } from './pages'
-import { errorText } from './format'
-import { AppIcon } from './icons'
-import { Banner, Collapsible } from './motion-primitives'
+import { errorText, passwordChecks } from './format'
+import { Banner, Collapsible, ConfirmDialog, SpinIcon } from './motion-primitives'
 
 interface Device { id: string; device: string; created_at: string; current: boolean }
 interface Event { id: number; action: string; created_at: string; user_id: number; details: Record<string, string | number> }
@@ -26,12 +26,13 @@ function Activity({ client, path, version }: { client: Client; path: string; ver
   const { data, error } = useResource<Event[]>(client, path + '/events', version)
   return <Collapsible title={path === '/auth' ? '登录与安全记录' : '账本操作记录'}>
     <small>{error || '最近 100 条，按操作时间倒序排列'}</small>
+    {!error && data && !data.length && <small>暂无操作记录</small>}
     {data?.map(e => <div className="activity" key={e.id}>
       <strong>{actions[e.action] ?? e.action}</strong>
       {e.details.trade && ' · 交易 #' + e.details.trade}
       {e.details.account && ' · 账户 #' + e.details.account}
       {e.details.imported_trades && ' · ' + e.details.imported_trades + ' 笔'}
-      <small>{time(e.created_at)} · 用户 #{e.user_id}</small>
+      <small>{time(e.created_at)}</small>
     </div>)}
   </Collapsible>
 }
@@ -42,29 +43,40 @@ export function Security({ group, client, path, signOut }: {
   const [version, refresh] = useState(0)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [newPass, setNewPass] = useState('')
+  const [repeatPass, setRepeatPass] = useState('')
+  const [confirmRemove, setConfirmRemove] = useState<{ url: string; title: string; body: string; label: string; all: boolean } | null>(null)
   const sessions = useResource<Device[]>(client, group === 1 ? '/auth/sessions' : null, version)
   const health = useResource<Health>(client, group === 5 ? '/status' : null, version)
+  const checks = passwordChecks(newPass)
 
-  async function remove(url: string, text: string, all = false) {
-    if (busy || !window.confirm(text + '？')) return
+  async function executeRemove(target: { url: string; all: boolean }) {
+    if (busy) return
     setBusy(true)
     try {
-      await client.request(url, 'DELETE')
-      if (all) return signOut('已注销所有设备，请重新登录。')
-      setMessage('操作成功')
+      await client.request(target.url, 'DELETE')
+      if (target.all) return signOut('已注销所有设备，请重新登录。')
+      setConfirmRemove(null)
+      setMessage('已注销该设备')
       refresh(v => v + 1)
-    } catch (e) { setMessage(errorText(e)) }
-    finally { setBusy(false) }
+    } catch (e) {
+      setConfirmRemove(null)
+      setMessage(errorText(e))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return <section className="security">
-    <div className="actions">
-      <button type="button" className="icon-btn" disabled={busy} onClick={() => refresh(v => v + 1)}>
-        <AppIcon name="refresh" tier="sm" className={busy ? 'spin' : undefined} />
+    {group !== 4 && <div className="actions">
+      <button type="button" className="icon-btn" disabled={busy} onClick={() => { refresh(v => v + 1); setMessage('已刷新最新状态') }}>
+        <SpinIcon trigger={version} tier="sm" />
         <span>刷新状态</span>
       </button>
-    </div>
-    {message && <Banner tone="info" role="status">{message}</Banner>}
+    </div>}
+    <AnimatePresence initial={false}>
+      {message && <Banner key="sec-msg" tone="info" role="status" onDismiss={() => setMessage('')}>{message}</Banner>}
+    </AnimatePresence>
     {group === 1 && <><Collapsible title="修改密码">
       <Form label="修改密码并注销全部设备" onSave={async data => {
         const next = field(data, 'new')
@@ -73,17 +85,28 @@ export function Security({ group, client, path, signOut }: {
         signOut('密码已更新，请使用新密码登录。')
       }}>
         <Input label="当前密码" type="password" name="old" required autoComplete="current-password" />
-        <Input label="新密码（8–128 位，含小写字母和数字）" type="password" name="new" minLength={8} maxLength={128} required autoComplete="new-password" />
-        <Input label="确认新密码" type="password" name="repeat" required autoComplete="new-password" />
+        <Input label="新密码（8–128 位，含小写字母和数字）" type="password" name="new" minLength={8} maxLength={128} required
+          value={newPass} onChange={e => setNewPass(e.target.value)} autoComplete="new-password" />
+        <div className="password-rules" aria-live="polite">
+          <span className={checks.length ? 'ok' : ''}>{checks.length ? '✓' : '·'} 至少 8 位</span>
+          <span className={checks.lower ? 'ok' : ''}>{checks.lower ? '✓' : '·'} 含小写字母</span>
+          <span className={checks.digit ? 'ok' : ''}>{checks.digit ? '✓' : '·'} 含数字</span>
+        </div>
+        <Input label="确认新密码" type="password" name="repeat" required value={repeatPass} onChange={e => setRepeatPass(e.target.value)} autoComplete="new-password" />
+        {repeatPass && repeatPass !== newPass && <small className="error">两次输入的新密码不一致</small>}
       </Form>
     </Collapsible>
     <Collapsible title={`登录设备（${sessions.data?.length ?? '…'}）`}>
       {sessions.error}
       {sessions.data?.map(d => <div key={d.id} className="activity">
         <strong>{d.current ? '当前设备' : '其他会话'} · {time(d.created_at)}</strong><small>{d.device}</small>
-        {!d.current && <button disabled={busy} onClick={() => remove('/auth/sessions/' + d.id, '注销此会话')}>注销此设备</button>}
+        {!d.current && <button type="button" disabled={busy} onClick={() => setConfirmRemove({
+          url: '/auth/sessions/' + d.id, title: '注销此设备？', body: '该设备将被强制退出登录，需要重新输入密码才能访问。', label: '确认注销', all: false,
+        })}>注销此设备</button>}
       </div>)}
-      <button className="danger" disabled={busy} onClick={() => remove('/auth/sessions', '注销全部设备（包括本机）', true)}>注销全部设备</button>
+      <button type="button" className="danger-subtle" disabled={busy} onClick={() => setConfirmRemove({
+        url: '/auth/sessions', title: '注销全部设备（包括本机）？', body: '所有已登录的网页和手机端都会立即退出，本机也需要重新登录。', label: '确认全部注销', all: true,
+      })}>注销全部设备</button>
     </Collapsible>
     <Activity client={client} path="/auth" version={version} />
     </>}
@@ -91,11 +114,20 @@ export function Security({ group, client, path, signOut }: {
       <Activity client={client} path={path} version={version} />
     </>}
     {group === 5 && <Collapsible defaultOpen title="服务运行状态">
-      {health.error || <small>数据库版本 {health.data?.schema_version} · 显示最近一次成功时间</small>}
+      {health.error || <small>数据库版本 {health.data?.schema_version} · 显示定时估值、备份与恢复演练的最近成功时间</small>}
       {Object.entries(health.data?.services ?? {}).map(([key, status]) => <div className="activity" key={key}>
         <strong>{services[key]} · {status.ok ? '正常' : status.last_success ? '已超时' : '未收到记录'}</strong>
         {status.last_success && <small>{time(status.last_success)}</small>}
       </div>)}
     </Collapsible>}
+    <ConfirmDialog
+      open={Boolean(confirmRemove)}
+      title={confirmRemove?.title ?? ''}
+      message={confirmRemove?.body}
+      confirmLabel={confirmRemove?.label ?? '确认'}
+      busy={busy}
+      onCancel={() => setConfirmRemove(null)}
+      onConfirm={() => { if (confirmRemove) void executeRemove(confirmRemove) }}
+    />
   </section>
 }

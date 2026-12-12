@@ -1,7 +1,9 @@
+import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
 import { ApiError, type Client, type Product, type TradeKind } from './api'
 import { assetLabels, errorText, tradeLabels } from './format'
-import { Banner, Collapsible } from './motion-primitives'
+import { AppIcon } from './icons'
+import { Banner, Collapsible, TRANSITION_ENTER, TRANSITION_SWITCH } from './motion-primitives'
 
 type Preview = {
   preview_id?: string
@@ -28,6 +30,7 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
   const [preview, setPreview] = useState<Preview>()
   const [skip, setSkip] = useState(false)
   const [issues, setIssues] = useState(false)
+  const [dragging, setDragging] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const base = path + '/import/'
@@ -86,8 +89,19 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
   return <div className="import-trades">
     <div className="split"><h3>1　填写交易</h3><button disabled={!!busy} onClick={download}>下载专属 Excel 模板</button></div>
     <small>从「交易导入」第 2 行开始填写，同日交易按实际顺序排列。示例和账本字典见模板。</small>
-    <div className="split">
-      <div><h3>2　选择文件</h3><small>{file?.name ?? '.xlsx，最多 5 MB、2,000 行'}</small></div>
+    <div
+      className={'split dropzone' + (dragging ? ' dragging' : '')}
+      onDragOver={e => { e.preventDefault(); if (!busy) setDragging(true) }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={e => {
+        e.preventDefault()
+        setDragging(false)
+        if (busy) return
+        const source = e.dataTransfer.files?.[0]
+        if (source) { setIssues(false); void upload(source, skip) }
+      }}
+    >
+      <div><h3>2　选择或拖入文件</h3><small>{file?.name ?? '支持拖拽 .xlsx 至此处，最多 5 MB、2,000 行'}</small></div>
       <label className="import-file">
         {file ? '重新选择文件' : '选择 Excel 文件'}
         <input type="file" accept=".xlsx" disabled={!!busy} onChange={e => {
@@ -97,12 +111,32 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
         }} />
       </label>
     </div>
-    {busy && <p role="status">{busy}</p>}
-    {error && <Banner tone="error" role="alert">{error}</Banner>}
+    <AnimatePresence initial={false}>
+      {busy && (
+        <motion.p
+          key="import-busy"
+          className="status-inline"
+          role="status"
+          initial={{ opacity: 0, y: -3 }}
+          animate={{ opacity: 1, y: 0, transition: TRANSITION_SWITCH }}
+          exit={{ opacity: 0, transition: { duration: 0.1 } }}
+        >
+          <AppIcon name="refresh" tier="xs" className="spin" />
+          <span>{busy}</span>
+        </motion.p>
+      )}
+      {error && <Banner key="import-error" tone="error" role="alert">{error}</Banner>}
+    </AnimatePresence>
     {file && <div className="split"><h3>3　核对交易</h3>
       <label><input type="checkbox" role="switch" checked={skip} disabled={!!busy} onChange={e => upload(file, e.target.checked)} />跳过疑似重复行</label>
     </div>}
-    {preview && s && rows && <>
+    {preview && s && rows && <motion.div
+      key={preview.preview_id ?? 'preview'}
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={TRANSITION_ENTER}
+      style={{ display: 'grid', gap: 10, minWidth: 0 }}
+    >
       <dl className="metrics subpanel">
         {Object.entries({ 总行数: s.total_rows, 有效: s.valid_rows, 提醒: s.warning_rows, 疑似重复: s.duplicate_rows, 错误: s.error_rows, 待导入: s.importable_rows })
           .map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
@@ -126,7 +160,7 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
               {r.errors.map((msg, i) => <p key={i} className="error">{msg}</p>)}
               {r.warnings.map((msg, i) => <p key={i} className="warn">{msg}</p>)}</td>
           </tr>)}</tbody></table></div>}
-    </>}
+    </motion.div>}
     <footer className="split">
       <strong>{s?.error_rows ? '请修正错误后重新上传' : '待导入 ' + (s?.importable_rows ?? 0) + ' 笔'}</strong>
       <button className="primary" disabled={!!busy || !preview?.can_commit} onClick={() => file && upload(file, skip, true)}>确认导入</button>

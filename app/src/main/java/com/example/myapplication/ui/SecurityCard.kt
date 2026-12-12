@@ -1,69 +1,99 @@
 package com.example.myapplication.ui
 
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.myapplication.data.*
+import kotlinx.coroutines.CancellationException
 
 @Composable
 internal fun SecurityCard(
-    repository: RemoteLedgerRepository, 
+    repository: RemoteLedgerRepository,
     operation: LedgerOperation, ready: Boolean, notify: (String) -> Unit,
     onError: (Exception, (String) -> Unit) -> Unit, onExpired: () -> Unit
 ) {
     var devices by remember { mutableStateOf<List<LoginDevice>?>(null) }
-
-
+    var refreshTick by remember { mutableIntStateOf(0) }
     var password by remember { mutableStateOf(false) }
     var confirmAll by remember { mutableStateOf(false) }
+    var confirmDevice by remember { mutableStateOf<LoginDevice?>(null) }
 
     val failure: (Exception) -> Unit = { onError(it, notify) }
+    var deviceError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(repository, refreshTick) {
+        deviceError = null
+        devices = null
+        try { devices = ledgerIo { repository.devices() } }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { onError(e) { deviceError = it } }
+    }
     LedgerCard {
         SectionTitle("账户与安全")
-        LedgerTextButton(enabled = ready, onClick = {
-            operation.run({
-                repository.devices()
-            }, { devices = it }, failure)
-        }) { Text(if (devices == null) "管理登录设备" else "刷新安全信息") }
+        if (deviceError != null) {
+            StatusBanner(deviceError.orEmpty(), warn = true)
+            LedgerTextButton(enabled = ready, onClick = { refreshTick++ }) { Text("重试读取登录设备") }
+        } else if (devices == null) Meta("正在读取登录设备…")
         devices?.let { rows ->
             rows.forEach { d ->
                 Meta((if (d.current) "当前设备" else "其他设备") + " · " +
                     d.createdAt.take(16).replace('T', ' ') + " UTC · " + d.device)
-                if (!d.current) LedgerTextButton(enabled = ready, onClick = {
-                    operation.run({ repository.endSessions(d.id) }, {
-                        devices = rows.filterNot { it.id == d.id }
-                        notify("已注销该设备")
-                    }, failure)
-                }) { Text("注销该设备") }
+                if (!d.current) LedgerTextButton(enabled = ready, onClick = { confirmDevice = d }) {
+                    Text("注销该设备", color = MaterialTheme.colorScheme.error)
+                }
             }
-            LedgerTextButton(enabled = ready, onClick = { confirmAll = true }) { Text("注销全部设备") }
-            LedgerTextButton(enabled = ready, onClick = { password = !password }) {
-                Text(if (password) "取消修改密码" else "修改密码")
-            }
-            if (password) {
-                var old by remember { mutableStateOf("") }
-                var next by remember { mutableStateOf("") }
-                var repeat by remember { mutableStateOf("") }
-                InputField("当前密码", old, { old = it }, KeyboardType.Password, true)
-                InputField("新密码（8–128 位，含小写字母和数字）", next, { next = it }, KeyboardType.Password, true)
-                InputField("确认新密码", repeat, { repeat = it }, KeyboardType.Password, true)
-                if (repeat.isNotEmpty() && repeat != next) Meta("两次输入的新密码不一致")
-                PrimaryButton(enabled = ready && old.isNotEmpty() && next.isNotBlank() && repeat == next, onClick = {
-                    val previous = old
-                    val replacement = next
-                    operation.run({ repository.changePassword(previous, replacement) }, { onExpired() }, failure)
-                }) { Text("修改密码并注销全部设备") }
+            LedgerTextButton(enabled = ready, onClick = { refreshTick++ }) { Text("刷新登录设备") }
+            LedgerTextButton(enabled = ready, onClick = { confirmAll = true }) {
+                Text("注销全部设备", color = MaterialTheme.colorScheme.error)
             }
         }
+        LedgerTextButton(enabled = ready, onClick = { password = !password }) {
+            Text(if (password) "收起修改密码" else "修改密码")
+        }
+        if (password) {
+            var old by remember { mutableStateOf("") }
+            var next by remember { mutableStateOf("") }
+            var repeat by remember { mutableStateOf("") }
+            val hasLen = next.length in 8..128
+            val hasLower = next.any { it in 'a'..'z' }
+            val hasDigit = next.any { it in '0'..'9' }
+            InputField("当前密码", old, { old = it }, KeyboardType.Password, true)
+            InputField("新密码（8–128 位，含小写字母和数字）", next, { next = it }, KeyboardType.Password, true)
+            Meta("${if (hasLen) "✓" else "·"} 至少 8 位   ${if (hasLower) "✓" else "·"} 含小写字母   ${if (hasDigit) "✓" else "·"} 含数字")
+            InputField("确认新密码", repeat, { repeat = it }, KeyboardType.Password, true)
+            if (repeat.isNotEmpty() && repeat != next) Meta("两次输入的新密码不一致", MaterialTheme.colorScheme.error)
+            PrimaryButton(enabled = ready && old.isNotEmpty() && hasLen && hasLower && hasDigit && repeat == next, onClick = {
+                val previous = old
+                val replacement = next
+                operation.run({ repository.changePassword(previous, replacement) }, { onExpired() }, failure)
+            }) { Text("修改密码并注销全部设备") }
+        }
+    }
+    confirmDevice?.let { d ->
+        AlertDialog(
+            onDismissRequest = { confirmDevice = null }, title = { Text("注销该设备？") },
+            text = { Text("该设备将被强制退出登录，需要重新输入密码。") },
+            confirmButton = {
+                LedgerTextButton(enabled = ready, onClick = {
+                    val target = d
+                    confirmDevice = null
+                    operation.run({ repository.endSessions(target.id) }, {
+                        devices = devices?.filterNot { it.id == target.id }
+                        notify("已注销该设备")
+                    }, failure)
+                }) { Text("确认注销", color = MaterialTheme.colorScheme.error) }
+            }, dismissButton = { LedgerTextButton(onClick = { confirmDevice = null }) { Text("取消") } }
+        )
     }
     if (confirmAll) AlertDialog(
         onDismissRequest = { confirmAll = false }, title = { Text("注销所有设备，包括本机？") },
+        text = { Text("所有已登录的网页和手机端都会立即退出，本机也需要重新登录。") },
         confirmButton = {
             LedgerTextButton(enabled = ready, onClick = {
                 confirmAll = false
                 operation.run({ repository.endSessions(null) }, { onExpired() }, failure)
-            }) { Text("确定注销") }
+            }) { Text("确定注销", color = MaterialTheme.colorScheme.error) }
         }, dismissButton = { LedgerTextButton(onClick = { confirmAll = false }) { Text("取消") } }
     )
 }
@@ -72,23 +102,42 @@ internal fun SecurityCard(
 internal fun InviteTools(repository: RemoteLedgerRepository, context: LedgerContext, operation: LedgerOperation,
     ready: Boolean, notify: (String) -> Unit, onError: (Exception, (String) -> Unit) -> Unit) {
     var invites by remember { mutableStateOf<List<PendingInvite>?>(null) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var cancelling by remember { mutableStateOf<PendingInvite?>(null) }
     val failure: (Exception) -> Unit = { onError(it, notify) }
+    LaunchedEffect(repository, context.ledgerId, refreshTick) {
+        try { invites = ledgerIo { repository.pendingInvites(context) } }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failure(e) }
+    }
     LedgerCard {
-        LedgerTextButton(enabled = ready, onClick = {
-            operation.run({ repository.pendingInvites(context) }, { invites = it }, failure)
-        }) { Text("查询未使用的邀请") }
+        SectionTitle("未使用的邀请")
+        if (invites == null) Meta("正在读取有效邀请…")
         invites?.let { entries ->
-                if (entries.isEmpty()) Meta("暂无有效邀请")
-                entries.forEach { item ->
-                    Meta(item.expires.take(16).replace('T', ' ') + " UTC 到期")
-                    LedgerTextButton(enabled = ready, onClick = {
-                        operation.run({ repository.cancelInvite(context, item.id) }, {
-                            invites = entries.filterNot { it.id == item.id }
-                            notify("邀请已撤销")
-                        }, failure)
-                    }) { Text("撤销邀请") }
+            if (entries.isEmpty()) Meta("暂无有效邀请")
+            entries.forEach { item ->
+                Meta(item.expires.take(16).replace('T', ' ') + " UTC 到期")
+                LedgerTextButton(enabled = ready, onClick = { cancelling = item }) {
+                    Text("撤销邀请", color = MaterialTheme.colorScheme.error)
                 }
-
+            }
         }
+        LedgerTextButton(enabled = ready, onClick = { refreshTick++ }) { Text("刷新") }
+    }
+    cancelling?.let { item ->
+        AlertDialog(
+            onDismissRequest = { cancelling = null }, title = { Text("撤销这份邀请？") },
+            text = { Text("撤销后该邀请码立即失效，家人将无法使用它加入账本。") },
+            confirmButton = {
+                LedgerTextButton(enabled = ready, onClick = {
+                    val target = item
+                    cancelling = null
+                    operation.run({ repository.cancelInvite(context, target.id) }, {
+                        invites = invites?.filterNot { it.id == target.id }
+                        notify("邀请已撤销")
+                    }, failure)
+                }) { Text("确认撤销", color = MaterialTheme.colorScheme.error) }
+            }, dismissButton = { LedgerTextButton(onClick = { cancelling = null }) { Text("取消") } }
+        )
     }
 }

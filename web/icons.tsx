@@ -7,7 +7,10 @@ import {
   Bell,
   Building2,
   CandlestickChart,
+  ChartLine,
+  Check,
   ChevronDown,
+  Copy,
   Eye,
   EyeOff,
   FileCheck2,
@@ -32,6 +35,7 @@ import {
 
 export const iconRegistry = {
   overview: PieChart,
+  analysis: ChartLine,
   verify: FileCheck2,
   history: History,
   funds: ArrowLeftRight,
@@ -48,6 +52,8 @@ export const iconRegistry = {
   refresh: RefreshCw,
   layers: Layers,
   chevronDown: ChevronDown,
+  check: Check,
+  copy: Copy,
   penLine: PenLine,
   fileUp: FileUp,
   candlestick: CandlestickChart,

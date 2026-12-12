@@ -2,6 +2,7 @@
 
 package com.example.myapplication.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,8 +39,20 @@ internal fun TradeEditor(
     val requestId = remember(request) { java.util.UUID.randomUUID().toString() }
     var confirmDelete by remember { mutableStateOf(false) }
     var kind by remember { mutableStateOf(original?.kind ?: request.kind) }
-    var accountId by remember { mutableStateOf(original?.account_id ?: request.accountId ?: accounts.firstOrNull()?.id) }
-    var productId by remember { mutableStateOf(original?.product_id ?: request.productId) }
+    val initialAccount = original?.account_id ?: request.accountId
+    val initialProduct = original?.product_id ?: request.productId ?: products.singleOrNull()?.id
+    fun onlyHoldingAccount(pid: Int?): Int? {
+        if (pid == null) return null
+        val activeIds = accounts.map { it.id }.toSet()
+        val slices = portfolio.positions.firstOrNull { it.product_id == pid }?.accounts
+            ?.filter { it.account_id in activeIds }.orEmpty()
+        return slices.singleOrNull()?.account_id
+    }
+    var productId by remember { mutableStateOf(initialProduct) }
+    var accountId by remember {
+        mutableStateOf(initialAccount ?: onlyHoldingAccount(initialProduct) ?: accounts.singleOrNull()?.id ?: accounts.firstOrNull()?.id)
+    }
+    val selectedAccount = accounts.firstOrNull { it.id == accountId }
     var date by remember { mutableStateOf(original?.date ?: repository.today) }
     var note by remember { mutableStateOf(original?.note.orEmpty()) }
     var cumulative by remember { mutableStateOf(original?.income_mode != "incremental") }
@@ -60,9 +73,15 @@ internal fun TradeEditor(
             }
         }
     }
-    val candidates = products.filter { it.supports(kind) }
+    val pickedProduct = products.firstOrNull { it.id == productId }
+    val allowedKinds = remember(pickedProduct, products) {
+        if (pickedProduct != null) TradeKind.entries.filter { pickedProduct.supports(it) }
+        else TradeKind.entries.filter { k -> products.any { it.supports(k) } }.ifEmpty { TradeKind.entries }
+    }
+    val effectiveKind = if (kind in allowedKinds) kind else allowedKinds.first()
+    val candidates = products.filter { it.supports(effectiveKind) }
     val product = candidates.firstOrNull { it.id == productId } ?: candidates.firstOrNull()
-    val visible = when (kind) {
+    val visible = when (effectiveKind) {
         TradeKind.buy, TradeKind.sell -> listOf(Field.Shares, Field.Price, Field.Fee)
         TradeKind.dividend -> listOf(Field.Dividend, Field.Tax)
         TradeKind.reinvest -> listOf(Field.Dividend, Field.Tax, Field.Shares)
@@ -70,12 +89,12 @@ internal fun TradeEditor(
         TradeKind.opening -> listOf(Field.Shares, if (openingTotal) Field.Cost else Field.Price, Field.Fee)
         TradeKind.money_update -> listOf(Field.Balance, Field.Income)
     }
-    fun field(id: Field) = fields[id]?.trim()?.takeIf { it.isNotEmpty() && id in visible }
+    fun field(id: Field) = fields[id]?.let(::normalizeDecimalText)?.takeIf { it.isNotEmpty() && id in visible }
     val input = TradeInput(
-        accountId ?: 0, product?.id ?: 0, date.trim(), kind, field(Field.Shares), field(Field.Price),
+        accountId ?: 0, product?.id ?: 0, date.trim(), effectiveKind, field(Field.Shares), field(Field.Price),
         field(Field.Cost) ?: field(Field.Dividend), field(Field.Fee) ?: field(Field.Tax) ?: "0", field(Field.Ratio),
         field(Field.Balance), field(Field.Income),
-        if (kind == TradeKind.money_update) if (cumulative) "cumulative" else "incremental" else null, note.trim()
+        if (effectiveKind == TradeKind.money_update) if (cumulative) "cumulative" else "incremental" else null, note.trim()
     )
     val current = portfolio.positions.firstOrNull { it.product_id == product?.id }
         ?.accounts?.firstOrNull { it.account_id == accountId }
@@ -99,39 +118,58 @@ internal fun TradeEditor(
             if (request.trade != null) StatusBanner(
                 "保存后将从受影响的最早业务日起重算账户与标的的成本批次、盈亏和每日快照。", warn = true
             )
-            Chips(TradeKind.entries, kind, { it.label }, {
-                kind = it
-                error = null
-            })
-            DropdownField("投资账户", accounts, accounts.firstOrNull { it.id == accountId },
-                { it.name }, { accountId = it.id })
-            DropdownField("标的", candidates, product, { "${it.code} · ${it.name}" }, {
+            if (allowedKinds.size > 1) {
+                Chips(allowedKinds, effectiveKind, { it.label }, {
+                    kind = it
+                    error = null
+                })
+            }
+            DropdownField("投资账户", accounts, selectedAccount,
+                { "${it.platform} · ${it.name}" }, { accountId = it.id })
+            DropdownField("标的", products, product, { "${it.code} · ${it.name}" }, {
                 productId = it.id
-                if (kind == TradeKind.money_update) {
-                    val position = portfolio.positions.firstOrNull { position -> position.product_id == it.id }
-                    val account = position?.accounts?.firstOrNull { candidate -> candidate.account_id == accountId }
-                    if (account == null && position != null) accountId = position.accounts.firstOrNull()?.account_id
+                if (!it.supports(kind)) {
+                    kind = TradeKind.entries.first { k -> it.supports(k) }
+                }
+                if (original == null) onlyHoldingAccount(it.id)?.let { matched ->
+                    if (accountId == null || effectiveKind in listOf(TradeKind.sell, TradeKind.dividend, TradeKind.reinvest, TradeKind.split, TradeKind.money_update)) {
+                        accountId = matched
+                    }
                 }
             })
             InputField("业务日期（YYYY-MM-DD）", date, { date = it })
-            if (kind == TradeKind.money_update) Chips(listOf(true, false), cumulative,
-                { if (it) "累计收益" else "新增收益" }, { cumulative = it })
-            if (kind == TradeKind.opening) Chips(listOf(true, false), openingTotal,
-                { if (it) "期初总成本" else "期初均价" }, { openingTotal = it })
-            visible.forEach { field ->
-                InputField(field.label, fields[field].orEmpty(), { fields[field] = it },
-                    keyboard = if (field == Field.Income) KeyboardType.Text else KeyboardType.Decimal,
-                    obscure = hidden)
+            Column(Modifier.fillMaxWidth().animateContentSize(VestioMotion.reveal()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (effectiveKind == TradeKind.sell && original == null && current != null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Meta("当前可用 ${formatQuantity(current.metrics.quantity, hidden)} 份")
+                        LedgerTextButton(onClick = { fields[Field.Shares] = current.metrics.quantity }) { Text("全部卖出") }
+                    }
+                }
+                if (effectiveKind == TradeKind.money_update && original == null && current != null) {
+                    Meta("当前账面余额 ${formatAmount(current.metrics.market_value, hidden, product?.currency ?: "CNY")} · 累计收益 ${formatAmount(current.money_income, hidden, product?.currency ?: "CNY")}")
+                }
+                if (effectiveKind == TradeKind.money_update) Chips(listOf(true, false), cumulative,
+                    { if (it) "累计收益" else "新增收益" }, { cumulative = it })
+                if (effectiveKind == TradeKind.opening) Chips(listOf(true, false), openingTotal,
+                    { if (it) "期初总成本" else "期初均价" }, { openingTotal = it })
+                visible.forEach { field -> key(field) {
+                    InputField(field.label, fields[field].orEmpty(), { fields[field] = it },
+                        keyboard = if (field == Field.Income) KeyboardType.Text else KeyboardType.Decimal,
+                        obscure = hidden)
+                } }
             }
-            if (kind == TradeKind.split || original?.note?.isNotBlank() == true) {
-                InputField("备注（选填）", note, { note = it }, obscure = hidden)
-            }
-            LedgerCard { TradePreview(input, product, current.takeIf { original == null && input.date == repository.today }, fx, hidden) }
-            error?.let { StatusBanner(it, warn = true) }
-            if (operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (accounts.isEmpty() || candidates.isEmpty()) Meta("请先在家庭页添加投资账户和适用标的。")
+            InputField("备注（选填）", note, { note = it }, obscure = hidden)
+            LedgerCard(Modifier.animateContentSize(VestioMotion.reveal())) { TradePreview(input, product, current.takeIf { original == null && input.date == repository.today }, fx, hidden) }
+            FormFeedback(error, operation.busy)
+            if (initialAccount != null && selectedAccount == null) Meta("原账户已归档或不可用。请恢复原账户或明确选择其他账户。")
+            else if (accounts.isEmpty() || candidates.isEmpty()) Meta("请先在设置中添加或恢复投资账户并登记标的。")
             PrimaryButton(modifier = Modifier.fillMaxWidth(),
-                enabled = !operation.busy && accounts.isNotEmpty() && candidates.isNotEmpty(),
+                enabled = !operation.busy && selectedAccount != null && candidates.isNotEmpty(),
                 onClick = {
                     error = input.validationError(repository.today)
                     if (error == null) operation.run(
@@ -149,13 +187,13 @@ internal fun TradeEditor(
         AlertDialog(
             onDismissRequest = { if (!operation.busy) confirmDelete = false },
             title = { Text("删除这笔交易？") },
-            text = { Text("删除后会从该业务日起重算持仓、盈亏和快照。") },
+            text = { Text("将删除 ${trade.input.date} 的${trade.input.kind.label}记录，并从该业务日起重算持仓、盈亏和快照。此操作不可撤销。") },
             confirmButton = {
                 LedgerTextButton(enabled = !operation.busy, onClick = {
                     operation.run({ repository.deleteTrade(context, trade.id, trade.recorded_at) },
                         { onSaved("已删除交易并重算") },
                         { confirmDelete = false; onError(it) { message -> error = message } })
-                }) { Text("确认删除") }
+                }) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 LedgerTextButton(enabled = !operation.busy, onClick = { confirmDelete = false }) { Text("取消") }

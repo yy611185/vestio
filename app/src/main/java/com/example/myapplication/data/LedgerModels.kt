@@ -140,6 +140,13 @@ interface LedgerRepository {
 }
 
 private val exactPattern = Regex("-?[0-9]{1,30}(?:\\.[0-9]{1,24})?")
+private val groupedDecimal = Regex("""-?[0-9]{1,3}([,， ])[0-9]{3}(?:\1[0-9]{3})*(?:\.[0-9]+)?""")
+
+fun normalizeDecimalText(text: String): String {
+    val raw = text.trim()
+    val match = groupedDecimal.matchEntire(raw) ?: return raw
+    return raw.replace(match.groupValues[1], "")
+}
 fun exactDecimal(text: String): BigDecimal? =
     text.trim().takeIf(exactPattern::matches)?.toBigDecimalOrNull()
 

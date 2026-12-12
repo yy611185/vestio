@@ -16,6 +16,17 @@ import java.math.BigDecimal
 import java.util.zip.ZipInputStream
 
 class LedgerStateTest {
+    @Test fun groupedDecimalInputsPreservePrecision() {
+        val value = "123,456,789,012,345,678,901,234,567,890.123456789012345678901234"
+        assertEquals(value.replace(",", ""), exactDecimal(normalizeDecimalText(value))?.toPlainString())
+        assertEquals("-1234567.80", normalizeDecimalText("-1，234，567.80"))
+        assertEquals("1234", normalizeDecimalText("1 234"))
+        for (bad in listOf("12,34", "1 2", "1.234,56", "1,234 567", ",", value + "5")) {
+            assertNull(exactDecimal(normalizeDecimalText(bad)))
+        }
+        assertNull(exactDecimal("1,234"))
+    }
+
     private val owner = LedgerContext("我的账本", 1, "owner")
     private val viewer = LedgerContext("配偶账本", 2, "viewer")
     private val family = LedgerContext("家庭总览", null, "viewer")

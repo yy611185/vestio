@@ -28,3 +28,14 @@ export const money = (value: Amount | undefined, hidden: boolean, currency = 'CN
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', dateStyle: 'short' }).format(new Date())
 export const errorText = (error: unknown) => error instanceof Error && error.message !== 'Failed to fetch' ? error.message : '无法连接服务，请检查网络后重试'
 export const exactPattern = '-?[0-9]{1,30}([.][0-9]{1,24})?'
+const groupedDecimal = /^-?[0-9]{1,3}([,， ])[0-9]{3}(?:\1[0-9]{3})*(?:\.[0-9]+)?$/
+export function normalizeDecimal(value: string) {
+  const raw = value.trim()
+  const match = groupedDecimal.exec(raw)
+  return match ? raw.replaceAll(match[1], '') : raw
+}
+export const passwordChecks = (password: string) => ({
+  length: password.length >= 8 && password.length <= 128,
+  lower: /[a-z]/.test(password),
+  digit: /[0-9]/.test(password),
+})

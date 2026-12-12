@@ -2,10 +2,6 @@ package com.example.myapplication.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,6 +23,7 @@ import com.example.myapplication.ui.theme.*
 @Composable
 internal fun VerifyPage(
     portfolio: Portfolio, trades: List<Trade>, selectedId: Int?, hidden: Boolean, context: LedgerContext,
+    ledgerNames: Map<Int, String> = emptyMap(),
     onSelect: (Int) -> Unit, onEdit: (Editor) -> Unit
 ) {
     val choices = (portfolio.positions + portfolio.closed_positions).associateBy { it.product_id }
@@ -37,17 +34,20 @@ internal fun VerifyPage(
     val accounts = active?.accounts.orEmpty() + closed?.accounts.orEmpty()
     val history = remember(position, accounts, trades) { position?.copy(accounts = accounts)?.history(trades).orEmpty() }
     val limit = rememberSaveable(position?.product_id) { mutableIntStateOf(5) }
+    val showLedgerName = context.ledgerId == null
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { SectionTitle("标的核对") }
         if (position == null) {
-            item { LedgerCard { Text("当前账本没有可核对的持仓") } }
+            item { LedgerCard { Text("录入交易后可在这里核对标的与估值溯源") } }
             return@LazyColumn
         }
-        item {
-            Chips(choices.keys.toList(), position.product_id, { key ->
-                choices.getValue(key).code + if (portfolio.positions.none { it.product_id == key }) " · 已清仓" else ""
-            }, onSelect)
+        if (choices.size > 1) {
+            item {
+                Chips(choices.keys.toList(), position.product_id, { key ->
+                    choices.getValue(key).code + if (portfolio.positions.none { it.product_id == key }) " · 已清仓" else ""
+                }, onSelect)
+            }
         }
         item {
             LedgerCard {
@@ -59,7 +59,7 @@ internal fun VerifyPage(
                 val amount = position.metrics
                 NumberText(formatAmount(amount.market_value_cny, hidden, "CNY"), NumericTextStyles.Amount)
                 ValueRow("原币市值", formatAmount(amount.market_value, hidden, position.currency))
-                ValueRow("未实现盈亏", formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true), pnlColor(amount.unrealized_cny))
+                ValueRow("未实现盈亏", formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true), if (hidden) androidx.compose.ui.graphics.Color.Unspecified else pnlColor(amount.unrealized_cny))
                 HistoryAmounts(amount, hidden)
                 if (active != null && closed != null) {
                     Badge("已清仓", colors.info, colors.infoBg)
@@ -70,7 +70,7 @@ internal fun VerifyPage(
                     LedgerTextButton(onClick = { onEdit(Editor(kind, position.product_id, position.accounts.first().account_id)) }) {
                         AppIcon(VestioIcon.Plus, tier = IconTier.Xs, strokeWidth = 2.1f)
                         Spacer(Modifier.width(4.dp))
-                        Text("记录该标的")
+                        Text(if (position.kind == AssetKind.money) "更新余额" else "记录该标的")
                     }
                 }
             }
@@ -80,7 +80,8 @@ internal fun VerifyPage(
         items(history.take(limit.intValue), key = { "history-${it.first.id}" }) { (trade, account) ->
             LedgerCard {
                 SectionTitle("${trade.input.kind.label} · ${trade.input.date} · ${trade.currency}")
-                Meta("${account.platform} / ${account.account_name} · 账本 ${account.ledger_id}")
+                val ledgerSuffix = if (showLedgerName) " · ${ledgerNames[account.ledger_id] ?: "账本"}" else ""
+                Meta("${account.platform} / ${account.account_name}$ledgerSuffix")
                 trade.historyFields(hidden).forEach { (label, value) -> ValueRow(label, value) }
             }
         }
@@ -104,15 +105,15 @@ internal fun VerifyPage(
                 }
                 ValueRow("原币市值", formatAmount(amount.market_value, hidden, currency))
                 ValueRow("人民币市值", formatAmount(amount.market_value_cny, hidden, "CNY"))
-                ValueRow("未实现盈亏 · 原币", formatAmount(amount.unrealized, hidden, currency, signed = true), pnlColor(amount.unrealized))
-                ValueRow("未实现盈亏 · 人民币", formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true), pnlColor(amount.unrealized_cny))
-                ValueRow("已实现盈亏 · 原币", formatAmount(amount.realized, hidden, currency, signed = true), pnlColor(amount.realized))
-                ValueRow("已实现盈亏 · 人民币", formatAmount(amount.realized_cny, hidden, "CNY", signed = true), pnlColor(amount.realized_cny))
+                ValueRow("未实现盈亏 · 原币", formatAmount(amount.unrealized, hidden, currency, signed = true), if (hidden) androidx.compose.ui.graphics.Color.Unspecified else pnlColor(amount.unrealized))
+                ValueRow("未实现盈亏 · 人民币", formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true), if (hidden) androidx.compose.ui.graphics.Color.Unspecified else pnlColor(amount.unrealized_cny))
+                ValueRow("已实现盈亏 · 原币", formatAmount(amount.realized, hidden, currency, signed = true), if (hidden) androidx.compose.ui.graphics.Color.Unspecified else pnlColor(amount.realized))
+                ValueRow("已实现盈亏 · 人民币", formatAmount(amount.realized_cny, hidden, "CNY", signed = true), if (hidden) androidx.compose.ui.graphics.Color.Unspecified else pnlColor(amount.realized_cny))
                 if (currency != "CNY") {
                     ValueRow("净分红 · 原币", formatAmount(amount.dividends, hidden, currency))
                 }
                 ValueRow("净分红 · 人民币", formatAmount(amount.dividends_cny, hidden, "CNY"))
-                ValueRow("总盈亏 · 人民币", formatAmount(amount.total_pnl_cny, hidden, "CNY", signed = true), pnlColor(amount.total_pnl_cny))
+                ValueRow("总盈亏 · 人民币", formatAmount(amount.total_pnl_cny, hidden, "CNY", signed = true), if (hidden) androidx.compose.ui.graphics.Color.Unspecified else pnlColor(amount.total_pnl_cny))
                 if (position.kind == AssetKind.money) {
                     ValueRow("最近平台校对", account.valuation.business_date ?: "待校对")
                     ValueRow("累计收益", formatAmount(account.money_income, hidden, currency))
@@ -123,7 +124,7 @@ internal fun VerifyPage(
                 }
                 if (account.lots.isNotEmpty()) {
                     var showLots by rememberSaveable(account.account_id) { mutableStateOf(true) }
-                    val chevronAngle by animateFloatAsState(if (showLots) 180f else 0f, label = "LotsChevron")
+                    val chevronAngle by animateFloatAsState(if (showLots) 180f else 0f, animationSpec = VestioMotion.switch(), label = "LotsChevron")
                     LedgerTextButton(onClick = { showLots = !showLots }) {
                         AppIcon(
                             VestioIcon.ChevronDown,
@@ -135,8 +136,8 @@ internal fun VerifyPage(
                     }
                     AnimatedVisibility(
                         visible = showLots,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
+                        enter = VestioMotion.expand,
+                        exit = VestioMotion.collapse
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             account.lots.forEach { lot ->

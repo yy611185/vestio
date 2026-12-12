@@ -7,18 +7,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -57,6 +51,7 @@ import java.util.Locale
 
 private enum class Page(val title: String, val label: String, val icon: VestioIcon) {
     Assets("资产总览", "资产", VestioIcon.Overview),
+    Analysis("收益分析", "分析", VestioIcon.Analysis),
     Verify("标的核对", "核对", VestioIcon.Verify),
     Trades("交易历史", "历史", VestioIcon.History),
     Funds("资金与对账", "资金", VestioIcon.Funds),
@@ -74,6 +69,21 @@ private data class LedgerScreenData(
 )
 
 private enum class Setup { Account, Product, Ledger, Invite }
+
+@Composable
+internal fun RefreshIcon(spinning: Boolean) {
+    val angle = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(spinning) {
+        if (spinning) {
+            angle.animateTo(360f, infiniteRepeatable(tween(760, easing = LinearEasing)))
+        } else if (angle.value > 0f) {
+            angle.animateTo(360f, VestioMotion.reveal())
+            angle.snapTo(0f)
+        }
+    }
+    val modifier = Modifier.graphicsLayer { rotationZ = angle.value }
+    AppIcon(VestioIcon.Refresh, tier = IconTier.Sm, modifier = modifier)
+}
 
 @Composable
 fun LedgerApp(
@@ -196,13 +206,6 @@ fun LedgerApp(
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 val spinning = loading || valuing
-                val spinTransition = rememberInfiniteTransition(label = "TopRefreshSpin")
-                val refreshAngle by spinTransition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec = infiniteRepeatable(tween(760, easing = LinearEasing), RepeatMode.Restart),
-                    label = "TopRefreshAngle"
-                )
                 Surface(color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.statusBarsPadding()) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -217,7 +220,8 @@ fun LedgerApp(
                                 Spacer(Modifier.width(6.dp))
                                 Text(context.name + if (canRecord) "" else " · 只读")
                                 Spacer(Modifier.width(4.dp))
-                                AppIcon(VestioIcon.ChevronDown, tier = IconTier.Xs)
+                                val arrow = animateFloatAsState(if (switching) 180f else 0f, VestioMotion.switch(), label = "LedgerArrow")
+                                AppIcon(VestioIcon.ChevronDown, tier = IconTier.Xs, modifier = Modifier.graphicsLayer { rotationZ = arrow.value })
                             }
                         }
                         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -247,33 +251,29 @@ fun LedgerApp(
                                 Text("新增")
                             }
                             LedgerTextButton(onClick = { revision++ }, enabled = !loading && !operation.busy) {
-                                AppIcon(
-                                    VestioIcon.Refresh,
-                                    tier = IconTier.Sm,
-                                    modifier = if (spinning) Modifier.graphicsLayer { rotationZ = refreshAngle } else Modifier
-                                )
+                                RefreshIcon(spinning)
                                 Spacer(Modifier.width(4.dp))
                                 Text("刷新")
                             }
                         }
                         AnimatedVisibility(
                             visible = loading || operation.busy || valuing,
-                            enter = expandVertically() + fadeIn(tween(140)),
-                            exit = shrinkVertically() + fadeOut(tween(140))
+                            enter = VestioMotion.expand,
+                            exit = VestioMotion.collapse
                         ) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
                         AnimatedVisibility(
                             visible = loadError != null,
-                            enter = expandVertically() + fadeIn(tween(160)),
-                            exit = shrinkVertically() + fadeOut(tween(120))
+                            enter = VestioMotion.expand,
+                            exit = VestioMotion.collapse
                         ) {
                             loadError?.let { StatusBanner(it, Modifier.padding(horizontal = 16.dp), warn = true) }
                         }
                         AnimatedVisibility(
                             visible = data != null && !canRecord,
-                            enter = expandVertically() + fadeIn(tween(160)),
-                            exit = shrinkVertically() + fadeOut(tween(120))
+                            enter = VestioMotion.expand,
+                            exit = VestioMotion.collapse
                         ) {
                             StatusBanner(
                                 if (context.ledgerId == null) "家庭汇总为只读，包含你和家人共享的账本。"
@@ -290,7 +290,7 @@ fun LedgerApp(
                         val selected = destination == page
                         val iconScale by animateFloatAsState(
                             targetValue = if (selected) 1.08f else 1.0f,
-                            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                            animationSpec = VestioMotion.reveal(),
                             label = "NavIconScale"
                         )
                         NavigationBarItem(
@@ -313,12 +313,16 @@ fun LedgerApp(
                 }
             },
             floatingActionButton = {
-                if (!compact && showAdd) ExtendedFloatingActionButton(
-                    shape = MaterialTheme.shapes.small,
-                    text = { Text("新增") }, icon = { AppIcon(VestioIcon.Plus, tier = IconTier.Lg, strokeWidth = 2.1f) },
-                    onClick = { adding = true }, containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                androidx.compose.animation.AnimatedVisibility(!compact && showAdd,
+                    enter = fadeIn(VestioMotion.reveal()) + androidx.compose.animation.scaleIn(VestioMotion.reveal(), .94f),
+                    exit = fadeOut(VestioMotion.dismiss())) {
+                    ExtendedFloatingActionButton(
+                        shape = MaterialTheme.shapes.small,
+                        text = { Text("新增") }, icon = { AppIcon(VestioIcon.Plus, tier = IconTier.Lg, strokeWidth = 2.1f) },
+                        onClick = { if (showAdd) adding = true }, containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
             }
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
@@ -328,25 +332,30 @@ fun LedgerApp(
                         targetState = context.ledgerId to page,
                         transitionSpec = {
                             if (initialState.first != targetState.first) {
-                                fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                                fadeIn(VestioMotion.reveal()) togetherWith fadeOut(VestioMotion.dismiss())
                             } else {
                                 val dir = if (targetState.second.ordinal >= initialState.second.ordinal) 1 else -1
-                                (fadeIn(tween(180)) + slideInHorizontally(
-                                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                (fadeIn(VestioMotion.reveal()) + slideInHorizontally(
+                                    animationSpec = VestioMotion.reveal()
                                 ) { fullWidth -> dir * (fullWidth / 16) }) togetherWith
-                                    (fadeOut(tween(110)) + slideOutHorizontally(tween(130)) { fullWidth -> -dir * (fullWidth / 20) })
+                                    (fadeOut(VestioMotion.dismiss()) + slideOutHorizontally(VestioMotion.dismiss()) { fullWidth -> -dir * (fullWidth / 20) })
                             }
                         },
                         label = "LedgerPageTransition"
                     ) { (ledgerKey, targetPage) ->
                         key(ledgerKey) {
                             when (targetPage) {
-                                Page.Assets -> AssetsPage(repository, context, data.portfolio, data.accounts, hidden, compact,
+                                Page.Assets -> AssetsPage(context, data.portfolio, data.accounts, hidden, compact,
                                     valuing = valuing, onValue = if (canRecord) ({ valuing = true }) else null,
                                     onHistory = { historyClosed = true; page = Page.Trades }, onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
                                     onAddAccount = { if (ready) setup = Setup.Account }, onRedeem = { if (ready) setup = Setup.Invite })
-                                Page.Verify -> VerifyPage(data.portfolio, data.trades, selectedProduct, hidden, context,
-                                    onSelect = { selectedProduct = it }, onEdit = editTrade)
+                                Page.Analysis -> PerformancePage(repository, context.ledgerId, revision, hidden,
+                                    onPrivacy = { hidden = !hidden }, onError = ::handleFailure)
+                                Page.Verify -> VerifyPage(
+                                    data.portfolio, data.trades, selectedProduct, hidden, context,
+                                    ledgerNames = data.contexts.mapNotNull { c -> c.ledgerId?.let { it to c.name } }.toMap(),
+                                    onSelect = { selectedProduct = it }, onEdit = editTrade
+                                )
                                 Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden,
                                     compact, data.portfolio.closed_positions, initialClosed = historyClosed, onInspect = ::inspect, onEdit = editTrade)
                                 Page.Funds -> key(context) {
@@ -433,7 +442,7 @@ fun LedgerApp(
         }
         val action = setup
         if (action != null && data != null && (canRecord || action in listOf(Setup.Ledger, Setup.Invite))) {
-            SetupDialog(action, operation, ::handleFailure, onDismiss = { setup = null },
+            SetupDialog(action, data.accounts.map { it.platform }.distinct(), operation, ::handleFailure, onDismiss = { setup = null },
                 submit = { values, kind ->
                     when (action) {
                         Setup.Account -> {
@@ -443,8 +452,8 @@ fun LedgerApp(
                         Setup.Product -> {
                             val usStock = kind == AssetKind.us_stock
                             repository.addProduct(context, ProductInput(
-                                if (kind == AssetKind.hk_stock) "HK" else if (usStock) values[2].uppercase(Locale.ROOT) else "FUND",
-                                values[1].uppercase(Locale.ROOT), values[0], kind, if (kind == AssetKind.hk_stock) "HKD" else if (usStock) "USD" else "CNY"))
+                                if (kind == AssetKind.hk_stock) "HK" else if (usStock) values[2].replace(" ", "").uppercase(Locale.ROOT).ifEmpty { "NASDAQ" } else "FUND",
+                                values[1].replace(" ", "").uppercase(Locale.ROOT), values[0], kind, if (kind == AssetKind.hk_stock) "HKD" else if (usStock) "USD" else "CNY"))
                             null
                         }
                         Setup.Ledger -> repository.createLedger(values.single()).let { LedgerContext(it.name, it.id, it.role) }
@@ -468,29 +477,39 @@ fun LedgerApp(
 
 @Composable
 private fun SetupDialog(
-    action: Setup, operation: LedgerOperation, onError: (Exception, (String) -> Unit) -> Unit,
+    action: Setup, knownPlatforms: List<String>, operation: LedgerOperation, onError: (Exception, (String) -> Unit) -> Unit,
     onDismiss: () -> Unit, submit: (List<String>, AssetKind) -> LedgerContext?, onSaved: (LedgerContext?) -> Unit
 ) {
     val (title, labels) = when (action) {
         Setup.Account -> "添加投资账户" to listOf("账户名称", "平台")
-        Setup.Product -> "登记标的" to listOf("名称", "代码", "市场（例如 NASDAQ）")
+        Setup.Product -> "登记标的" to listOf("名称", "代码", "市场（如 NASDAQ）")
         Setup.Ledger -> "创建账本" to listOf("账本名称")
         Setup.Invite -> "填写家人邀请码" to listOf("邀请码")
     }
-    val values = remember(action) { mutableStateListOf(*Array(labels.size) { "" }) }
+    val values = remember(action) {
+        mutableStateListOf(*Array(labels.size) { idx ->
+            if (action == Setup.Product && idx == 2) "NASDAQ" else ""
+        })
+    }
     var kind by remember(action) { mutableStateOf(AssetKind.us_stock) }
     var error by remember(action) { mutableStateOf<String?>(null) }
+    val platformPresets = remember(knownPlatforms) {
+        (knownPlatforms + listOf("长桥证券", "IBKR", "支付宝", "广发基金")).distinct()
+    }
     AlertDialog(onDismissRequest = { if (!operation.busy) onDismiss() }, title = { Text(title) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (action == Setup.Product) {
                 Chips(AssetKind.entries, kind, { it.label }, { kind = it })
-                Meta(if (kind == AssetKind.hk_stock) "HK · HKD · 00700 或 0700.HK"
-                    else if (kind == AssetKind.us_stock) "币种 USD" else "FUND · CNY · 六位基金代码")
+                Meta(if (kind == AssetKind.hk_stock) "自动匹配 HK 市场 · HKD · 如 00700 或 0700.HK"
+                    else if (kind == AssetKind.us_stock) "自动使用 USD 核算 · 默认 NASDAQ" else "自动匹配 FUND 市场 · CNY · 六位基金代码")
             }
             val visible = if (action == Setup.Product && kind != AssetKind.us_stock) labels.take(2) else labels
             visible.forEachIndexed { index, label -> InputField(label, values[index], { values[index] = it }) }
-            error?.let { StatusBanner(it, warn = true) }
-            if (operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (action == Setup.Account) {
+                Meta("常用平台（点击填入）")
+                Chips(platformPresets, values[1], { it }, { values[1] = it })
+            }
+            FormFeedback(error, operation.busy)
         }
     }, confirmButton = {
         PrimaryButton(enabled = !operation.busy, onClick = {
@@ -524,10 +543,10 @@ internal fun PrimaryButton(
     val hovered by interaction.collectIsHoveredAsState()
     val background by animateColorAsState(
         targetValue = if (pressed || hovered) LocalLedgerColors.current.primaryHover else MaterialTheme.colorScheme.primary,
-        animationSpec = tween(140),
+        animationSpec = VestioMotion.micro(),
         label = "PrimaryBtnColor"
     )
-    Button(onClick, modifier, enabled, shape = MaterialTheme.shapes.small, interactionSource = interaction, contentPadding = contentPadding,
+    Button(onClick, modifier.pressFeedback(interaction), enabled, shape = MaterialTheme.shapes.small, interactionSource = interaction, contentPadding = contentPadding,
         colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = MaterialTheme.colorScheme.onPrimary), content = content)
 }
 
@@ -535,7 +554,8 @@ internal fun PrimaryButton(
 internal fun LedgerTextButton(
     onClick: () -> Unit, enabled: Boolean = true, content: @Composable RowScope.() -> Unit
 ) {
-    TextButton(onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
+    val interaction = remember { MutableInteractionSource() }
+    TextButton(onClick, Modifier.pressFeedback(interaction), interactionSource = interaction, enabled = enabled, shape = MaterialTheme.shapes.small,
         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
         content = content)
 }
@@ -586,7 +606,8 @@ internal fun Badge(text: String, ink: Color, background: Color) {
 internal fun <T> Chips(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(options) { option ->
-            FilterChip(selected = selected == option, onClick = { onSelect(option) },
+            val source = remember { MutableInteractionSource() }
+            FilterChip(modifier = Modifier.pressFeedback(source), interactionSource = source, selected = selected == option, onClick = { onSelect(option) },
                 label = { Text(label(option)) }, shape = MaterialTheme.shapes.extraSmall, border = null,
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = MaterialTheme.colorScheme.surface,

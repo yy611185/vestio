@@ -5,10 +5,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -177,8 +173,8 @@ private fun ConnectionDialog(
                 })
                 AnimatedVisibility(
                     visible = register,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = VestioMotion.expand,
+                    exit = VestioMotion.collapse
                 ) {
                     Meta("密码至少 8 位，需包含小写字母和数字。")
                 }
@@ -193,13 +189,12 @@ private fun ConnectionDialog(
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password))
                 AnimatedVisibility(
                     visible = register,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = VestioMotion.expand,
+                    exit = VestioMotion.collapse
                 ) {
                     InputField("邀请码", invite, { invite = it })
                 }
-                error?.let { StatusBanner(it, warn = true) }
-                if (operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                FormFeedback(error, operation.busy)
                 LedgerTextButton(onClick = onDemo, enabled = !operation.busy && !loggingOut) {
                     Text(if (active) "退出登录并切换至离线演示" else "返回离线演示")
                 }

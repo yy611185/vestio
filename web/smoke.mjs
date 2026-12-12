@@ -7,6 +7,15 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { runValuation, valuationAlerts } from './valuation.ts'
 import Decimal from 'decimal.js'
+import { normalizeDecimal, exactPattern } from './format.ts'
+
+const precise = '123,456,789,012,345,678,901,234,567,890.123456789012345678901234'
+assert.equal(normalizeDecimal(precise), precise.replaceAll(',', ''))
+assert.equal(normalizeDecimal('-1，234，567.80'), '-1234567.80')
+assert.equal(normalizeDecimal('1 234'), '1234')
+for (const bad of ['12,34', '1 2', '1.234,56', '1,234 567', ',', precise + '5']) {
+  assert.doesNotMatch(normalizeDecimal(bad), new RegExp('^' + exactPattern + '$'))
+}
 import { makeClient, ledgerPath, query } from './api.ts'
 
 const backend = fileURLToPath(new URL('../backend/', import.meta.url))

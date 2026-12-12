@@ -2,8 +2,6 @@ package com.example.myapplication.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,7 +53,7 @@ internal fun TradesPage(
         }
         AnimatedContent(
             targetState = showClosed,
-            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+            transitionSpec = { fadeIn(VestioMotion.switch()) togetherWith fadeOut(VestioMotion.dismiss()) },
             label = "TradesScopeSwitch"
         ) { closedMode ->
             if (closedMode) {
@@ -75,20 +73,44 @@ internal fun TradesPage(
                                     filter = TradeFilter.All
                                     productId = p.product_id
                                     showClosed = false
-                                }) { Text("查看该标的交易") }
-                                LedgerTextButton(onClick = { onInspect(p.product_id) }) { Text("核对详情") }
+                                }) { Text("筛选交易") }
+                                LedgerTextButton(onClick = { onInspect(p.product_id) }) { Text("查看详情") }
                             }
                         }
                     }
                 }
             } else {
-                TradeList(visible, context, hidden, bottomPadding, accountNames, productNames, onInspect, onEdit) {
-                    Chips(TradeFilter.entries, filter, { it.label }, { filter = it })
-                    Chips(listOf(null) + accounts.map { it.id }, accountId, { accountNames[it] ?: "全部账户" }, { accountId = it })
-                    val ids = trades.map { it.input.product_id }.distinct().sortedByDescending { it == productId }
-                    Chips(listOf(null) + ids, productId, { id ->
-                        productNames[id]?.let { "${it.name} · ${it.code}" } ?: "全部标的"
-                    }, { productId = it })
+                val hasFilter = filter != TradeFilter.All || accountId != null || productId != null
+                val ids = trades.map { it.input.product_id }.distinct().sortedByDescending { it == productId }
+                TradeList(visible, context, hidden, bottomPadding, accountNames, productNames, hasFilter,
+                    onResetFilters = { filter = TradeFilter.All; accountId = null; productId = null },
+                    onInspect = onInspect, onEdit = onEdit) {
+                    if (trades.isNotEmpty()) {
+                        Chips(TradeFilter.entries, filter, { it.label }, {
+                            filter = if (it != TradeFilter.All && it == filter) TradeFilter.All else it
+                        })
+                        if (accounts.size > 1) {
+                            Chips(listOf(null) + accounts.map { it.id }, accountId, { accountNames[it] ?: "全部账户" }, {
+                                accountId = if (it != null && it == accountId) null else it
+                            })
+                        }
+                        if (ids.size > 1) {
+                            Chips(listOf(null) + ids, productId, { id ->
+                                productNames[id]?.let { "${it.name} · ${it.code}" } ?: "全部标的"
+                            }, {
+                                productId = if (it != null && it == productId) null else it
+                            })
+                        }
+                        if (hasFilter) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Meta("筛选结果共 ${visible.size} 笔")
+                                LedgerTextButton(onClick = { filter = TradeFilter.All; accountId = null; productId = null }) {
+                                    Text("重置筛选")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -98,21 +120,28 @@ internal fun TradesPage(
 @Composable
 internal fun HistoryAmounts(amount: Metrics, hidden: Boolean) {
     ValueRow("已实现盈亏", formatAmount(amount.realized_cny, hidden, "CNY", signed = true), if (hidden) Color.Unspecified else pnlColor(amount.realized_cny))
-    ValueRow("累计净分红", formatAmount(amount.dividends_cny, hidden, "CNY", signed = true))
+    ValueRow("累计净分红", formatAmount(amount.dividends_cny, hidden, "CNY", signed = false))
     ValueRow("总盈亏", formatAmount(amount.total_pnl_cny, hidden, "CNY", signed = true), if (hidden) Color.Unspecified else pnlColor(amount.total_pnl_cny))
 }
 
 @Composable
 private fun TradeList(
     visible: List<Trade>, context: LedgerContext, hidden: Boolean, bottomPadding: androidx.compose.ui.unit.Dp,
-    accountNames: Map<Int, String>, productNames: Map<Int, Product>, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
+    accountNames: Map<Int, String>, productNames: Map<Int, Product>, hasFilter: Boolean,
+    onResetFilters: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
     filters: @Composable () -> Unit
 ) {
     val colors = LocalLedgerColors.current
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Column { filters() } }
-        if (visible.isEmpty()) item { LedgerCard { Text("此筛选范围内暂无交易") } }
+        if (visible.isEmpty()) item {
+            LedgerCard {
+                Text(if (hasFilter) "没有符合筛选条件的交易" else "还没有交易记录")
+                if (hasFilter) LedgerTextButton(onClick = onResetFilters) { Text("重置筛选") }
+                else if (context.permits(LedgerAction.Record)) PrimaryButton(onClick = { onEdit(Editor()) }) { Text("记一笔") }
+            }
+        }
         items(visible, key = { it.id }) { trade ->
             val input = trade.input
             val product = productNames[input.product_id]
@@ -120,9 +149,7 @@ private fun TradeList(
             val longNote = note.length > 36
             var expanded by rememberSaveable(note) { mutableStateOf(false) }
             LedgerCard(
-                Modifier
-                    .animateItem()
-                    .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+                if (longNote) Modifier.animateContentSize(VestioMotion.reveal()) else Modifier
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {

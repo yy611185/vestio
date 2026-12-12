@@ -60,6 +60,20 @@ export function query(values: Record<string, string | number | undefined>) {
 }
 export const ledgerPath = (id: number) => '/ledgers/' + id
 type ValidationIssue = { loc?: (string | number)[]; msg?: string }
+const fieldLabels: Record<string, string> = {
+  username: '用户名', password: '密码', current_password: '当前密码', new_password: '新密码',
+  invite: '邀请码', name: '名称', platform: '平台', kind: '类型', market: '证券市场',
+  code: '代码', currency: '币种', account_id: '投资账户', target_id: '转入账户', product_id: '标的',
+  date: '业务日期', quantity: '份额', price: '成交单价', amount: '金额', fee: '费用',
+  ratio: '拆股倍数', balance: '平台余额', income: '收益', actual: '对账单数值',
+  received: '实际到账', target_currency: '到账币种', note: '备注',
+}
+const formatIssue = (issue: ValidationIssue) => {
+  const path = (issue.loc ?? []).slice(1).map(part => fieldLabels[String(part)] ?? String(part)).join(' / ')
+  const raw = issue.msg?.replace(/^Value error, /, '') ?? ''
+  const msg = raw === 'Field required' ? '请填写此项' : raw
+  return [path, msg].filter(Boolean).join('：')
+}
 
 export function makeClient(token?: string, onUnauthorized?: () => void, base = import.meta.env?.VITE_API_BASE || '/api/v1') {
   async function send(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
@@ -74,7 +88,7 @@ export function makeClient(token?: string, onUnauthorized?: () => void, base = i
       const payload = await response.json().catch(() => null)
       const detail = payload?.detail
       const message = typeof detail === 'string' ? detail : Array.isArray(detail)
-        ? detail.map((issue: ValidationIssue) => [issue.loc?.slice(1).join(' / '), issue.msg?.replace(/^Value error, /, '')].filter(Boolean).join('：')).join('；')
+        ? detail.map(formatIssue).join('；')
         : ({ 401: '请重新登录', 403: '没有操作权限', 404: '找不到记录', 409: '记录冲突，请刷新', 422: '请检查输入', 429: '操作频繁，请稍后重试' } as Record<number, string>)[response.status] ?? '请求失败（' + response.status + '）'
       throw new ApiError(response.status, message, detail)
     }

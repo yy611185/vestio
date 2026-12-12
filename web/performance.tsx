@@ -1,10 +1,10 @@
-import { AnimatePresence, motion } from 'motion/react'
-import { useState } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Client, AssetKind } from './api'
-import { assetLabels, Exact, numberText } from './format'
+import { assetLabels, Exact, money, numberText, sign } from './format'
 import { useResource } from './pages'
-import { AppIcon } from './icons'
-import { EASE_EXIT, EASE_QUINT, Segmented } from './motion-primitives'
+import { Metrics } from './portfolio'
+import { QuietSkeleton, Segmented, TRANSITION_DATA, TRANSITION_SWITCH } from './motion-primitives'
 
 type Value = string | null
 type Period = { date: string; gain: Value; dividend: Value; fx: Value; stale?: boolean }
@@ -17,94 +17,284 @@ type Report = {
 }
 const percent = (v: Value) => v == null ? '—' : new Exact(v).times(100).toFixed(2) + '%'
 const amount = (v: Value) => numberText(v, false, 2)
+const signedCell = (v: Value) => {
+  const dir = sign(v)
+  return <span className={dir > 0 ? 'gain' : dir < 0 ? 'loss' : ''}>{amount(v)}</span>
+}
+
+function plot(days: Day[], field: 'assets' | 'pnl') {
+  const start = days.findIndex(day => day[field] != null)
+  if (start < 0) return null
+  const span = days.slice(start)
+  const values = span.map(d => d[field] == null ? null : new Exact(d[field]))
+  const valid = values.filter(v => v != null)
+  const low = valid.reduce((a, b) => a.lt(b) ? a : b)
+  const high = valid.reduce((a, b) => a.gt(b) ? a : b)
+  const points = values.map((v, i) => v == null ? null : [
+    values.length === 1 ? 250 : i * 500 / (values.length - 1),
+    low.eq(high) ? 64 : high.minus(v).div(high.minus(low)).times(114).toNumber() + 8
+  ] as [number, number])
+  const path = points.map((p, i) => p ? (points[i - 1] ? 'L' : 'M') + p[0].toFixed(2) + ' ' + p[1].toFixed(2) : '').join(' ')
+
+  // Build continuous area segments respecting null gaps.
+  const areas: string[] = []
+  let seg: [number, number][] = []
+  const flush = () => {
+    if (seg.length >= 2) {
+      const line = seg.map((pt, idx) => (idx === 0 ? 'M' : 'L') + pt[0].toFixed(2) + ' ' + pt[1].toFixed(2)).join(' ')
+      areas.push(`${line} L${seg[seg.length - 1][0].toFixed(2)} 124 L${seg[0][0].toFixed(2)} 124 Z`)
+    }
+    seg = []
+  }
+  for (const pt of points) {
+    if (pt) seg.push(pt)
+    else flush()
+  }
+  flush()
+
+  const dots = points.map((p, i) => p && !points[i - 1] && !points[i + 1] &&
+    <circle key={i} cx={p[0]} cy={p[1]} r="3.5" fill="currentColor" />)
+  return { span, points, path, areaPath: areas.join(' '), dots, count: valid.length, low, high }
+}
 
 function Curve({ days, field, title }: { days: Day[]; field: 'assets' | 'pnl'; title: string }) {
+  const chart = useMemo(() => plot(days, field), [days, field])
   const [cursor, setCursor] = useState<number>()
-  const selected = days[cursor ?? days.length - 1] ?? days.at(-1)!
-  const values = days.map(d => d[field] == null ? null : new Exact(d[field]))
-  const valid = values.filter(v => v != null)
-  if (!valid.length) return <p>{title} · 待估值</p>
-  const low = valid.reduce((a,b) => a.lt(b) ? a : b)
-  const high = valid.reduce((a,b) => a.gt(b) ? a : b)
-  const points = values.map((v,i) => v == null ? null : [
-    values.length === 1 ? 250 : i * 500 / (values.length - 1),
-    low.eq(high) ? 64 : high.minus(v).div(high.minus(low)).times(116).toNumber() + 6
-  ])
-  return <div>
-    <div className="split"><b>{title}</b><strong>¥ {amount(selected[field])}</strong></div>
-    <small>{selected.date} {selected.stale && '· 沿用前值'}</small>
-    <svg viewBox="-5 0 510 130" role="img" aria-label={title} onPointerLeave={() => setCursor(undefined)}
-      onPointerMove={e => {
-        const rect = e.currentTarget.getBoundingClientRect()
-        setCursor(Math.round(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * (days.length-1)))
-      }}>
-      {[6,64,122].map(y => <path key={y} d={`M0 ${y}h500`} stroke="currentColor" opacity=".12"/>)}
-      <path fill="none" stroke="currentColor" strokeWidth="2.5" d={points.map((p,i) =>
-        p ? (points[i-1] ? 'L' : 'M') + p.join(' ') : '').join(' ')}/>
-      {points.map((p,i) => p && (cursor === i || (!points[i-1] && !points[i+1])) &&
-        <circle key={i} cx={p[0]} cy={p[1]} r="4" fill="currentColor"/>)}
-    </svg>
-    <div className="split"><small>{days[0].date} — {days.at(-1)!.date}</small>
-      <small>{amount(low.toString())} 至 {amount(high.toString())}</small></div>
+  const gradientId = useId().replace(/:/g, '')
+  const reduced = useReducedMotion()
+  const scrub = useRef<{ id: number; startX: number; startY: number; locked: boolean } | null>(null)
+  const span = chart?.span ?? days
+  const last = span.length - 1
+  const index = Math.min(cursor ?? last, last)
+  const selected = span[index]
+  const point = chart?.points[index]
+  const active = cursor !== undefined
+
+  const indexAtClientX = (el: SVGSVGElement, clientX: number) => {
+    const rect = el.getBoundingClientRect()
+    if (!rect.width) return last
+    const x = (clientX - rect.left) / rect.width * 510 - 5
+    return Math.round(Math.max(0, Math.min(1, x / 500)) * last)
+  }
+
+  return <div className="trend">
+    <h2>{title}</h2>
+    <div className="split">
+      <strong>{selected[field] == null ? '待估值' : money(selected[field], false)}</strong>
+      <small>{selected.date} {selected.stale && '· 沿用前值'}</small>
+    </div>
+    {!chart ? <p className="muted">暂无完整估值，请核对行情和汇率。</p>
+      : chart.count === 1 ? <p className="muted">仅 {span[0].date} 有估值，至少需要两天数据才能绘制曲线。</p>
+      : <>
+        <svg viewBox="-5 0 510 130" role="slider" tabIndex={0} aria-label={title}
+          aria-valuemin={0} aria-valuemax={last} aria-valuenow={index}
+          aria-valuetext={selected.date + ' ' + money(selected[field], false)}
+          onKeyDown={e => {
+            const keys: Record<string, number> = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: last }
+            if (e.key in keys) {
+              e.preventDefault()
+              setCursor(Math.max(0, Math.min(last, keys[e.key])))
+            }
+          }}
+          onBlur={() => setCursor(undefined)}
+          onPointerDown={e => {
+            scrub.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, locked: e.pointerType === 'mouse' }
+            setCursor(indexAtClientX(e.currentTarget, e.clientX))
+          }}
+          onPointerMove={e => {
+            const s = scrub.current
+            if (s && s.id === e.pointerId) {
+              if (!s.locked) {
+                const dx = Math.abs(e.clientX - s.startX)
+                const dy = Math.abs(e.clientY - s.startY)
+                if (dx > 6 && dx > dy) {
+                  s.locked = true
+                  try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
+                } else if (dy > 8 && dy > dx) {
+                  scrub.current = null
+                  setCursor(undefined)
+                  return
+                }
+              }
+              setCursor(indexAtClientX(e.currentTarget, e.clientX))
+              return
+            }
+            if (e.pointerType === 'mouse') {
+              setCursor(indexAtClientX(e.currentTarget, e.clientX))
+            }
+          }}
+          onPointerUp={e => {
+            if (scrub.current?.id === e.pointerId) {
+              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                try { e.currentTarget.releasePointerCapture(e.pointerId) } catch {}
+              }
+              scrub.current = null
+              if (e.pointerType !== 'mouse') setCursor(undefined)
+            }
+          }}
+          onPointerCancel={e => {
+            if (scrub.current?.id === e.pointerId) {
+              scrub.current = null
+              setCursor(undefined)
+            }
+          }}
+          onPointerLeave={e => {
+            if (!scrub.current || e.pointerType === 'mouse') {
+              scrub.current = null
+              setCursor(undefined)
+            }
+          }}>
+          <defs>
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="currentColor" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {[8, 65, 122].map(y => (
+            <path key={y} d={`M0 ${y}h500`} stroke="currentColor" strokeDasharray="2 3" opacity=".14" />
+          ))}
+          {chart.areaPath && (
+            <motion.path
+              key={'area:' + chart.areaPath}
+              d={chart.areaPath}
+              fill={`url(#${gradientId})`}
+              initial={reduced ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.24, ease: TRANSITION_DATA.ease }}
+            />
+          )}
+          <motion.path
+            key={'line:' + chart.path}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d={chart.path}
+            initial={reduced ? false : { pathLength: 0 }}
+            animate={{ pathLength: 1 }}
+            transition={TRANSITION_DATA}
+          />
+          {chart.dots}
+          {active && point && (
+            <line
+              x1={point[0]}
+              y1={4}
+              x2={point[0]}
+              y2={125}
+              stroke="currentColor"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+              opacity=".42"
+            />
+          )}
+          {point && active && (
+            <circle cx={point[0]} cy={point[1]} r="9" fill="currentColor" opacity=".18" />
+          )}
+          {point && (
+            <circle
+              cx={point[0]}
+              cy={point[1]}
+              r={active ? 4.2 : 3.5}
+              fill="currentColor"
+              stroke="var(--surface)"
+              strokeWidth={active ? 1.6 : 1.2}
+            />
+          )}
+        </svg>
+        <div className="split"><small>{span[0].date} — {span[last].date}</small>
+          <small>{amount(chart.low.toString())} 至 {amount(chart.high.toString())}</small></div>
+      </>}
+    {chart && chart.count < days.length && <small>{days.length - chart.count} 天缺少估值或汇率，未绘制。</small>}
   </div>
 }
 
 export function Performance({ client, path, version }: { client: Client; path: string; version: number }) {
-  const [open, setOpen] = useState(false)
   const [target, setTarget] = useState('3')
-  const [period, setPeriod] = useState<'days'|'months'|'years'>('months')
+  const [period, setPeriod] = useState<'days' | 'months' | 'years'>('months')
   const [page, setPage] = useState(0)
-  const {data:r, error} = useResource<Report>(client, open && path ? path+'/analysis?benchmark='+target : null, version)
-  const rows = r?.[period].slice().reverse() ?? []
-  return <section className="panel performance">
-    <button type="button" className="collapsible-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <AppIcon name="chevronDown" tier="xs" size={15} className={'chevron' + (open ? ' open' : '')} />
-      <span>{open ? '收起' : '展开'}收益分析</span>
-    </button>
-    <AnimatePresence initial={false}>
-      {open && (
+  const [retry, setRetry] = useState(0)
+  const { data, error } = useResource<Report>(client, path + '/analysis?benchmark=' + target, version + retry)
+  const [cached, setCached] = useState<{ path: string; version: number; report: Report }>()
+
+  useEffect(() => {
+    if (data) setCached({ path, version, report: data })
+  }, [data, path, version])
+
+  const r = data ?? (cached?.path === path && cached.version === version ? cached.report : undefined)
+  const updating = Boolean(r && !data && !error)
+
+  if (error && !r) return <div role="alert" className="actions panel">{error} <button onClick={() => setRetry(n => n + 1)}>重试</button></div>
+  if (!r) return <QuietSkeleton label="正在计算收益…" lines={2} />
+  if (!r.days.length) return <p className="panel empty">暂无历史记录。账本有交易或资金流水后可查看收益分析。</p>
+  const rows = r[period]
+  const end = rows.length - page * 10
+  const allocation = Object.entries(r.allocation)
+  return <div className="performance">
+    <section className="panel">
+      <div className="trends">
+        <Curve days={r.days} field="assets" title="含现金总资产" />
+        <Curve days={r.days} field="pnl" title="累计净盈亏" />
+      </div>
+      <Metrics items={[
+        ['时间加权收益率 (TWR)', <>{percent(r.twr)}<small>剔除出入金影响</small></>],
+        ['年化内部收益率 (XIRR)', <>{percent(r.xirr)}<small>综合资金进出时间</small></>],
+        ['最大回撤', <>{percent(r.drawdown)}<small>高点至低点最大跌幅</small></>],
+        ['累计净分红', money(r.dividend_total, false)],
+        ['累计持仓汇兑', signedCell(r.fx_total)],
+      ]} />
+      <div className={'actions comparison' + (updating ? ' is-updating' : '')}>
+        <label>年化基准 <select value={target} onChange={e => setTarget(e.target.value)}>
+          {[0, 3, 5, 8, 10].map(n => <option key={n} value={n}>{n}%</option>)}</select></label>
+        <span>同期基准 {data ? percent(data.benchmark) : updating ? '计算中…' : '—'}</span><span>超额收益 {data ? percent(data.excess) : '—'}</span>
+        <small>{r.days[0].date} — {r.days.at(-1)!.date}</small>
+      </div>
+      {error && <small className="error">{error} <button type="button" className="link" onClick={() => setRetry(n => n + 1)}>重试</button></small>}
+      <small>收益率按总资产扣除外部资金流计算，含现金汇兑。净盈亏沿用总览口径。缺值或无法计算时显示 —。</small>
+    </section>
+    <div className="analysis-detail">
+      <section className="panel">
+        <div className="split">
+          <h2>收益明细 <small>人民币</small></h2>
+          <Segmented value={period} ariaLabel="统计周期" onChange={k => { setPeriod(k); setPage(0) }}
+            options={[{ value: 'days', label: '按日' }, { value: 'months', label: '按月' }, { value: 'years', label: '按年' }]} />
+        </div>
         <motion.div
-          key="perf-body"
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: 'auto', opacity: 1, transition: { duration: 0.24, ease: EASE_QUINT } }}
-          exit={{ height: 0, opacity: 0, transition: { duration: 0.16, ease: EASE_EXIT } }}
-          style={{ overflow: 'hidden' }}
+          key={period + ':' + page}
+          initial={{ opacity: 0.45 }}
+          animate={{ opacity: 1 }}
+          transition={TRANSITION_SWITCH}
+          style={{ overflowX: 'auto' }}
         >
-          <div style={{ display: 'grid', gap: 12, paddingTop: 6 }}>
-            {!r ? <p>{error ?? '正在计算…'}</p> : !rows.length ? <p>暂无历史记录</p> : <>
-              <div className="trends"><Curve days={r.days} field="assets" title="含现金总资产"/>
-                <Curve days={r.days} field="pnl" title="累计净盈亏"/></div>
-              <div className="actions"><label>年化基准 <select value={target} onChange={e=>setTarget(e.target.value)}>
-                {[0,3,5,8,10].map(n=><option key={n} value={n}>{n}%</option>)}</select></label>
-                <span>同期 {percent(r.benchmark)}</span><span>超额 {percent(r.excess)}</span></div>
-              <div className="actions"><b>TWR {percent(r.twr)}</b><b>XIRR {percent(r.xirr)}</b>
-                <b>最大回撤 {percent(r.drawdown)}</b><span>累计净分红 ¥{amount(r.dividend_total)}</span>
-                <span>累计持仓汇兑 ¥{amount(r.fx_total)}</span></div>
-              <p>收益率按总资产扣除外部资金流计算，含现金汇兑。净盈亏沿用总览口径。缺值或无法计算时显示 —。</p>
-              <h3>当前资产配置 · 人民币</h3>
-              {Object.entries(r.allocation).map(([k,a]) => <div key={k} className="split">
-                <span>{k === 'cash' ? '现金' : assetLabels[k as AssetKind]}</span>
-                <span>{amount(a.value)}　{percent(a.weight)}</span></div>)}
-              <div className="actions">
-                <Segmented
-                  value={period}
-                  onChange={k => { setPeriod(k); setPage(0) }}
-                  options={[
-                    { value: 'days', label: '按日' },
-                    { value: 'months', label: '按月' },
-                    { value: 'years', label: '按年' },
-                  ]}
-                />
-              </div>
-              <div style={{overflowX:'auto'}}><table><thead><tr><th>期间</th><th>净收益</th><th>持仓汇兑</th><th>净分红</th></tr></thead>
-                <tbody>{rows.slice(page*10,page*10+10).map(d=><tr key={d.date}><td>{d.date}{d.stale && ' · 沿用前值'}</td>
-                  <td>{amount(d.gain)}</td><td>{amount(d.fx)}</td><td>{amount(d.dividend)}</td></tr>)}</tbody></table></div>
-              {page>0 && <button onClick={()=>setPage(page-1)}>更新</button>}
-              {rows.length>(page+1)*10 && <button onClick={()=>setPage(page+1)}>更早</button>}
-            </>}
-          </div>
+          <table><thead><tr><th>期间</th><th>净收益</th><th>持仓汇兑</th><th>净分红</th></tr></thead>
+            <tbody>{rows.slice(Math.max(0, end - 10), end).reverse().map(d => <tr key={d.date}>
+              <td>{d.date}{d.stale && <small>沿用前值</small>}</td>
+              <td>{signedCell(d.gain)}</td><td>{signedCell(d.fx)}</td><td>{amount(d.dividend)}</td></tr>)}</tbody></table>
         </motion.div>
-      )}
-    </AnimatePresence>
-  </section>
+        {rows.length > 10 && <div className="split">
+          <button disabled={!page} onClick={() => setPage(page - 1)}>较新</button>
+          <small>{page + 1} / {Math.ceil(rows.length / 10)}</small>
+          <button disabled={end <= 10} onClick={() => setPage(page + 1)}>更早</button>
+        </div>}
+      </section>
+      <section className="panel">
+        <h2>当前资产配置 <small>人民币</small></h2>
+        {!allocation.length && <p className="muted">暂无持仓或现金余额</p>}
+        {allocation.map(([k, a]) => {
+          const width = a.weight == null ? 0 : Math.min(100, Math.max(0, new Exact(a.weight).times(100).toNumber()))
+          return (
+            <div key={k} className="allocation-item">
+              <div className="split">
+                <span>{k === 'cash' ? '现金' : assetLabels[k as AssetKind]}</span>
+                <span>{amount(a.value)}　{percent(a.weight)}</span>
+              </div>
+              <div className="allocation-track" aria-hidden="true">
+                <div className={'allocation-fill ' + k} style={{ width: width.toFixed(2) + '%' }} />
+              </div>
+            </div>
+          )
+        })}
+      </section>
+    </div>
+  </div>
 }

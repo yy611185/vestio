@@ -74,7 +74,7 @@ internal fun SettingsPage(
         }
         AnimatedContent(
             targetState = group,
-            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+            transitionSpec = { fadeIn(VestioMotion.switch()) togetherWith fadeOut(VestioMotion.dismiss()) },
             label = "SettingsGroupContent"
         ) { activeGroup ->
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -149,19 +149,39 @@ internal fun SettingsPage(
             }
         }
     }
+    val androidContext = LocalContext.current
     invite?.let {
-        AlertDialog(onDismissRequest = { invite = null }, title = { Text("邀请码") },
+        var copied by remember(it.invite) { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(copied) {
+            if (copied) {
+                kotlinx.coroutines.delay(1800)
+                copied = false
+            }
+        }
+        AlertDialog(onDismissRequest = { invite = null }, title = { Text("一次性邀请码") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.foundation.text.selection.SelectionContainer { NumberText(it.invite) }
                     Meta("有效期至 ${it.expires.take(16).replace('T', ' ')}")
                     Meta(if (repository is DemoLedgerRepository) "演示邀请码用于体验生成流程。" else "邀请码只可使用一次。")
                 }
-            }, confirmButton = { LedgerTextButton(onClick = { invite = null }) { Text("完成") } })
+            }, confirmButton = {
+                PrimaryButton(onClick = {
+                    val manager = androidContext.getSystemService(android.content.ClipboardManager::class.java)
+                    manager?.setPrimaryClip(android.content.ClipData.newPlainText("invite", it.invite))
+                    copied = manager != null
+                }) {
+                    androidx.compose.animation.Crossfade(copied, animationSpec = VestioMotion.micro(), label = "CopyInvite") { done ->
+                        Text(if (done) "✓ 已复制" else "复制邀请码")
+                    }
+                }
+            }, dismissButton = {
+                LedgerTextButton(onClick = { invite = null }) { Text("完成") }
+            })
     }
     revoke?.let { grant ->
         AlertDialog(onDismissRequest = { if (!operation.busy) revoke = null }, title = { Text("撤销只读授权？") },
-            text = { Text("撤销后，${grant.username} 将无法查看此账本。") },
+            text = { Text("撤销后，${grant.username} 将立即无法查看此账本。") },
             confirmButton = {
                 LedgerTextButton(enabled = !operation.busy, onClick = {
                     operation.run({ repository.revoke(context, grant.user_id) }, {
@@ -169,7 +189,7 @@ internal fun SettingsPage(
                         onChange()
                         notify("已撤销只读授权")
                     }, { onError(it, notify) })
-                }) { Text("撤销授权") }
+                }) { Text("确认撤销", color = MaterialTheme.colorScheme.error) }
             }, dismissButton = { LedgerTextButton(enabled = !operation.busy, onClick = { revoke = null }) { Text("取消") } })
     }
 }
