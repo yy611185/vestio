@@ -155,12 +155,20 @@ class TradeInput(Input):
             raise ValueError("交易类型与提供字段不匹配")
         if self.kind == "opening" and len(fields & {"price", "amount"}) != 1:
             raise ValueError("期初持仓须填写总成本或均价")
+        field_names = {
+            "quantity": "份额",
+            "ratio": "拆股倍数",
+            "price": "成交单价",
+            "amount": "金额",
+            "fee": "费用",
+            "balance": "平台余额",
+        }
         for field in ("quantity", "ratio", "price"):
             if field in fields and values[field] <= 0:
-                raise ValueError(f"{field} 须大于零")
+                raise ValueError(f"{field_names[field]}须大于零")
         for field in ("amount", "fee", "balance"):
             if field in fields and values[field] < 0:
-                raise ValueError(f"{field} 须大于等于零")
+                raise ValueError(f"{field_names[field]}须大于等于零")
         if self.kind in {"dividend", "reinvest"} and self.fee > self.amount:
             raise ValueError("税费不能超过分红")
         return self

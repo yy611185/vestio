@@ -107,7 +107,10 @@ def build(db, ids, benchmark):
             if i == len(days)-1 and prior_value != ZERO:
                 allocation[product.kind] = add(allocation[product.kind], value)
 
+    # Keep pockets separate until conversion, just like cash_summary. A transfer
+    # can leave offsetting balances that both require a missing exchange rate.
     balances = defaultdict(lambda: ZERO)
+    starts = {(b['account_id'], b['currency']): b['start'] for b in cash['balances']}
     money = {}
     income = prior = previous_assets = ZERO
     nav = peak = ONE
@@ -119,12 +122,13 @@ def build(db, ids, benchmark):
                 kind, c, amount = e['kind'], e['currency'], e['amount']
                 if kind == 'stock_transfer':
                     continue
-                if kind in ('withdrawal', 'exchange', 'fee', 'tax'):
+                if kind in ('withdrawal', 'exchange', 'fee', 'tax', 'transfer'):
                     amount = -amount
-                if kind != 'transfer':
-                    balances[c] += amount
+                balances[e['account_id'], c] += amount
                 if kind == 'exchange':
-                    balances[e['target_currency']] += e['received']
+                    balances[e['account_id'], e['target_currency']] += e['received']
+                elif kind == 'transfer':
+                    balances[e['target_id'], c] -= amount
                 converted = convert(amount, rates[c][day]['value'])
                 if kind in ('opening', 'deposit', 'withdrawal'):
                     record_flow(row, converted)
@@ -142,13 +146,14 @@ def build(db, ids, benchmark):
                 delta = e.income if e.income_mode != 'cumulative' else e.income-earned
                 record_flow(row, convert(e.balance-balance-delta, rate))
                 money[key] = e.balance, earned+delta
-            elif e.kind in ('buy', 'sell', 'dividend') and not any(
-                    b['account_id'] == e.account_id and b['currency'] == e.currency and b['start'] <= day
-                    for b in cash['balances']):
+            elif e.kind in ('buy', 'sell', 'dividend'):
+                start_date = starts.get((e.account_id, e.currency))
+                if start_date is not None and day >= start_date:
+                    continue
                 amount = (acquisition_cost(e) if e.kind == 'buy' else
                           e.fee - (e.amount if e.kind == 'dividend' else e.price*e.quantity))
                 record_flow(row, convert(amount, rate))
-        for c, balance in balances.items():
+        for (_, c), balance in balances.items():
             quote = rates[c][day]
             value = convert(balance, quote['value'])
             row['assets'] = add(row['assets'], value)
@@ -184,6 +189,8 @@ def build(db, ids, benchmark):
         result = dict(twr=twr, benchmark=target, excess=difference(twr, target),
                       drawdown=None if nav is None else +drawdown,
                       xirr=None if None in flows else xirr(flows))
+    if allocation.get('cash') == ZERO:
+        del allocation['cash']
     result.update(days=points, months=list(periods(points, 7)), years=list(periods(points, 4)),
                   dividend_total=add(*(r['dividend'] for r in points)),
                   fx_total=add(*(r['fx'] for r in points)),

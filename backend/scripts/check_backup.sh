@@ -16,6 +16,7 @@ cleanup() {
 }
 trap cleanup EXIT
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE TABLE service_heartbeat(service text PRIMARY KEY, completed_at timestamptz);
 CREATE TABLE users(id int);
 CREATE TABLE accounts(id int);
 CREATE TABLE products(id int, currency text);
@@ -31,7 +32,17 @@ dump="$1"
 python3 "$script" drill --backup "$dump"
 head -c 32 /dev/urandom | base64 > "$RESTIC_PASSWORD_FILE"
 restic --no-cache init
-python3 "$script" offsite --backup "$dump"
+OFFSITE_ENABLED=1 python3 - "$script" "$root/daily" <<'PY'
+import runpy
+import sys
+from types import SimpleNamespace
+
+daily = runpy.run_path(sys.argv[1])["daily_tasks"]
+daily(SimpleNamespace(pg_dsn="postgres", out_dir=sys.argv[2], keep_days=1))
+PY
+test "$(psql -X -Atc 'SELECT count(*) FROM service_heartbeat')" = 3
+set -- "$root"/daily/*.dump
+dump="$1"
 restic --no-cache restore latest --target "$root/recovered"
 cmp "$dump" "$root/recovered$dump"
 cmp "$dump.sha256" "$root/recovered$dump.sha256"

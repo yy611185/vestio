@@ -134,3 +134,40 @@ def test_history_correction_and_portfolio_alignment(fx):
     amounts(after["days"][-1], assets=report_after["net_assets_cny"], pnl=report_after["net_pnl_cny"])
     assert Decimal(after["days"][-1]["pnl"]) == Decimal(before["days"][-1]["pnl"]) - Decimal("28")
     assert sum(Decimal(y["gain"]) for y in after["years"]) == Decimal(after["days"][-1]["pnl"])
+
+
+def test_transfer_without_fx_must_not_cancel_unknown_balances(fx):
+    other = fx.add_account("other")
+    post(fx, "transfer", currency="USD", amount="50", target_id=other)
+    assert fx.report()["totals"]["net_assets_cny"] is None
+    for path in (f"/ledgers/{fx.ledger}/analysis", "/family/analysis"):
+        report = check(fx.call("GET", path))
+        assert report["days"][-1]["assets"] is None
+        assert report["allocation"]["cash"] == {"value": None, "weight": None}
+        assert report["twr"] is None
+    fx.quote("FX", "USD", "fx", 2, "7")
+    report = check(fx.ledger_call("GET", "/analysis"))
+    assert report["days"][0]["assets"] is None
+    amounts(report["days"][-1], assets=0, pnl=0)
+    assert report["days"][-1]["stale"]
+    assert report["allocation"] == {}
+
+
+def test_transfer_exchange_trade_and_undo_align_with_portfolio(fx):
+    other = fx.add_account("other")
+    stock = fx.product("us_stock", "AAPL")
+    fx.quote("FX", "USD", "fx", 0, "7")
+    fx.quote("US", "AAPL", "price", 0, "9")
+    post(fx, "deposit", amount="700", day=0)
+    post(fx, "exchange", amount="700", target_currency="USD", received="100")
+    move = post(fx, "transfer", currency="USD", amount="50", target_id=other, day=2)
+    fx.add(stock, "buy", 2, account_id=other, quantity="5", price="8", fee="1")
+    report = check(fx.ledger_call("GET", "/analysis"))
+    amounts(report["days"][-1], assets=728, pnl=28)
+    amounts(report["allocation"]["cash"], value=413)
+    amounts(report, twr="0.04")
+    check(fx.ledger_call("DELETE", f"/funds/{move['id']}", params={"revision": move["recorded_at"]}), 204)
+    report = check(fx.ledger_call("GET", "/analysis"))
+    totals = fx.report()["totals"]
+    amounts(report["days"][-1], assets=totals["net_assets_cny"], pnl=totals["net_pnl_cny"])
+    amounts(report["allocation"]["cash"], value=700)

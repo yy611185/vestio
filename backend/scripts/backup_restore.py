@@ -134,18 +134,23 @@ def backup_postgres(dsn: str, out_dir: Path, keep_days: int = 14) -> dict:
         path.with_suffix(".dump.sha256").write_text(digest + "\n", encoding="ascii")
     finally:
         tmp.unlink(missing_ok=True)
+    pruned = prune_postgres(path, keep_days)
+    return dict(engine="postgresql", backup=str(path.resolve()), sha256=digest,
+                bytes=path.stat().st_size, pruned=pruned)
+
+
+def prune_postgres(path: Path, keep_days: int) -> list[str]:
     pruned = []
     if keep_days > 0:
         cutoff = datetime.now(timezone.utc) - timedelta(days=keep_days)
-        for item in out_dir.glob("ledger_pg_*.dump"):
+        for item in path.parent.glob("ledger_pg_*.dump"):
             if item == path or item.is_symlink() or not re.fullmatch(r"ledger_pg_\d{8}T\d{6}(?:\d{6})?Z\.dump", item.name):
                 continue
             if item.stat().st_mtime < cutoff.timestamp():
                 item.unlink()
                 item.with_suffix(".dump.sha256").unlink(missing_ok=True)
                 pruned.append(item.name)
-    return dict(engine="postgresql", backup=str(path.resolve()), sha256=digest,
-                bytes=path.stat().st_size, pruned=pruned)
+    return pruned
 
 
 def restore_postgres(backup_path: Path, dsn: str) -> dict:
@@ -209,19 +214,27 @@ def heartbeat(dsn, service):
 
 
 def daily_tasks(args):
-    result = backup_postgres(args.pg_dsn, Path(args.out_dir), args.keep_days)
+    # A readable archive directory alone does not guarantee a usable restore.
+    result = backup_postgres(args.pg_dsn, Path(args.out_dir), keep_days=0)
     print(json.dumps(result), flush=True)
     path = Path(result["backup"])
     tasks = {"backup": None, "drill": drill_postgres}
     if os.getenv("OFFSITE_ENABLED") == "1":
         tasks["offsite"] = offsite
+    restored = False
     for service, action in tasks.items():
         try:
             if action:
                 action(path)
+                if service == "drill":
+                    restored = True
             heartbeat(args.pg_dsn, service)
         except Exception:
             logging.exception("backup service failed: %s", service)
+    if restored:
+        pruned = prune_postgres(path, args.keep_days)
+        if pruned:
+            print(json.dumps({"pruned": pruned}), flush=True)
 
 
 def main() -> None:
