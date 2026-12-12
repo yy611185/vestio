@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ApiError, type Client, type Product, type TradeKind } from './api'
 import { assetLabels, errorText, tradeLabels } from './format'
+import { Banner, Collapsible } from './motion-primitives'
 
 type Preview = {
   preview_id?: string
@@ -97,7 +98,7 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
       </label>
     </div>
     {busy && <p role="status">{busy}</p>}
-    {error && <p role="alert" className="banner error">{error}</p>}
+    {error && <Banner tone="error" role="alert">{error}</Banner>}
     {file && <div className="split"><h3>3　核对交易</h3>
       <label><input type="checkbox" role="switch" checked={skip} disabled={!!busy} onChange={e => upload(file, e.target.checked)} />跳过疑似重复行</label>
     </div>}
@@ -106,13 +107,14 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
         {Object.entries({ 总行数: s.total_rows, 有效: s.valid_rows, 提醒: s.warning_rows, 疑似重复: s.duplicate_rows, 错误: s.error_rows, 待导入: s.importable_rows })
           .map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
       </dl>
-      {!!(s.new_account_count + s.new_product_count) && <details open className="subpanel">
-        <summary>将自动新建 {s.new_account_count} 个账户、{s.new_product_count} 个标的</summary>
-        <div className="import-new">
-          {preview.new_accounts.map((a, i) => <p key={i}>账户　{a.platform} · {a.name}</p>)}
-          {preview.new_products.map(p => <p key={p.market + ':' + p.code}>{assetLabels[p.kind]}　{p.name} · {p.market} / {p.code} · {p.currency}</p>)}
-        </div>
-      </details>}
+      {!!(s.new_account_count + s.new_product_count) && (
+        <Collapsible defaultOpen className="subpanel" title={`将自动新建 ${s.new_account_count} 个账户、${s.new_product_count} 个标的`}>
+          <div className="import-new">
+            {preview.new_accounts.map((a, i) => <p key={i}>账户　{a.platform} · {a.name}</p>)}
+            {preview.new_products.map(p => <p key={p.market + ':' + p.code}>{assetLabels[p.kind]}　{p.name} · {p.market} / {p.code} · {p.currency}</p>)}
+          </div>
+        </Collapsible>
+      )}
       <div className="split"><h3>逐行校验</h3><label><input type="checkbox" checked={issues} onChange={e => setIssues(e.target.checked)} />仅看异常行</label></div>
       {!rows.length ? <p className="muted">{s.total_rows ? '没有异常行' : '未找到交易，请在模板第 2 行起填写。'}</p> :
         <div className="import-table"><table><thead><tr><th>行号</th><th>日期 / 账户</th><th>标的 / 交易</th><th>校验结果</th></tr></thead>

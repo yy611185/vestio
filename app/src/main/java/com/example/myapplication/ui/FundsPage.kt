@@ -78,8 +78,8 @@ internal fun FundsPage(repository: LedgerRepository, context: LedgerContext, acc
             }
         }
         if (owner) editor?.let { checking ->
-            item {
-                LedgerCard {
+            item(key = "funds-editor-$checking") {
+                LedgerCard(Modifier.animateItem()) {
                     key(checking) {
                         EntryEditor(active, products, checking, repository.today, hidden, ready, { editor = null }) { key, body ->
                             operation.run({ api.addEntry(requireNotNull(context.ledgerId), checking, key, body) },

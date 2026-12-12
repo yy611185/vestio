@@ -1,5 +1,18 @@
 package com.example.myapplication.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -14,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,8 +78,23 @@ internal fun AssetsPage(
                             LedgerTextButton(onClick = onHistory) { Text("已清仓 ${portfolio.closed_positions.size} 个") }
                         }
                     }
-                    if (onValue != null) LedgerTextButton(onClick = onValue, enabled = !valuing) {
-                        Text(if (valuing) "估值中…" else "估值")
+                    if (onValue != null) {
+                        val spinTransition = rememberInfiniteTransition(label = "ValuationSpin")
+                        val angle by spinTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(tween(760, easing = LinearEasing), RepeatMode.Restart),
+                            label = "ValuationSpinAngle"
+                        )
+                        LedgerTextButton(onClick = onValue, enabled = !valuing) {
+                            AppIcon(
+                                VestioIcon.Refresh,
+                                tier = IconTier.Sm,
+                                modifier = if (valuing) Modifier.graphicsLayer { rotationZ = angle } else Modifier
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (valuing) "估值中…" else "估值")
+                        }
                     }
                 }
                 if (portfolio.positions.isNotEmpty()) {
@@ -91,9 +120,12 @@ internal fun AssetsPage(
         }
         items(visible, key = { it.product_id }) { position ->
             LedgerCard(
-                Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = "核对${position.name}") {
-                    onInspect(position.product_id)
-                }
+                Modifier
+                    .animateItem()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(onClickLabel = "核对${position.name}") {
+                        onInspect(position.product_id)
+                    }
             ) {
                 val colors = LocalLedgerColors.current
                 val first = position.accounts.first()
@@ -182,10 +214,18 @@ private fun Hero(portfolio: Portfolio, hidden: Boolean, compact: Boolean, onPriv
             Text(if (totals.market_value_cny == null) "已估值市值 · CNY" else "总市值 · CNY",
                 color = secondary, style = NumericTextStyles.Body)
             LedgerTextButton(onClick = onPrivacy) {
+                AppIcon(if (hidden) VestioIcon.Eye else VestioIcon.EyeOff, tier = IconTier.Sm)
+                Spacer(Modifier.width(4.dp))
                 Text(if (hidden) "显示金额" else "隐藏金额")
             }
         }
-        NumberText(formatAmount(known, hidden, "CNY"), NumericTextStyles.Hero, MaterialTheme.colorScheme.onSurface)
+        AnimatedContent(
+            targetState = hidden,
+            transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
+            label = "HeroAmountPrivacy"
+        ) { isHidden ->
+            NumberText(formatAmount(known, isHidden, "CNY"), NumericTextStyles.Hero, MaterialTheme.colorScheme.onSurface)
+        }
         val fx = portfolio.usd_cny
         Meta("USD/CNY ${formatAmount(fx.value, false, digits = 4)} · ${fx.business_date ?: "等待参考汇率"}", secondary)
         portfolio.hkd_cny?.let { rate ->
@@ -221,9 +261,17 @@ private fun Hero(portfolio: Portfolio, hidden: Boolean, compact: Boolean, onPriv
             if (hidden) Color.Unspecified else pnlColor(totals.netPnl))
         Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            byKind.filterValues { it.signum() > 0 }.forEach { (kind, value) ->
-                Box(Modifier.fillMaxHeight().weight(value.divide(total, 12, RoundingMode.HALF_UP).toFloat().coerceAtLeast(.00001f))
-                    .background(assetColor(kind, colors)))
+            AssetKind.entries.forEach { kind ->
+                val rawWeight = if (total.signum() <= 0) 0f else
+                    ((byKind[kind] ?: BigDecimal.ZERO).divide(total, 12, RoundingMode.HALF_UP)).toFloat()
+                val animatedWeight by animateFloatAsState(
+                    targetValue = rawWeight,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                    label = "AllocWeight_${kind.name}"
+                )
+                if (animatedWeight > 0.001f) {
+                    Box(Modifier.fillMaxHeight().weight(animatedWeight).background(assetColor(kind, colors)))
+                }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -3,6 +3,25 @@
 package com.example.myapplication.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -17,9 +36,12 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -33,9 +55,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
-private enum class Page(val title: String, val label: String) {
-    Assets("资产总览", "资产"), Verify("标的核对", "核对"),
-    Trades("交易历史", "历史"), Funds("资金与对账", "资金"), Settings("设置", "设置")
+private enum class Page(val title: String, val label: String, val icon: VestioIcon) {
+    Assets("资产总览", "资产", VestioIcon.Overview),
+    Verify("标的核对", "核对", VestioIcon.Verify),
+    Trades("交易历史", "历史", VestioIcon.History),
+    Funds("资金与对账", "资金", VestioIcon.Funds),
+    Settings("设置", "设置", VestioIcon.Settings)
 }
 
 internal data class Editor(val kind: TradeKind = TradeKind.buy, val productId: Int? = null,
@@ -170,55 +195,118 @@ fun LedgerApp(
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
+                val spinning = loading || valuing
+                val spinTransition = rememberInfiniteTransition(label = "TopRefreshSpin")
+                val refreshAngle by spinTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(760, easing = LinearEasing), RepeatMode.Restart),
+                    label = "TopRefreshAngle"
+                )
                 Surface(color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.statusBarsPadding()) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("维序 Vestio", style = MaterialTheme.typography.titleLarge)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                BrandMark(compact = true)
+                                Text("维序 Vestio", style = MaterialTheme.typography.titleLarge)
+                            }
                             FilledTonalButton(shape = MaterialTheme.shapes.small, onClick = { switching = true }, enabled = contexts.isNotEmpty() && !operation.busy) {
-                                Text(context.name + if (canRecord) "  ▾" else " · 只读  ▾")
+                                AppIcon(VestioIcon.Layers, tier = IconTier.Xs)
+                                Spacer(Modifier.width(6.dp))
+                                Text(context.name + if (canRecord) "" else " · 只读")
+                                Spacer(Modifier.width(4.dp))
+                                AppIcon(VestioIcon.ChevronDown, tier = IconTier.Xs)
                             }
                         }
                         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween) {
                             LedgerTextButton(onClick = onConnection, enabled = !operation.busy) {
+                                AppIcon(if (modeLabel.contains("在线")) VestioIcon.Cloud else VestioIcon.CloudOff, tier = IconTier.Sm)
+                                Spacer(Modifier.width(4.dp))
                                 Text(if (compact) modeLabel.take(2) else modeLabel)
                             }
                             LedgerTextButton(onClick = { showAlerts = true }, enabled = data != null) {
+                                AppIcon(VestioIcon.Bell, tier = IconTier.Sm)
+                                Spacer(Modifier.width(4.dp))
                                 Text("提示")
-                                if (visibleAlerts.isNotEmpty()) {
-                                    Spacer(Modifier.width(4.dp))
-                                    val colors = LocalLedgerColors.current
-                                    Badge(visibleAlerts.size.toString(), colors.warn, colors.warnBg)
+                                AnimatedVisibility(visible = visibleAlerts.isNotEmpty()) {
+                                    Row {
+                                        Spacer(Modifier.width(4.dp))
+                                        val colors = LocalLedgerColors.current
+                                        Badge(visibleAlerts.size.toString(), colors.warn, colors.warnBg)
+                                    }
                                 }
                             }
                             if (compact && showAdd) PrimaryButton(
                                 onClick = { adding = true }, contentPadding = PaddingValues(horizontal = 10.dp)
-                            ) { Text("+ 新增") }
-                            LedgerTextButton(onClick = { revision++ }, enabled = !loading && !operation.busy) { Text("刷新") }
+                            ) {
+                                AppIcon(VestioIcon.Plus, tier = IconTier.Sm, strokeWidth = 2.1f)
+                                Spacer(Modifier.width(4.dp))
+                                Text("新增")
+                            }
+                            LedgerTextButton(onClick = { revision++ }, enabled = !loading && !operation.busy) {
+                                AppIcon(
+                                    VestioIcon.Refresh,
+                                    tier = IconTier.Sm,
+                                    modifier = if (spinning) Modifier.graphicsLayer { rotationZ = refreshAngle } else Modifier
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("刷新")
+                            }
                         }
-                        if (loading || operation.busy || valuing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        loadError?.let { StatusBanner(it, Modifier.padding(horizontal = 16.dp), warn = true) }
-                        if (data != null && !canRecord) StatusBanner(
-                            if (context.ledgerId == null) "家庭汇总为只读，包含你和家人共享的账本。"
-                            else "你正在查看家人授权的只读账本。",
-                            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
-                        )
+                        AnimatedVisibility(
+                            visible = loading || operation.busy || valuing,
+                            enter = expandVertically() + fadeIn(tween(140)),
+                            exit = shrinkVertically() + fadeOut(tween(140))
+                        ) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        AnimatedVisibility(
+                            visible = loadError != null,
+                            enter = expandVertically() + fadeIn(tween(160)),
+                            exit = shrinkVertically() + fadeOut(tween(120))
+                        ) {
+                            loadError?.let { StatusBanner(it, Modifier.padding(horizontal = 16.dp), warn = true) }
+                        }
+                        AnimatedVisibility(
+                            visible = data != null && !canRecord,
+                            enter = expandVertically() + fadeIn(tween(160)),
+                            exit = shrinkVertically() + fadeOut(tween(120))
+                        ) {
+                            StatusBanner(
+                                if (context.ledgerId == null) "家庭汇总为只读，包含你和家人共享的账本。"
+                                else "你正在查看家人授权的只读账本。",
+                                Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                            )
+                        }
                     }
                 }
             },
             bottomBar = {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     Page.entries.forEach { destination ->
+                        val selected = destination == page
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 1.0f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                            label = "NavIconScale"
+                        )
                         NavigationBarItem(
-                            selected = destination == page, onClick = { historyClosed = false; page = destination }, enabled = !operation.busy,
+                            selected = selected, onClick = { historyClosed = false; page = destination }, enabled = !operation.busy,
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 indicatorColor = MaterialTheme.colorScheme.primaryContainer
                             ),
-                            icon = { NavigationGlyph(destination.ordinal) },
+                            icon = {
+                                AppIcon(
+                                    destination.icon,
+                                    tier = IconTier.Lg,
+                                    modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                                )
+                            },
                             label = { Text(destination.label) }
                         )
                     }
@@ -227,35 +315,53 @@ fun LedgerApp(
             floatingActionButton = {
                 if (!compact && showAdd) ExtendedFloatingActionButton(
                     shape = MaterialTheme.shapes.small,
-                    text = { Text("新增") }, icon = { Text("+", style = MaterialTheme.typography.titleLarge) },
+                    text = { Text("新增") }, icon = { AppIcon(VestioIcon.Plus, tier = IconTier.Lg, strokeWidth = 2.1f) },
                     onClick = { adding = true }, containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             }
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
-                if (data != null) key(context.ledgerId, page) {
+                if (data != null) {
                     val editTrade: (Editor) -> Unit = { if (ready) editor = it }
-                    when (page) {
-                        Page.Assets -> AssetsPage(repository, context, data.portfolio, data.accounts, hidden, compact,
-                            valuing = valuing, onValue = if (canRecord) ({ valuing = true }) else null,
-                            onHistory = { historyClosed = true; page = Page.Trades }, onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
-                            onAddAccount = { if (ready) setup = Setup.Account }, onRedeem = { if (ready) setup = Setup.Invite })
-                        Page.Verify -> VerifyPage(data.portfolio, data.trades, selectedProduct, hidden, context,
-                            onSelect = { selectedProduct = it }, onEdit = editTrade)
-                        Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden,
-                            compact, data.portfolio.closed_positions, initialClosed = historyClosed, onInspect = ::inspect, onEdit = editTrade)
-                        Page.Funds -> key(context) {
-                            FundsPage(repository, context, data.accounts, data.products, hidden, revision, operation,
-                                ready, ::handleFailure, { notice = it }, { revision++ })
+                    AnimatedContent(
+                        targetState = context.ledgerId to page,
+                        transitionSpec = {
+                            if (initialState.first != targetState.first) {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                            } else {
+                                val dir = if (targetState.second.ordinal >= initialState.second.ordinal) 1 else -1
+                                (fadeIn(tween(180)) + slideInHorizontally(
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                ) { fullWidth -> dir * (fullWidth / 16) }) togetherWith
+                                    (fadeOut(tween(110)) + slideOutHorizontally(tween(130)) { fullWidth -> -dir * (fullWidth / 20) })
+                            }
+                        },
+                        label = "LedgerPageTransition"
+                    ) { (ledgerKey, targetPage) ->
+                        key(ledgerKey) {
+                            when (targetPage) {
+                                Page.Assets -> AssetsPage(repository, context, data.portfolio, data.accounts, hidden, compact,
+                                    valuing = valuing, onValue = if (canRecord) ({ valuing = true }) else null,
+                                    onHistory = { historyClosed = true; page = Page.Trades }, onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
+                                    onAddAccount = { if (ready) setup = Setup.Account }, onRedeem = { if (ready) setup = Setup.Invite })
+                                Page.Verify -> VerifyPage(data.portfolio, data.trades, selectedProduct, hidden, context,
+                                    onSelect = { selectedProduct = it }, onEdit = editTrade)
+                                Page.Trades -> TradesPage(data.trades, data.accounts, data.products, context, hidden,
+                                    compact, data.portfolio.closed_positions, initialClosed = historyClosed, onInspect = ::inspect, onEdit = editTrade)
+                                Page.Funds -> key(context) {
+                                    FundsPage(repository, context, data.accounts, data.products, hidden, revision, operation,
+                                        ready, ::handleFailure, { notice = it }, { revision++ })
+                                }
+                                Page.Settings -> SettingsPage(repository, context, data.contexts, data.accounts, data.grants,
+                                    dark, redUp, hidden, { dark = it }, { redUp = it }, { hidden = it },
+                                    ::switchTo, owner, onChange = { revision++ }, notify = { notice = it },
+                                    operation = operation, ready = ready, onError = ::handleFailure, modeLabel = modeLabel, onExpired = onExpired, onRestoreAlerts = { dismissedAlerts = emptyList(); notice = "提示已恢复" },
+                                    onConnection = onConnection, onCreateLedger = { setup = Setup.Ledger },
+                                    onAddAccount = { setup = Setup.Account }, onAddProduct = { setup = Setup.Product },
+                                    onRedeem = { setup = Setup.Invite })
+                            }
                         }
-                        Page.Settings -> SettingsPage(repository, context, data.contexts, data.accounts, data.grants,
-                            dark, redUp, hidden, { dark = it }, { redUp = it }, { hidden = it },
-                            ::switchTo, owner, onChange = { revision++ }, notify = { notice = it },
-                            operation = operation, ready = ready, onError = ::handleFailure, modeLabel = modeLabel, onExpired = onExpired, onRestoreAlerts = { dismissedAlerts = emptyList(); notice = "提示已恢复" },
-                            onConnection = onConnection, onCreateLedger = { setup = Setup.Ledger },
-                            onAddAccount = { setup = Setup.Account }, onAddProduct = { setup = Setup.Product },
-                            onRedeem = { setup = Setup.Invite })
                     }
                 }
             }
@@ -272,16 +378,28 @@ fun LedgerApp(
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 18.dp)) {
                 SectionTitle("新增")
+                data class AddItem(val label: String, val subtitle: String, val icon: VestioIcon, val act: () -> Unit)
                 listOf(
-                    Triple("记一笔", "记录买入、卖出、分红或货基更新") { editor = Editor() },
-                    Triple("新增标的", "登记美股、港股、基金或货基") { setup = Setup.Product },
-                    Triple("新增账户", "添加券商或基金平台账户") { setup = Setup.Account },
-                    Triple("新增账本", "创建独立的投资账本") { setup = Setup.Ledger }
-                ).forEachIndexed { index, (label, subtitle, act) ->
+                    AddItem("记一笔", "记录买入、卖出、分红或货基更新", VestioIcon.PenLine) { editor = Editor() },
+                    AddItem("新增标的", "登记美股、港股、基金或货基", VestioIcon.Candlestick) { setup = Setup.Product },
+                    AddItem("新增账户", "添加券商或基金平台账户", VestioIcon.Building) { setup = Setup.Account },
+                    AddItem("新增账本", "创建独立的投资账本", VestioIcon.FolderPlus) { setup = Setup.Ledger }
+                ).forEachIndexed { index, item ->
                     ListItem(
-                        headlineContent = { Text(label) },
-                        supportingContent = { Text(subtitle) },
-                        modifier = Modifier.fillMaxWidth().clickable { adding = false; act() },
+                        leadingContent = {
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AppIcon(item.icon, tier = IconTier.Md, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
+                        },
+                        headlineContent = { Text(item.label) },
+                        supportingContent = { Text(item.subtitle) },
+                        modifier = Modifier.fillMaxWidth().clickable { adding = false; item.act() },
                         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface)
                     )
                     if (index < 3) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -385,38 +503,6 @@ private fun SetupDialog(
 }
 
 @Composable
-private fun NavigationGlyph(index: Int) {
-    val color = LocalContentColor.current
-    androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
-        val unit = size.width / 24
-        fun point(x: Int, y: Int) = androidx.compose.ui.geometry.Offset(x * unit, y * unit)
-        fun line(x: Int, y: Int, endX: Int, endY: Int) =
-            drawLine(color, point(x, y), point(endX, endY), 1.8f * unit, androidx.compose.ui.graphics.StrokeCap.Round)
-        fun circle(x: Int, y: Int, radius: Int) =
-            drawCircle(color, radius * unit, point(x, y), style = androidx.compose.ui.graphics.drawscope.Stroke(1.7f * unit))
-        when (index) {
-            0 -> {
-                line(3, 20, 21, 20); line(6, 16, 6, 11); line(12, 16, 12, 5); line(18, 16, 18, 8)
-            }
-            1 -> {
-                circle(10, 10, 6); line(15, 15, 20, 20); line(8, 10, 10, 12); line(10, 12, 13, 8)
-            }
-            2 -> {
-                line(4, 6, 20, 6); line(4, 12, 20, 12); line(4, 18, 15, 18)
-            }
-            3 -> {
-                line(3, 7, 21, 7); line(16, 3, 21, 7)
-                line(3, 17, 21, 17); line(3, 17, 8, 21)
-            }
-            else -> {
-                line(3, 7, 6, 7); circle(9, 7, 3); line(12, 7, 21, 7)
-                line(3, 17, 12, 17); circle(15, 17, 3); line(18, 17, 21, 17)
-            }
-        }
-    }
-}
-
-@Composable
 internal fun SectionTitle(text: String) = Text(text, style = MaterialTheme.typography.titleMedium)
 
 @Composable
@@ -436,7 +522,11 @@ internal fun PrimaryButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
-    val background = if (pressed || hovered) LocalLedgerColors.current.primaryHover else MaterialTheme.colorScheme.primary
+    val background by animateColorAsState(
+        targetValue = if (pressed || hovered) LocalLedgerColors.current.primaryHover else MaterialTheme.colorScheme.primary,
+        animationSpec = tween(140),
+        label = "PrimaryBtnColor"
+    )
     Button(onClick, modifier, enabled, shape = MaterialTheme.shapes.small, interactionSource = interaction, contentPadding = contentPadding,
         colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = MaterialTheme.colorScheme.onPrimary), content = content)
 }
@@ -470,14 +560,16 @@ internal fun StatusBanner(
     Surface(modifier.fillMaxWidth(), color = bg, contentColor = ink, shape = MaterialTheme.shapes.small) {
         Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
             if (warn) Box(Modifier.width(3.dp).fillMaxHeight().background(colors.warnStripe))
-            Text(text, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), style = NumericTextStyles.Body)
+            Spacer(Modifier.width(10.dp))
+            AppIcon(if (warn) VestioIcon.Warn else VestioIcon.Info, tier = IconTier.Sm, tint = ink)
+            Text(text, Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp), style = NumericTextStyles.Body)
             if (onClick != null) TextButton(onClick, shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.textButtonColors(contentColor = ink)) { Text("查看溯源") }
             if (onDismiss != null) IconButton(
                 onDismiss,
                 modifier = Modifier.size(36.dp).semantics { contentDescription = "关闭提示" }
             ) {
-                Text("×", color = ink, style = MaterialTheme.typography.titleMedium)
+                AppIcon(VestioIcon.Close, tier = IconTier.Sm, tint = ink)
             }
         }
     }

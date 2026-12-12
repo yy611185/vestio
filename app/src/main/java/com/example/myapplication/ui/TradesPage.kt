@@ -1,5 +1,13 @@
 package com.example.myapplication.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -45,38 +53,44 @@ internal fun TradesPage(
             Chips(listOf(false, true), showClosed,
                 { if (it) "已清仓标的 · ${closed.size}" else "全部交易" }, { showClosed = it })
         }
-        if (showClosed) {
-            LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (closed.isEmpty()) item { Meta("暂无已清仓标的") }
-                items(closed, key = { it.product_id }) { p ->
-                    LedgerCard {
-                        Badge("已清仓", colors.info, colors.infoBg)
-                        SectionTitle("${p.name} · ${p.code} · ${p.kind.label}")
-                        Meta(p.accounts.joinToString("、") { "${it.platform} / ${it.account_name}" })
-                        HistoryAmounts(p.metrics, hidden)
-                        Meta("${p.trade_count ?: "—"} 笔 · 最后交易 ${p.last_trade_date ?: "—"}")
-                        Row {
-                            LedgerTextButton(onClick = {
-                                accountId = null
-                                filter = TradeFilter.All
-                                productId = p.product_id
-                                showClosed = false
-                            }) { Text("查看该标的交易") }
-                            LedgerTextButton(onClick = { onInspect(p.product_id) }) { Text("核对详情") }
+        AnimatedContent(
+            targetState = showClosed,
+            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+            label = "TradesScopeSwitch"
+        ) { closedMode ->
+            if (closedMode) {
+                LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (closed.isEmpty()) item { Meta("暂无已清仓标的") }
+                    items(closed, key = { it.product_id }) { p ->
+                        LedgerCard(Modifier.animateItem()) {
+                            Badge("已清仓", colors.info, colors.infoBg)
+                            SectionTitle("${p.name} · ${p.code} · ${p.kind.label}")
+                            Meta(p.accounts.joinToString("、") { "${it.platform} / ${it.account_name}" })
+                            HistoryAmounts(p.metrics, hidden)
+                            Meta("${p.trade_count ?: "—"} 笔 · 最后交易 ${p.last_trade_date ?: "—"}")
+                            Row {
+                                LedgerTextButton(onClick = {
+                                    accountId = null
+                                    filter = TradeFilter.All
+                                    productId = p.product_id
+                                    showClosed = false
+                                }) { Text("查看该标的交易") }
+                                LedgerTextButton(onClick = { onInspect(p.product_id) }) { Text("核对详情") }
+                            }
                         }
                     }
                 }
+            } else {
+                TradeList(visible, context, hidden, bottomPadding, accountNames, productNames, onInspect, onEdit) {
+                    Chips(TradeFilter.entries, filter, { it.label }, { filter = it })
+                    Chips(listOf(null) + accounts.map { it.id }, accountId, { accountNames[it] ?: "全部账户" }, { accountId = it })
+                    val ids = trades.map { it.input.product_id }.distinct().sortedByDescending { it == productId }
+                    Chips(listOf(null) + ids, productId, { id ->
+                        productNames[id]?.let { "${it.name} · ${it.code}" } ?: "全部标的"
+                    }, { productId = it })
+                }
             }
-            return@Column
-        }
-        TradeList(visible, context, hidden, bottomPadding, accountNames, productNames, onInspect, onEdit) {
-            Chips(TradeFilter.entries, filter, { it.label }, { filter = it })
-            Chips(listOf(null) + accounts.map { it.id }, accountId, { accountNames[it] ?: "全部账户" }, { accountId = it })
-            val ids = trades.map { it.input.product_id }.distinct().sortedByDescending { it == productId }
-            Chips(listOf(null) + ids, productId, { id ->
-                productNames[id]?.let { "${it.name} · ${it.code}" } ?: "全部标的"
-            }, { productId = it })
         }
     }
 }
@@ -105,7 +119,11 @@ private fun TradeList(
             val note = input.note.trim()
             val longNote = note.length > 36
             var expanded by rememberSaveable(note) { mutableStateOf(false) }
-            LedgerCard {
+            LedgerCard(
+                Modifier
+                    .animateItem()
+                    .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+            ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val (ink, bg) = when (input.kind) {

@@ -8,3 +8,5 @@
 !tsconfig.json
 !nginx.conf
 !api-proxy.inc
+!public/
+!public/**

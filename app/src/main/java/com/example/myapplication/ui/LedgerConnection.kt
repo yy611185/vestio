@@ -4,12 +4,18 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -152,7 +158,12 @@ private fun ConnectionDialog(
 
     AlertDialog(
         onDismissRequest = { if (!required && !operation.busy && !loggingOut) onDismiss() },
-        title = { Text("维序 Vestio") },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BrandMark(compact = true)
+                Text("维序 Vestio")
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("个人投资与资产管理平台")
@@ -164,7 +175,13 @@ private fun ConnectionDialog(
                     BuildConfig.DEBUG -> "调试地址 http://10.0.2.2:8000，线上使用 HTTPS 域名。"
                     else -> "填写 https:// 开头的域名，不含 /api/v1。"
                 })
-                if (register) Meta("密码至少 8 位，需包含小写字母和数字。")
+                AnimatedVisibility(
+                    visible = register,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Meta("密码至少 8 位，需包含小写字母和数字。")
+                }
                 logoutError?.let { StatusBanner(it, warn = true) }
                 if (BuildConfig.DEBUG && !hasLocalPermission) LedgerTextButton(enabled = !operation.busy && !loggingOut, onClick = {
                     localPermission.launch(LOCAL_NETWORK_PERMISSION)
@@ -174,7 +191,13 @@ private fun ConnectionDialog(
                     colors = ledgerFieldColors(), shape = MaterialTheme.shapes.small,
                     label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password))
-                if (register) InputField("邀请码", invite, { invite = it })
+                AnimatedVisibility(
+                    visible = register,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    InputField("邀请码", invite, { invite = it })
+                }
                 error?.let { StatusBanner(it, warn = true) }
                 if (operation.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LedgerTextButton(onClick = onDemo, enabled = !operation.busy && !loggingOut) {

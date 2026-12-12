@@ -2,7 +2,14 @@ package com.example.myapplication.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -31,75 +38,115 @@ internal fun SettingsPage(
     var revoke by remember { mutableStateOf<Grant?>(null) }
     val canInvite = context.permits(LedgerAction.Invite)
 
-    val groups = listOf("显示与隐私", "登录与安全", "账本与账户", "家庭共享", "数据与导出", "系统状态")
+    val groupDefs = listOf(
+        "显示与隐私" to VestioIcon.Eye,
+        "登录与安全" to VestioIcon.Shield,
+        "账本与账户" to VestioIcon.Landmark,
+        "家庭共享" to VestioIcon.Users,
+        "数据与导出" to VestioIcon.Spreadsheet,
+        "系统状态" to VestioIcon.Activity
+    )
+    val groups = groupDefs.map { it.first }
     var group by rememberSaveable { mutableStateOf(groups.first()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionTitle("设置")
-        DropdownField("设置分类", groups, group, { it }, { group = it })
-        if (group == "登录与安全") LedgerCard {
-            SectionTitle("数据源")
-            Meta(modeLabel)
-            LedgerTextButton(onClick = onConnection, enabled = !operation.busy) { Text("切换数据源") }
-        }
-        if (repository is RemoteLedgerRepository) key(context, group) {
-            if (group == "登录与安全") SecurityCard(repository, operation, ready, notify, onError, onExpired)
-            if (group == "账本与账户") AccountTools(repository.api, context, contexts, accounts, operation,
-                ready, notify, onError, onChange)
-            if (group == "家庭共享" && canInvite) InviteTools(repository, context, operation, ready, notify, onError)
-            if (group == "系统状态" || group == "登录与安全" || (group == "数据与导出" && canInvite))
-                StatusTools(repository.api, context, group, operation, ready, notify, onError)
-        }
-        if (group == "账本与账户" && context.permits(LedgerAction.Record)) LedgerCard {
-            SectionTitle("账本维护")
-            LedgerTextButton(onClick = onCreateLedger, enabled = ready) { Text("创建账本") }
-            LedgerTextButton(onClick = onAddAccount, enabled = ready) { Text("添加投资账户") }
-            LedgerTextButton(onClick = onAddProduct, enabled = ready) { Text("登记标的") }
-        }
-        if (group == "家庭共享") LedgerCard {
-            SectionTitle("我获授权的家人账本")
-            LedgerTextButton(onClick = onRedeem, enabled = ready) { Text("填写家人邀请码") }
-            val viewers = contexts.filter { it.ledgerId != null && it.role == "viewer" }
-            if (viewers.isEmpty()) Meta("暂无家人共享的账本")
-            viewers.forEach {
-                SectionTitle(it.name)
-                Meta("只读 · 已计入家庭总览")
-                LedgerTextButton(onClick = { onSwitch(it) }, enabled = it != context && !operation.busy) {
-                    Text(if (it == context) "当前账本" else "切换查看")
-                }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(groupDefs) { (title, icon) ->
+                val selected = group == title
+                FilterChip(
+                    selected = selected,
+                    onClick = { group = title },
+                    leadingIcon = { AppIcon(icon, tier = IconTier.Sm) },
+                    label = { Text(title) },
+                    shape = MaterialTheme.shapes.extraSmall,
+                    border = null,
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
             }
         }
-        if (group == "家庭共享" && canInvite) LedgerCard {
-            SectionTitle("我授权给家人的账本")
-            if (grants.isEmpty()) Meta("暂无已授权家人")
-            grants.forEach { grant ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("${grant.username} · 只读")
-                    if (context.permits(LedgerAction.Revoke)) {
-                        LedgerTextButton(onClick = { revoke = grant }, enabled = ready) { Text("撤销") }
+        AnimatedContent(
+            targetState = group,
+            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+            label = "SettingsGroupContent"
+        ) { activeGroup ->
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (activeGroup == "登录与安全") LedgerCard {
+                    SectionTitle("数据源")
+                    Meta(modeLabel)
+                    LedgerTextButton(onClick = onConnection, enabled = !operation.busy) { Text("切换数据源") }
+                }
+                if (repository is RemoteLedgerRepository) key(context, activeGroup) {
+                    if (activeGroup == "登录与安全") SecurityCard(repository, operation, ready, notify, onError, onExpired)
+                    if (activeGroup == "账本与账户") AccountTools(repository.api, context, contexts, accounts, operation,
+                        ready, notify, onError, onChange)
+                    if (activeGroup == "家庭共享" && canInvite) InviteTools(repository, context, operation, ready, notify, onError)
+                    if (activeGroup == "系统状态" || activeGroup == "登录与安全" || (activeGroup == "数据与导出" && canInvite))
+                        StatusTools(repository.api, context, activeGroup, operation, ready, notify, onError)
+                }
+                if (activeGroup == "账本与账户" && context.permits(LedgerAction.Record)) LedgerCard {
+                    SectionTitle("账本维护")
+                    LedgerTextButton(onClick = onCreateLedger, enabled = ready) { Text("创建账本") }
+                    LedgerTextButton(onClick = onAddAccount, enabled = ready) { Text("添加投资账户") }
+                    LedgerTextButton(onClick = onAddProduct, enabled = ready) { Text("登记标的") }
+                }
+                if (activeGroup == "家庭共享") LedgerCard {
+                    SectionTitle("我获授权的家人账本")
+                    LedgerTextButton(onClick = onRedeem, enabled = ready) { Text("填写家人邀请码") }
+                    val viewers = contexts.filter { it.ledgerId != null && it.role == "viewer" }
+                    if (viewers.isEmpty()) Meta("暂无家人共享的账本")
+                    viewers.forEach {
+                        SectionTitle(it.name)
+                        Meta("只读 · 已计入家庭总览")
+                        LedgerTextButton(onClick = { onSwitch(it) }, enabled = it != context && !operation.busy) {
+                            Text(if (it == context) "当前账本" else "切换查看")
+                        }
                     }
                 }
+                if (activeGroup == "家庭共享" && canInvite) LedgerCard {
+                    SectionTitle("我授权给家人的账本")
+                    if (grants.isEmpty()) Meta("暂无已授权家人")
+                    grants.forEach { grant ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("${grant.username} · 只读")
+                            if (context.permits(LedgerAction.Revoke)) {
+                                LedgerTextButton(onClick = { revoke = grant }, enabled = ready) { Text("撤销") }
+                            }
+                        }
+                    }
+                    PrimaryButton(enabled = ready, onClick = {
+                        operation.run({ repository.invite(context) }, { invite = it }, { onError(it, notify) })
+                    }) {
+                        AppIcon(VestioIcon.Plus, tier = IconTier.Sm, strokeWidth = 2.1f)
+                        Spacer(Modifier.width(4.dp))
+                        Text("生成邀请码")
+                    }
+                }
+                if (activeGroup == "数据与导出" && context.permits(LedgerAction.Export)) {
+                    ExportCard(repository, context, accounts, operation, ready, onError, notify)
+                } else if (activeGroup == "数据与导出") LedgerCard {
+                    SectionTitle("共享与导出")
+                    Meta("当前账本为只读。只有所有者可以管理共享授权与导出对账文件。")
+                    owner?.let { LedgerTextButton(onClick = { onSwitch(it) }, enabled = !operation.busy) { Text("切回我的账本") } }
+                }
+                if (activeGroup == "显示与隐私") LedgerCard {
+                    SectionTitle("显示偏好")
+                    Preference("暗色模式", if (dark) "当前使用护眼暗色" else "当前使用浅色", dark, onDark)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Preference("红涨绿跌", if (redUp) "当前使用红涨绿跌" else "当前使用绿涨红跌", redUp, onRedUp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Preference("隐藏金额", "在资产、核对、流水和表单中隐藏金额与份额", hidden, onHidden)
+                    LedgerTextButton(onClick = onRestoreAlerts) { Text("恢复已忽略的估值提示") }
+                }
             }
-            PrimaryButton(enabled = ready, onClick = {
-                operation.run({ repository.invite(context) }, { invite = it }, { onError(it, notify) })
-            }) { Text("+ 生成邀请码") }
-        }
-        if (group == "数据与导出" && context.permits(LedgerAction.Export)) {
-            ExportCard(repository, context, accounts, operation, ready, onError, notify)
-        } else if (group == "数据与导出") LedgerCard {
-            SectionTitle("共享与导出")
-            Meta("当前账本为只读。只有所有者可以管理共享授权与导出对账文件。")
-            owner?.let { LedgerTextButton(onClick = { onSwitch(it) }, enabled = !operation.busy) { Text("切回我的账本") } }
-        }
-        if (group == "显示与隐私") LedgerCard {
-            SectionTitle("显示偏好")
-            Preference("暗色模式", if (dark) "当前使用护眼暗色" else "当前使用浅色", dark, onDark)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Preference("红涨绿跌", if (redUp) "当前使用红涨绿跌" else "当前使用绿涨红跌", redUp, onRedUp)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Preference("隐藏金额", "在资产、核对、流水和表单中隐藏金额与份额", hidden, onHidden)
-            LedgerTextButton(onClick = onRestoreAlerts) { Text("恢复已忽略的估值提示") }
         }
     }
     invite?.let {

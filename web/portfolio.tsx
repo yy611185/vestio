@@ -1,9 +1,12 @@
+import { AnimatePresence, motion } from 'motion/react'
 import { valuationAlerts } from './valuation'
 import { useState, type ReactNode } from 'react'
 import { ledgerPath, query } from './api'
 import { useTrades } from './use-trades'
 import type { Account, AccountPosition, Amount, AssetKind, Client, Portfolio, Position, Quote, Trade } from './api'
 import { assetLabels, costLabels, Exact, money, numberText, sessionLabels, sign, sourceLabel, statusLabels, tradeLabels } from './format'
+import { AppIcon } from './icons'
+import { Banner, Collapsible, EASE_EXIT, EASE_QUINT, MaskedValue, Segmented, SPRING_LAYOUT } from './motion-primitives'
 
 export function Pnl({ value, hidden, currency }: { value: Amount; hidden: boolean; currency?: string }) {
   const direction = hidden ? 0 : sign(value)
@@ -77,18 +80,40 @@ export function AlertCenter({ alerts, open }: { alerts: ReturnType<typeof useAle
   return <section className="alert-center">
     <p>待估值 {pending} · 沿用历史有效值 {visible.length - pending}</p>
     <div className="actions">
-      {!!visible.length && <button onClick={() => dismiss(visible.map(item => item.key))}>全部忽略</button>}
-      {!!ignored && <button onClick={restore}>恢复已忽略（{ignored}）</button>}
+      {!!visible.length && <button type="button" onClick={() => dismiss(visible.map(item => item.key))}>全部忽略</button>}
+      {!!ignored && <button type="button" onClick={restore}>恢复已忽略（{ignored}）</button>}
     </div>
-    {!visible.length && <p className="muted">{ignored ? `已忽略 ${ignored} 条提醒` : '当前持仓估值状态正常，暂无待处理提醒'}</p>}
-    {visible.map(({ position: p, key, reasons }) => <article key={key} className="subpanel">
-      <div className="split">
-        <h3><AssetTag kind={p.kind} /> {p.code} {p.name}</h3>
-        <button aria-label={'忽略 ' + p.code + ' 估值提示'} onClick={() => dismiss([key])}>×</button>
-      </div>
-      {Array.from(reasons, ([id, { label, quote }]) => <p key={id}>{label} <Status quote={quote} /></p>)}
-      <button onClick={() => open(p.product_id)}>查看溯源</button>
-    </article>)}
+    {!visible.length && (
+      <motion.p
+        className="muted"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.16 }}
+      >
+        {ignored ? `已忽略 ${ignored} 条提醒` : '当前持仓估值状态正常，暂无待处理提醒'}
+      </motion.p>
+    )}
+    <AnimatePresence initial={false}>
+      {visible.map(({ position: p, key, reasons }) => (
+        <motion.article
+          key={key}
+          layout="position"
+          className="subpanel"
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0, transition: { duration: 0.18, ease: EASE_QUINT } }}
+          exit={{ opacity: 0, x: 10, height: 0, paddingTop: 0, paddingBottom: 0, overflow: 'hidden', transition: { duration: 0.16, ease: EASE_EXIT } }}
+        >
+          <div className="split">
+            <h3><AssetTag kind={p.kind} /> {p.code} {p.name}</h3>
+            <button type="button" className="icon-btn" aria-label={'忽略 ' + p.code + ' 估值提示'} onClick={() => dismiss([key])}>
+              <AppIcon name="close" tier="sm" />
+            </button>
+          </div>
+          {Array.from(reasons, ([id, { label, quote }]) => <p key={id}>{label} <Status quote={quote} /></p>)}
+          <button type="button" onClick={() => open(p.product_id)}>查看溯源</button>
+        </motion.article>
+      ))}
+    </AnimatePresence>
   </section>
 }
 
@@ -106,9 +131,16 @@ export function Overview({ children, report, accounts, hidden, toggleHidden, his
   return <>
     <section className="hero">
       <div className="split"><p>人民币总市值</p>
-        <button aria-pressed={hidden} onClick={toggleHidden}>{hidden ? '显示金额' : '隐藏金额'}</button>
+        <button type="button" className="icon-btn" aria-pressed={hidden} onClick={toggleHidden}>
+          <AppIcon name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
+          <span>{hidden ? '显示金额' : '隐藏金额'}</span>
+        </button>
       </div>
-      <strong className="hero-value">{totals.market_value_cny === null ? '部分资产待估值' : money(totals.market_value_cny, hidden)}</strong>
+      <strong className="hero-value">
+        <MaskedValue hidden={hidden}>
+          {totals.market_value_cny === null ? '部分资产待估值' : money(totals.market_value_cny, hidden)}
+        </MaskedValue>
+      </strong>
       {totals.market_value_cny === null && <p>已估值部分 {money(totals.known_market_value_cny, hidden)}</p>}
       <p className="hero-fx">现金 {money(totals.cash_cny, hidden)} · 含现金总资产 {money(totals.net_assets_cny, hidden)}</p>
       <p className="hero-fx">美元兑人民币 {numberText(fx.value, hidden, 4)} · {fx.business_date ?? '—'} · {sourceLabel(fx)} <Status quote={fx} /></p>
@@ -128,12 +160,21 @@ export function Overview({ children, report, accounts, hidden, toggleHidden, his
         <h2>持仓</h2>
         {closedCount > 0 && positions.length > 0 && <button className="link" onClick={history}>已清仓 {closedCount} 个 · 查看交易历史</button>}
       </div>
-      {positions.length > 0 && <div className="segments" aria-label="持仓布局">
-      {[false, true].map(value => <button key={String(value)} aria-pressed={compact === value} onClick={() => {
-        setCompact(value)
-        if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.layout', value ? 'table' : 'cards')
-      }}>{value ? '紧凑对账表' : 'Bento 卡片'}</button>)}
-    </div>}</div>
+      {positions.length > 0 && (
+        <Segmented
+          ariaLabel="持仓布局"
+          value={compact}
+          onChange={value => {
+            setCompact(value)
+            if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.layout', value ? 'table' : 'cards')
+          }}
+          options={[
+            { value: false, label: 'Bento 卡片', icon: 'grid' },
+            { value: true, label: '紧凑对账表', icon: 'table' },
+          ]}
+        />
+      )}
+    </div>
     {positions.length > 0 && <>
     <div className="platforms" aria-label="平台筛选">
       {['', ...platforms].map(value => <button key={value} aria-pressed={value === platform} onClick={() => setPlatform(value)}>{value || '全部平台'}</button>)}
@@ -147,44 +188,66 @@ export function Overview({ children, report, accounts, hidden, toggleHidden, his
       <p>当前暂无持仓，已有 {closedCount} 个已清仓标的保存在交易历史中。</p>
       <button onClick={history}>查看交易历史</button>
     </section> : !shown.length ? <div className="panel empty">当前筛选下没有持仓记录</div> : compact ?
-      <div className="table-wrap panel"><table><thead><tr>
-        <th>标的与账户</th><th>估值来源与状态</th><th>原币市值 / 份额</th><th>人民币市值</th><th>未实现盈亏</th>
-      </tr></thead><tbody>
-        {shown.flatMap(({ p, rows }) => rows.map(a => <tr key={p.product_id + ':' + a.account_id}>
-          <td><button className="link" onClick={() => open(p.product_id)}>{p.name} · {p.code}</button> <AssetTag kind={p.kind} /><small>{a.platform} / {a.account_name}</small></td>
-          <td>{valuationSummary(a, p, hidden)}</td>
-          <td>{money(a.market_value, hidden, p.currency)}<small>{p.kind === 'money' ? '平台余额' : numberText(a.quantity, hidden)}</small></td>
-          <td>{money(a.market_value_cny, hidden)}</td><td><Pnl value={a.unrealized_cny} hidden={hidden} /></td>
-        </tr>))}
-      </tbody></table></div> :
-      <div className="bento">{shown.map(({ p, rows }) => {
-        const balance = (key: 'market_value' | 'market_value_cny' | 'unrealized_cny' | 'quantity' | 'cost_cny') => rows.length === p.accounts.length
-          ? p[key] : rows.length === 1 ? rows[0][key] : null
-        const split = rows.length > 1 && rows.length < p.accounts.length
-        const cost = balance('cost_cny')
-        const pnl = balance('unrealized_cny')
-        const pending = rows.flatMap(a => [a.valuation, a.fx]).find(q => q.status === 'pending_valuation')
-        const rate = p.kind !== 'money' && cost != null && pnl != null && new Exact(cost).gt(0)
-          ? <ReturnBadge cost={cost} pnl={pnl} /> : null
-        return <article className="panel holding" key={p.product_id}>
-          <div className="split holding-header">
-            <div>
-              <button className="link asset-name" onClick={() => open(p.product_id)}>{p.name}</button>
-              <small className="security-meta"><AssetTag kind={p.kind} />{p.code} · {[...new Set(rows.map(a => a.platform))].join(' + ')}{(pending || rate) && <> · {rows.length} 个账户</>}</small>
-            </div>
-            {pending ? <Status quote={pending} /> : rate ?? <span className="badge">{rows.length} 个账户</span>}
-          </div>
-          {split ? <Metrics items={rows.map(a => [a.account_name, money(a.market_value_cny, hidden)])} /> :
-            <Metrics items={[
-              ['人民币市值', balance('market_value_cny') == null ? '待估值' : money(balance('market_value_cny'), hidden)],
-              [p.kind === 'money' ? '平台余额' : '原币市值 / 份额', <>{money(balance('market_value'), hidden, p.currency)}
-                {p.kind !== 'money' && <small>{numberText(balance('quantity'), hidden)} 份</small>}</>],
-              ['未实现盈亏', pnl == null ? '待估值' : <Pnl value={pnl} hidden={hidden} />],
-            ]} />}
-          {rows.map(a => valuationSummary(a, p, hidden))}
-          {p.kind === 'money' && update && <button onClick={() => update(p.product_id, rows.length === 1 ? rows[0].account_id : undefined)}>更新余额</button>}
-        </article>
-      })}</div>}
+      <motion.div
+        key="holdings-table"
+        className="table-wrap panel"
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.16, ease: EASE_QUINT }}
+      >
+        <table><thead><tr>
+          <th>标的与账户</th><th>估值来源与状态</th><th>原币市值 / 份额</th><th>人民币市值</th><th>未实现盈亏</th>
+        </tr></thead><tbody>
+          {shown.flatMap(({ p, rows }) => rows.map(a => <tr key={p.product_id + ':' + a.account_id}>
+            <td><button className="link" onClick={() => open(p.product_id)}>{p.name} · {p.code}</button> <AssetTag kind={p.kind} /><small>{a.platform} / {a.account_name}</small></td>
+            <td>{valuationSummary(a, p, hidden)}</td>
+            <td>{money(a.market_value, hidden, p.currency)}<small>{p.kind === 'money' ? '平台余额' : numberText(a.quantity, hidden)}</small></td>
+            <td>{money(a.market_value_cny, hidden)}</td><td><Pnl value={a.unrealized_cny} hidden={hidden} /></td>
+          </tr>))}
+        </tbody></table>
+      </motion.div> :
+      <div className="bento">
+        <AnimatePresence mode="popLayout" initial={false}>
+          {shown.map(({ p, rows }) => {
+            const balance = (key: 'market_value' | 'market_value_cny' | 'unrealized_cny' | 'quantity' | 'cost_cny') => rows.length === p.accounts.length
+              ? p[key] : rows.length === 1 ? rows[0][key] : null
+            const split = rows.length > 1 && rows.length < p.accounts.length
+            const cost = balance('cost_cny')
+            const pnl = balance('unrealized_cny')
+            const pending = rows.flatMap(a => [a.valuation, a.fx]).find(q => q.status === 'pending_valuation')
+            const rate = p.kind !== 'money' && cost != null && pnl != null && new Exact(cost).gt(0)
+              ? <ReturnBadge cost={cost} pnl={pnl} /> : null
+            return (
+              <motion.article
+                layout="position"
+                className="panel holding"
+                key={p.product_id}
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.97 }}
+                transition={SPRING_LAYOUT}
+              >
+                <div className="split holding-header">
+                  <div>
+                    <button className="link asset-name" onClick={() => open(p.product_id)}>{p.name}</button>
+                    <small className="security-meta"><AssetTag kind={p.kind} />{p.code} · {[...new Set(rows.map(a => a.platform))].join(' + ')}{(pending || rate) && <> · {rows.length} 个账户</>}</small>
+                  </div>
+                  {pending ? <Status quote={pending} /> : rate ?? <span className="badge">{rows.length} 个账户</span>}
+                </div>
+                {split ? <Metrics items={rows.map(a => [a.account_name, money(a.market_value_cny, hidden)])} /> :
+                  <Metrics items={[
+                    ['人民币市值', balance('market_value_cny') == null ? '待估值' : money(balance('market_value_cny'), hidden)],
+                    [p.kind === 'money' ? '平台余额' : '原币市值 / 份额', <>{money(balance('market_value'), hidden, p.currency)}
+                      {p.kind !== 'money' && <small>{numberText(balance('quantity'), hidden)} 份</small>}</>],
+                    ['未实现盈亏', pnl == null ? '待估值' : <Pnl value={pnl} hidden={hidden} />],
+                  ]} />}
+                {rows.map(a => valuationSummary(a, p, hidden))}
+                {p.kind === 'money' && update && <button onClick={() => update(p.product_id, rows.length === 1 ? rows[0].account_id : undefined)}>更新余额</button>}
+              </motion.article>
+            )
+          })}
+        </AnimatePresence>
+      </div>}
   </>
 }
 
@@ -233,41 +296,56 @@ export function Detail({ client, version, positions, closedPositions, selected, 
       {!!closedOnly.length && <optgroup label="已清仓">{closedOnly.map(row =>
         <option key={row.product_id} value={row.product_id}>{row.name} · {row.code}</option>)}</optgroup>}
     </select></label></div>
-    <section className="panel">
-      <div className="split"><div><h2>{p.name} {closed && <span className="badge">{p === closed ? "已清仓" : "部分账户已清仓"}</span>} <small>{p.market} · {p.code}</small></h2>
-        <p className="muted">{assetLabels[p.kind]} · {costLabels[p.kind]} · {p.currency}</p></div>
-        {record && <button className="primary" onClick={() => record(p.product_id, p.accounts.length === 1 ? p.accounts[0].account_id : undefined)}>
-          {p.kind === 'money' ? '更新余额' : '＋ 记录该标的'}</button>}</div>
-      {closed && p !== closed && <h3>持仓账户</h3>}
-      <Metrics items={balanceItems(p)} />
-      {closed && p !== closed && <><h3>已清仓账户</h3><Metrics items={balanceItems(closed)} /></>}
-    </section>
-    <InvestmentHistory key={p.product_id} position={{ ...p, accounts }} client={client} version={version} hidden={hidden} />
-    <h2>跨账户核对</h2>
-    {accounts.map(a => <section className="panel" key={a.account_id}>
-      <div className="split"><h3>{a.account_name} {closed?.accounts.includes(a) && <span className="badge">已清仓</span>} <small>{a.platform} · 账本 {a.ledger_id}</small></h3>
-        <span className="badge">{a.snapshot_ready ? '今日快照已保存' : '今日快照待保存'}</span></div>
-      <Metrics items={[...balanceItems(a), ...(p.kind === 'money' ?
-        [['累计货基收益', money(a.money_income, hidden)] as [string, ReactNode]] :
-        [['持仓份额', numberText(a.quantity, hidden)], ['原币均价', money(a.average_cost, hidden, p.currency, false, 4)]] as [string, ReactNode][])]} />
-      {!closed?.accounts.includes(a) && <div className="bento">
-        <Provenance title={p.kind === 'money' ? '最近手工校对' : '估值溯源'} quote={a.valuation} hidden={hidden} moneyCurrency={p.currency} precision={priceDigits(p.kind)} />
-        {p.currency === 'CNY' ? <section className="subpanel"><h3>人民币折算</h3><p>原币 CNY 无需折算</p></section> :
-          <Provenance title={p.currency + "/CNY 折算参考汇率"} quote={a.fx} hidden={hidden} />}
-        {a.public_yield && <Provenance title="公开万份收益" quote={a.public_yield} hidden={hidden} annualized />}
-      </div>}
-      {!!a.lots.length && <details open><summary>{(p.kind === 'us_stock' || p.kind === 'hk_stock') ? 'FIFO 剩余成本批次' : '加权平均成本池'}</summary>
-        <div className="table-wrap"><table><thead><tr><th>业务日 / 类型</th><th>剩余份额</th><th>原币单位成本</th><th>原币成本</th><th>业务日汇率</th><th>人民币成本</th></tr></thead>
-          <tbody>{a.lots.map((lot, index) => <tr key={index}><td>{lot.date} · {(p.kind === 'us_stock' || p.kind === 'hk_stock') ? tradeLabels[lot.kind] : '加权平均成本'}</td>
-            <td>{numberText(lot.quantity, hidden)}</td><td>{money(lot.unit_cost, hidden, p.currency, false, 4)}</td>
-            <td>{money(lot.cost, hidden, p.currency)}</td><td>{numberText(lot.fx_rate, hidden, 4)}</td><td>{money(lot.cost_cny, hidden)}</td></tr>)}</tbody>
-        </table></div></details>}
-      {!!a.reinvestments.length && <details open><summary>分红再投记录</summary><div className="table-wrap"><table>
-        <thead><tr><th>业务日期</th><th>净分红再投金额</th><th>新增份额</th></tr></thead>
-        <tbody>{a.reinvestments.map(r => <tr key={r.trade_id}><td>{r.date}</td><td>{money(r.amount, hidden, p.currency)}</td>
-          <td>{numberText(r.quantity, hidden)}</td></tr>)}</tbody>
-      </table></div></details>}
-    </section>)}
+    <motion.div
+      key={p.product_id}
+      initial={{ opacity: 0, y: 5 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.17, ease: EASE_QUINT }}
+      style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }}
+    >
+      <section className="panel">
+        <div className="split"><div><h2>{p.name} {closed && <span className="badge">{p === closed ? "已清仓" : "部分账户已清仓"}</span>} <small>{p.market} · {p.code}</small></h2>
+          <p className="muted">{assetLabels[p.kind]} · {costLabels[p.kind]} · {p.currency}</p></div>
+          {record && <button className="primary icon-btn" onClick={() => record(p.product_id, p.accounts.length === 1 ? p.accounts[0].account_id : undefined)}>
+            {p.kind === 'money' ? '更新余额' : <><AppIcon name="plus" tier="sm" strokeWidth={2.1} /><span>记录该标的</span></>}</button>}</div>
+        {closed && p !== closed && <h3>持仓账户</h3>}
+        <Metrics items={balanceItems(p)} />
+        {closed && p !== closed && <><h3>已清仓账户</h3><Metrics items={balanceItems(closed)} /></>}
+      </section>
+      <InvestmentHistory key={p.product_id} position={{ ...p, accounts }} client={client} version={version} hidden={hidden} />
+      <h2>跨账户核对</h2>
+      {accounts.map(a => <section className="panel" key={a.account_id}>
+        <div className="split"><h3>{a.account_name} {closed?.accounts.includes(a) && <span className="badge">已清仓</span>} <small>{a.platform} · 账本 {a.ledger_id}</small></h3>
+          <span className="badge">{a.snapshot_ready ? '今日快照已保存' : '今日快照待保存'}</span></div>
+        <Metrics items={[...balanceItems(a), ...(p.kind === 'money' ?
+          [['累计货基收益', money(a.money_income, hidden)] as [string, ReactNode]] :
+          [['持仓份额', numberText(a.quantity, hidden)], ['原币均价', money(a.average_cost, hidden, p.currency, false, 4)]] as [string, ReactNode][])]} />
+        {!closed?.accounts.includes(a) && <div className="bento">
+          <Provenance title={p.kind === 'money' ? '最近手工校对' : '估值溯源'} quote={a.valuation} hidden={hidden} moneyCurrency={p.currency} precision={priceDigits(p.kind)} />
+          {p.currency === 'CNY' ? <section className="subpanel"><h3>人民币折算</h3><p>原币 CNY 无需折算</p></section> :
+            <Provenance title={p.currency + "/CNY 折算参考汇率"} quote={a.fx} hidden={hidden} />}
+          {a.public_yield && <Provenance title="公开万份收益" quote={a.public_yield} hidden={hidden} annualized />}
+        </div>}
+        {!!a.lots.length && (
+          <Collapsible defaultOpen title={(p.kind === 'us_stock' || p.kind === 'hk_stock') ? 'FIFO 剩余成本批次' : '加权平均成本池'}>
+            <div className="table-wrap"><table><thead><tr><th>业务日 / 类型</th><th>剩余份额</th><th>原币单位成本</th><th>原币成本</th><th>业务日汇率</th><th>人民币成本</th></tr></thead>
+              <tbody>{a.lots.map((lot, index) => <tr key={index}><td>{lot.date} · {(p.kind === 'us_stock' || p.kind === 'hk_stock') ? tradeLabels[lot.kind] : '加权平均成本'}</td>
+                <td>{numberText(lot.quantity, hidden)}</td><td>{money(lot.unit_cost, hidden, p.currency, false, 4)}</td>
+                <td>{money(lot.cost, hidden, p.currency)}</td><td>{numberText(lot.fx_rate, hidden, 4)}</td><td>{money(lot.cost_cny, hidden)}</td></tr>)}</tbody>
+            </table></div>
+          </Collapsible>
+        )}
+        {!!a.reinvestments.length && (
+          <Collapsible defaultOpen title="分红再投记录">
+            <div className="table-wrap"><table>
+              <thead><tr><th>业务日期</th><th>净分红再投金额</th><th>新增份额</th></tr></thead>
+              <tbody>{a.reinvestments.map(r => <tr key={r.trade_id}><td>{r.date}</td><td>{money(r.amount, hidden, p.currency)}</td>
+                <td>{numberText(r.quantity, hidden)}</td></tr>)}</tbody>
+            </table></div>
+          </Collapsible>
+        )}
+      </section>)}
+    </motion.div>
   </>
 }
 
@@ -305,7 +383,7 @@ function InvestmentHistory({ position, client, version, hidden }: {
   const rows = result?.rows?.filter(t => t.product_id === position.product_id && accounts.has(t.account_id))
   return <section className="panel history" aria-label="投资历史">
     <div className="split"><h2>投资历史</h2>{rows && <span className="muted">共 {rows.length} 笔 · 最新在前</span>}</div>
-    {result?.error ? <p className="banner error" role="alert">{result.error}</p> :
+    {result?.error ? <Banner tone="error" role="alert">{result.error}</Banner> :
       !rows ? <p role="status">正在加载投资历史…</p> : !rows.length ? <p>暂无交易记录</p> :
       rows.slice(0, limit).map(t => {
         const a = accounts.get(t.account_id)!

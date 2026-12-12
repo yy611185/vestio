@@ -1,9 +1,11 @@
+import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
 import { type Account, type Client, type Ledger, type Product, type Quote, ledgerPath, query } from './api'
 import { money, numberText, today, errorText, exactPattern } from './format'
 import { Input, Form, field } from './forms'
 import { useResource } from './pages'
 import { Status } from './portfolio'
+import { Banner, Collapsible, EASE_EXIT, EASE_QUINT } from './motion-primitives'
 
 type Props = { client: Client; accounts: Account[]; done: (s: string) => void; owner: boolean; version: number }
 type Entry = { id: number; account_id: number; target_id?: number; product_id?: number; kind: string; currency: string;
@@ -88,9 +90,21 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
         <button onClick={() => setMode('checks')}>新建对账</button>
         {mode !== 'none' && <button onClick={() => setMode('none')}>取消</button>}
       </div>}
-      {owner && mode !== 'none' && <EntryForm key={mode} {...props} accounts={accounts.filter(a => !a.archived)} check={mode === 'checks'} done={finish} />}
+      <AnimatePresence initial={false}>
+        {owner && mode !== 'none' && (
+          <motion.div
+            key={mode}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1, transition: { duration: 0.22, ease: EASE_QUINT } }}
+            exit={{ height: 0, opacity: 0, transition: { duration: 0.15, ease: EASE_EXIT } }}
+            style={{ overflow: 'hidden' }}
+          >
+            <EntryForm {...props} accounts={accounts.filter(a => !a.archived)} check={mode === 'checks'} done={finish} />
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
-    {notice && <p role="alert">{notice}</p>}
+    {notice && <Banner tone="error" role="alert">{notice}</Banner>}
     <section className="panel"><h2>对账中心</h2>
       <small>对账结果保留核对当时的日末数值。补录或更正流水后，请重新对账。</small>
       {data.checks.length === 0 && <small>暂无对账记录</small>}
@@ -98,10 +112,12 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
         const fmt = (v: string) => r.metric === 'quantity' ? numberText(v, hidden) : money(v,hidden,r.currency)
         return <div className="fund-line" key={r.id}><div>{account(r.account_id)} · {product(r.product_id)} {metrics[r.metric]}
           <small>{r.date} · 系统 {fmt(r.expected)} · 对账单 {fmt(r.actual)} {!hidden && r.note}</small>
-          {!!r.sources?.length && <details><summary>估值依据 · {r.sources.some(q => q.status === 'stale_fallback') ? '含沿用数据' : '当日数据'}</summary>
-            {r.sources.map(q => <small key={q.label}>{q.label} · {q.source} · {numberText(q.value,hidden,6)} <Status quote={q} />
-              <br/>所属 {q.as_of ?? q.business_date} · 获取 {q.fetched_at}</small>)}
-          </details>}</div>
+          {!!r.sources?.length && (
+            <Collapsible title={`估值依据 · ${r.sources.some(q => q.status === 'stale_fallback') ? '含沿用数据' : '当日数据'}`}>
+              {r.sources.map(q => <small key={q.label}>{q.label} · {q.source} · {numberText(q.value,hidden,6)} <Status quote={q} />
+                <br/>所属 {q.as_of ?? q.business_date} · 获取 {q.fetched_at}</small>)}
+            </Collapsible>
+          )}</div>
           <strong>{!hidden && /^-?0(\.0+)?$/.test(r.difference) ? '一致' : '差额 ' + (hidden ? '****' : r.difference + (r.metric === 'quantity' ? ' 份' : ' '+r.currency))}</strong></div>
       })}
     </section>
@@ -173,16 +189,16 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
         <button disabled={busy} onClick={() => act(ledger.id,account?.archived?'restore':'archive')}>{account?.archived?'恢复':'归档'}{entity}</button>
         <button className="danger" disabled={busy} onClick={() => act(ledger.id,'delete')}>删除空{entity}</button>
       </div>
-      <details><summary>合并{entity}</summary>
+      <Collapsible title={`合并${entity}`}>
         <label>合并至<select value={target} onChange={e=>setTarget(e.target.value)}>
           <option value="">请选择目标{entity}</option>
           {book ? others.map(l=><option key={l.id} value={l.id}>{l.name}</option>) : accountOptions(accounts.filter(a=>!a.archived && a.id!==account?.id))}
         </select></label>
         <button className="danger" disabled={busy || !target} onClick={() => act(ledger.id,'merge')}>确认合并</button>
-      </details>
+      </Collapsible>
     </div>}
-    {archived.error && <p role="alert">{archived.error}</p>}
+    {archived.error && <Banner tone="error" role="alert">{archived.error}</Banner>}
     {archived.data?.map(l=><div key={l.id} className="split"><span>{l.name} · 已归档</span><button disabled={busy} onClick={()=>act(l.id,'restore')}>恢复账本</button></div>)}
-    {message && <p role="alert">{message}</p>}
+    {message && <Banner tone="error" role="alert">{message}</Banner>}
   </>
 }

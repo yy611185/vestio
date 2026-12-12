@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { query, type Account, type Client, type DecimalField, type Ledger, type Portfolio, type Product, type Trade, type TradeInput, type TradeKind } from './api'
 import { assetLabels, errorText, Exact, exactPattern, money, numberText, today, tradeLabels } from './format'
+import { Banner } from './motion-primitives'
 
 export function Form({ onSave, children, label = '保存' }: {
   onSave: (data: FormData) => Promise<void>; children: ReactNode; label?: string
@@ -18,7 +19,7 @@ export function Form({ onSave, children, label = '保存' }: {
   }
   return <form onSubmit={submit}><fieldset disabled={busy}>
     {children}
-    {error && <p className="banner error" role="alert">{error}</p>}
+    {error && <Banner tone="error" role="alert">{error}</Banner>}
     <button className="primary" type="submit">{busy ? '处理中…' : label}</button>
   </fieldset></form>
 }
@@ -147,7 +148,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
     await client.request(path + '/trades' + (trade ? '/' + trade.id + query({ revision: trade.recorded_at }) : '?request_id=' + requestId), trade ? 'PUT' : 'POST', payload)
     onDone()
   }}>
-    {(!accounts.length || !products.length) && <p className="banner info">请先创建投资账户并登记标的。</p>}
+    {(!accounts.length || !products.length) && <Banner tone="info">请先创建投资账户并登记标的。</Banner>}
     <AccountSelect accounts={accounts} value={accountId} onChange={setAccountId} />
     <label>标的<select name="product_id" required value={productId} onChange={e => setProductId(e.target.value)}>
       <option value="">请选择标的</option>
@@ -179,7 +180,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
       </>}
       {splitPreview && <p>调整后份额 {numberText(splitPreview.shares.toFixed(), hidden)}，原币单位成本 {money(splitPreview.unit?.toFixed(), hidden, product?.currency, false, 4)}</p>}
     </section>
-    {trade && <p className="banner info">保存后，服务端会从受影响的业务日起重算成本批次、盈亏和每日快照。</p>}
+    {trade && <Banner tone="info">保存后，服务端会从受影响的业务日起重算成本批次、盈亏和每日快照。</Banner>}
     <label>备注（选填）<textarea name="note" maxLength={500} defaultValue={trade?.note} /></label>
   </Form>
 }

@@ -1,9 +1,12 @@
+import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade, type TradeKind } from './api'
 import { AccountSelect, field, Form, Input } from './forms'
 import { errorText, money, numberText, sign, sourceLabel, tradeLabels } from './format'
 import { useTrades } from './use-trades'
 import { AssetTag, Metrics, Pnl, priceDigits, Status } from './portfolio'
+import { BrandMark } from './icons'
+import { Banner, Collapsible, EASE_QUINT, Segmented, SPRING_LAYOUT } from './motion-primitives'
 
 export function useResource<T>(client: Client, path: string | null, version = 0): { data?: T; error?: string } {
   const [state, setState] = useState<{ path: string; version: number; data?: T; error?: string }>()
@@ -20,32 +23,53 @@ export function useResource<T>(client: Client, path: string | null, version = 0)
   }, [client, path, version])
   return current ?? {}
 }
+
 export function Authentication({ client, onAuth, notice }: { client: Client; onAuth: (auth: Auth) => void; notice: string }) {
   const [register, setRegister] = useState(false)
-  return <main className="auth"><section className="panel auth-card">
-    <span className="brand-mark" aria-hidden="true">▥</span>
-    <h1>维序 Vestio</h1><p className="muted">个人投资与资产管理平台</p>
-    {notice && <p className="banner info" role="status">{notice}</p>}
-    <div className="segments">
-      <button aria-pressed={!register} onClick={() => setRegister(false)}>登录</button>
-      <button aria-pressed={register} onClick={() => setRegister(true)}>使用邀请码注册</button>
-    </div>
-    <Form key={String(register)} label={register ? '注册并登录' : '登录'} onSave={async data => {
-      const credentials = { username: field(data, 'username'), password: String(data.get('password')) }
-      onAuth(await client.request<Auth>('/auth/' + (register ? 'register' : 'login'), 'POST',
-        register ? { ...credentials, invite: field(data, 'invite') } : credentials))
-    }}>
-      <Input name="username" label="用户名" required autoComplete="username" maxLength={100} />
-      <Input name="password" label="密码" required type="password" minLength={8} maxLength={128} autoComplete={register ? 'new-password' : 'current-password'} />
-      {register && <p>密码至少 8 位，需包含小写字母和数字。</p>}
-      {register && <Input name="invite" label="邀请码" required autoComplete="off" maxLength={120} />}
-    </Form>
-    <details><summary>首次部署如何注册</summary>
-      <p>请管理员在部署根目录使用与 API 服务相同的数据库配置，运行以下命令签发首个邀请码。</p>
-      <code>docker compose run --rm init python -m ledger.worker invite</code>
-      <p>复制命令输出的邀请码，切换到「使用邀请码注册」。</p>
-    </details>
-  </section></main>
+  return (
+    <main className="auth">
+      <motion.section
+        className="panel auth-card"
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.24, ease: EASE_QUINT }}
+      >
+        <BrandMark />
+        <h1>维序 Vestio</h1><p className="muted">个人投资与资产管理平台</p>
+        {notice && <Banner tone="info" role="status">{notice}</Banner>}
+        <Segmented
+          value={register}
+          onChange={setRegister}
+          options={[
+            { value: false, label: '登录' },
+            { value: true, label: '使用邀请码注册' },
+          ]}
+        />
+        <motion.div
+          key={String(register)}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: EASE_QUINT }}
+        >
+          <Form label={register ? '注册并登录' : '登录'} onSave={async data => {
+            const credentials = { username: field(data, 'username'), password: String(data.get('password')) }
+            onAuth(await client.request<Auth>('/auth/' + (register ? 'register' : 'login'), 'POST',
+              register ? { ...credentials, invite: field(data, 'invite') } : credentials))
+          }}>
+            <Input name="username" label="用户名" required autoComplete="username" maxLength={100} />
+            <Input name="password" label="密码" required type="password" minLength={8} maxLength={128} autoComplete={register ? 'new-password' : 'current-password'} />
+            {register && <p>密码至少 8 位，需包含小写字母和数字。</p>}
+            {register && <Input name="invite" label="邀请码" required autoComplete="off" maxLength={120} />}
+          </Form>
+        </motion.div>
+        <Collapsible title="首次部署如何注册">
+          <p>请管理员在部署根目录使用与 API 服务相同的数据库配置，运行以下命令签发首个邀请码。</p>
+          <code>docker compose run --rm init python -m ledger.worker invite</code>
+          <p>复制命令输出的邀请码，切换到「使用邀请码注册」。</p>
+        </Collapsible>
+      </motion.section>
+    </main>
+  )
 }
 
 function DateFilters({ start, end, onStart, onEnd }: { start: string; end: string; onStart: (s: string) => void; onEnd: (s: string) => void }) {
@@ -87,40 +111,50 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
             {t.currency !== 'CNY' && <small>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)}</small>}</>],
         ]
   const showFx = t.currency !== 'CNY' && t.kind !== 'split' && t.kind !== 'money_update'
-  return <article className="panel trade-card">
-    <div className="split trade-header">
-      <div>
-        <div className="trade-title">
-          <span className={tradeTone(t.kind)}>{tradeLabels[t.kind]}</span>
-          <button type="button" className="link asset-name" onClick={() => open(t.product_id)}>{p?.name ?? ('标的 #' + t.product_id)}</button>
+  return (
+    <motion.article
+      layout="position"
+      className="panel trade-card"
+      initial={{ opacity: 0, scale: 0.985 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.97 }}
+      transition={SPRING_LAYOUT}
+    >
+      <div className="split trade-header">
+        <div>
+          <div className="trade-title">
+            <span className={tradeTone(t.kind)}>{tradeLabels[t.kind]}</span>
+            <button type="button" className="link asset-name" onClick={() => open(t.product_id)}>{p?.name ?? ('标的 #' + t.product_id)}</button>
+          </div>
+          <small className="security-meta">
+            {p && <AssetTag kind={p.kind} />}
+            {p?.code && <span>{p.code}</span>}
+            <span>· {t.date} · {a ? `${a.platform} / ${a.name}` : `账户 ${t.account_id}`}</span>
+          </small>
         </div>
-        <small className="security-meta">
-          {p && <AssetTag kind={p.kind} />}
-          {p?.code && <span>{p.code}</span>}
-          <span>· {t.date} · {a ? `${a.platform} / ${a.name}` : `账户 ${t.account_id}`}</span>
-        </small>
+        {headline}
       </div>
-      {headline}
-    </div>
-    <Metrics items={metrics} />
-    {(showFx || note || owner) && <div className="trade-footer">
-      <div className="trade-meta">
-        {showFx && <div className="quote-line">
-          <Status quote={t.business_fx} />
-          <span>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)} · {sourceLabel(t.business_fx)} · {t.business_fx.business_date ?? '—'}</span>
+      <Metrics items={metrics} />
+      {(showFx || note || owner) && <div className="trade-footer">
+        <div className="trade-meta">
+          {showFx && <div className="quote-line">
+            <Status quote={t.business_fx} />
+            <span>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)} · {sourceLabel(t.business_fx)} · {t.business_fx.business_date ?? '—'}</span>
+          </div>}
+          {note && <motion.div layout="position" className="trade-note-row">
+            <p className={'trade-note' + (longNote && !expanded ? ' clamped' : '')} title={longNote && !expanded ? note : undefined}>{note}</p>
+            {longNote && <button type="button" className="link note-toggle" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '展开'}</button>}
+          </motion.div>}
+        </div>
+        {owner && <div className="actions trade-actions">
+          <button type="button" onClick={() => edit(t)}>更正</button>
+          <button type="button" className="danger" onClick={() => remove(t)}>删除</button>
         </div>}
-        {note && <div className="trade-note-row">
-          <p className={'trade-note' + (longNote && !expanded ? ' clamped' : '')} title={longNote && !expanded ? note : undefined}>{note}</p>
-          {longNote && <button type="button" className="link note-toggle" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '展开'}</button>}
-        </div>}
-      </div>
-      {owner && <div className="actions trade-actions">
-        <button type="button" onClick={() => edit(t)}>更正</button>
-        <button type="button" className="danger" onClick={() => remove(t)}>删除</button>
       </div>}
-    </div>}
-  </article>
+    </motion.article>
+  )
 }
+
 export function Trades({ report, open, initialClosed = false, client, ledgers, accounts, products, owner, hidden, version, edit, remove }: {
   report?: Portfolio; open: (id: number) => void; initialClosed?: boolean
   client: Client; ledgers: Ledger[]; accounts: Account[]; products: Product[]; owner: boolean; hidden: boolean; version: number
@@ -142,42 +176,62 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const current = useTrades(client, paths, version)
   return <>
     <div className="split history-bar">
-      <div className="segments">
-        <button aria-pressed={!showClosed} onClick={() => setShowClosed(false)}>全部交易记录</button>
-        <button aria-pressed={showClosed} onClick={() => setShowClosed(true)}>已清仓标的 · {closed.length}</button>
-      </div>
-      {!showClosed && <div className="segments" aria-label="交易历史布局">
-        {[false, true].map(value => <button key={String(value)} aria-pressed={compact === value} onClick={() => {
-          setCompact(value)
-          if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.historyLayout', value ? 'table' : 'cards')
-        }}>{value ? '紧凑对账表' : 'Bento 卡片'}</button>)}
-      </div>}
+      <Segmented
+        value={showClosed}
+        onChange={setShowClosed}
+        options={[
+          { value: false, label: '全部交易记录' },
+          { value: true, label: '已清仓标的 · ' + closed.length },
+        ]}
+      />
+      {!showClosed && (
+        <Segmented
+          ariaLabel="交易历史布局"
+          value={compact}
+          onChange={value => {
+            setCompact(value)
+            if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.historyLayout', value ? 'table' : 'cards')
+          }}
+          options={[
+            { value: false, label: 'Bento 卡片', icon: 'grid' },
+            { value: true, label: '紧凑对账表', icon: 'table' },
+          ]}
+        />
+      )}
     </div>
-    {showClosed ? <div className="bento">
-      {!closed.length && <p className="panel empty">暂无已清仓标的</p>}
-      {closed.map(p => <article key={p.product_id} className="panel holding">
-        <div className="split"><h3>{p.name} · {p.code}</h3><span className="badge">已清仓</span></div>
-        <small className="security-meta"><AssetTag kind={p.kind} />{p.accounts.map(a => a.platform + ' / ' + a.account_name).join('、')}</small>
-        <Metrics items={[
-          ['已实现盈亏', <Pnl value={p.realized_cny} hidden={hidden} />],
-          ['累计净分红', money(p.dividends_cny, hidden)],
-          ['总盈亏', <Pnl value={p.total_pnl_cny} hidden={hidden} />],
-        ]} />
-        <small>{p.trade_count} 笔 · 最后交易 {p.last_trade_date}</small>
-        <div className="actions"><button onClick={() => {
-          setProduct(String(p.product_id))
-          setAccount('')
-          setStart('')
-          setEnd('')
-          setKind('')
-          setShowClosed(false)
-          requestAnimationFrame(() => {
-            selector.current?.focus({ preventScroll: true })
-            selector.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-          })
-        }}>筛选交易</button><button className="link" onClick={() => open(p.product_id)}>查看详情</button></div>
-      </article>)}
-    </div> : <>
+    {showClosed ? (
+      <motion.div
+        key="closed-bento"
+        className="bento"
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.16, ease: EASE_QUINT }}
+      >
+        {!closed.length && <p className="panel empty">暂无已清仓标的</p>}
+        {closed.map(p => <article key={p.product_id} className="panel holding">
+          <div className="split"><h3>{p.name} · {p.code}</h3><span className="badge">已清仓</span></div>
+          <small className="security-meta"><AssetTag kind={p.kind} />{p.accounts.map(a => a.platform + ' / ' + a.account_name).join('、')}</small>
+          <Metrics items={[
+            ['已实现盈亏', <Pnl value={p.realized_cny} hidden={hidden} />],
+            ['累计净分红', money(p.dividends_cny, hidden)],
+            ['总盈亏', <Pnl value={p.total_pnl_cny} hidden={hidden} />],
+          ]} />
+          <small>{p.trade_count} 笔 · 最后交易 {p.last_trade_date}</small>
+          <div className="actions"><button onClick={() => {
+            setProduct(String(p.product_id))
+            setAccount('')
+            setStart('')
+            setEnd('')
+            setKind('')
+            setShowClosed(false)
+            requestAnimationFrame(() => {
+              selector.current?.focus({ preventScroll: true })
+              selector.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            })
+          }}>筛选交易</button><button className="link" onClick={() => open(p.product_id)}>查看详情</button></div>
+        </article>)}
+      </motion.div>
+    ) : <>
     <section className="panel filters history-filters">
       <AccountSelect accounts={accounts} all value={account} onChange={setAccount} />
       <label>标的<select ref={selector} value={product} onChange={e => setProduct(e.target.value)}>
@@ -190,30 +244,51 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         <option value="">全部类型</option>{Object.entries(tradeLabels).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
       </select></label>
     </section>
-    {current?.error ? <p className="banner error" role="alert">{current.error}</p> : !current?.rows ? <p role="status">正在加载流水…</p> :
+    {current?.error ? <Banner tone="error" role="alert">{current.error}</Banner> : !current?.rows ? <p role="status">正在加载流水…</p> :
       !current.rows.length ? <div className="panel empty">没有符合筛选条件的交易</div> : compact ?
-      <div className="table-wrap panel"><table><thead><tr>
-        <th>业务日期</th><th>账户 / 标的</th><th>交易类型</th><th>原币金额 / 费用</th><th>业务日汇率</th><th>人民币折算</th><th>人民币已实现盈亏</th>{owner && <th>操作</th>}
-      </tr></thead><tbody>{current.rows.map(t => {
-        const a = accounts.find(item => item.id === t.account_id)
-        const p = products.find(item => item.id === t.product_id)
-        return <tr key={t.id}><td className="date-cell">{t.date}</td>
-          <td>{a?.name ?? t.account_id} / {p?.name ?? t.product_id}<small>{p?.code} {t.note}</small></td>
-          <td>{tradeLabels[t.kind]}{t.quantity != null && <small>{numberText(t.quantity, hidden)} 份</small>}
-            {t.ratio != null && <small>拆股 {numberText(t.ratio, hidden)} 倍</small>}</td>
-          <td>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}
-            <small>费用 {money(t.fee, hidden, t.currency)}</small>
-            {t.kind === 'money_update' && <small>{t.income_mode === 'incremental' ? '新增收益' : '累计收益'} {money(t.income, hidden, t.currency)}</small>}</td>
-          <td>{numberText(t.fx_rate, hidden, 4)}<small>{t.business_fx.business_date ?? '—'} · {sourceLabel(t.business_fx)}</small><Status quote={t.business_fx} /></td>
-          <td>{money(t.cash_cny, hidden)}</td>
-          <td>{t.kind === 'sell' ? <Pnl value={t.realized_cny} hidden={hidden} /> : '—'}</td>
-          {owner && <td><div className="actions"><button onClick={() => edit(t)}>更正</button><button className="danger" onClick={() => remove(t)}>删除</button></div></td>}
-        </tr>
-      })}</tbody></table></div> :
-      <div className="bento">{current.rows.map(t => <TradeCard key={t.id} trade={t}
-        account={accounts.find(item => item.id === t.account_id)}
-        product={products.find(item => item.id === t.product_id)}
-        owner={owner} hidden={hidden} open={open} edit={edit} remove={remove} />)}</div>}
+      <motion.div
+        key="trades-table"
+        className="table-wrap panel"
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.16, ease: EASE_QUINT }}
+      >
+        <table><thead><tr>
+          <th>业务日期</th><th>账户 / 标的</th><th>交易类型</th><th>原币金额 / 费用</th><th>业务日汇率</th><th>人民币折算</th><th>人民币已实现盈亏</th>{owner && <th>操作</th>}
+        </tr></thead><tbody>{current.rows.map(t => {
+          const a = accounts.find(item => item.id === t.account_id)
+          const p = products.find(item => item.id === t.product_id)
+          return <tr key={t.id}><td className="date-cell">{t.date}</td>
+            <td>{a?.name ?? t.account_id} / {p?.name ?? t.product_id}<small>{p?.code} {t.note}</small></td>
+            <td>{tradeLabels[t.kind]}{t.quantity != null && <small>{numberText(t.quantity, hidden)} 份</small>}
+              {t.ratio != null && <small>拆股 {numberText(t.ratio, hidden)} 倍</small>}</td>
+            <td>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}
+              <small>费用 {money(t.fee, hidden, t.currency)}</small>
+              {t.kind === 'money_update' && <small>{t.income_mode === 'incremental' ? '新增收益' : '累计收益'} {money(t.income, hidden, t.currency)}</small>}</td>
+            <td>{numberText(t.fx_rate, hidden, 4)}<small>{t.business_fx.business_date ?? '—'} · {sourceLabel(t.business_fx)}</small><Status quote={t.business_fx} /></td>
+            <td>{money(t.cash_cny, hidden)}</td>
+            <td>{t.kind === 'sell' ? <Pnl value={t.realized_cny} hidden={hidden} /> : '—'}</td>
+            {owner && <td><div className="actions"><button onClick={() => edit(t)}>更正</button><button className="danger" onClick={() => remove(t)}>删除</button></div></td>}
+          </tr>
+        })}</tbody></table>
+      </motion.div> :
+      <div className="bento">
+        <AnimatePresence mode="popLayout" initial={false}>
+          {current.rows.map(t => (
+            <TradeCard
+              key={t.id}
+              trade={t}
+              account={accounts.find(item => item.id === t.account_id)}
+              product={products.find(item => item.id === t.product_id)}
+              owner={owner}
+              hidden={hidden}
+              open={open}
+              edit={edit}
+              remove={remove}
+            />
+          ))}
+        </AnimatePresence>
+      </div>}
     </>}
   </>
 }
@@ -260,11 +335,11 @@ export function Family({ dataOnly, openImport, client, ledger, owner, accounts, 
           setInvite(await client.request<Invite>(path + '/invites', 'POST'))
           setVersion(v => v + 1)
         })}>生成邀请码</button></div>
-        {invite && <div className="banner info"><label>一次性邀请码<input value={invite.invite} readOnly onFocus={e => e.target.select()} /></label>
+        {invite && <Banner tone="info"><label>一次性邀请码<input value={invite.invite} readOnly onFocus={e => e.target.select()} /></label>
           <p>有效期至 {new Date(invite.expires).toLocaleString('zh-CN')}</p>
           <button disabled={busy} onClick={() => void action(async () => { await navigator.clipboard.writeText(invite.invite); setStatus('邀请码已复制') })}>复制邀请码</button>
-        </div>}
-        <details><summary>未使用的邀请（{invites.data?.length ?? '…'}）</summary>
+        </Banner>}
+        <Collapsible title={`未使用的邀请（${invites.data?.length ?? '…'}）`}>
           {invites.error || (invites.data?.length === 0 && '暂无有效邀请')}
           {invites.data?.map(item => <div key={item.id} className="activity split">
             <span>{new Date(item.expires).toLocaleString('zh-CN')} 到期</span>
@@ -277,7 +352,7 @@ export function Family({ dataOnly, openImport, client, ledger, owner, accounts, 
               })
             }}>撤销邀请</button>
           </div>)}
-        </details>
+        </Collapsible>
         <button disabled={busy} onClick={() => setVersion(v => v + 1)}>刷新共享状态</button>
         {grants.error ? <p role="alert">{grants.error}</p> : !grants.data ? <p role="status">正在加载授权…</p> : !grants.data.length ?
           <p className="muted">当前没有已授权的家庭成员</p> :
@@ -321,8 +396,7 @@ export function Family({ dataOnly, openImport, client, ledger, owner, accounts, 
       </section>
     </>}
     {dataOnly && !owner && <section className="panel"><h2>导出账本</h2><p className="muted">请切换到本人名下的账本，导出 CSV 或 Excel。</p></section>}
-    {status && <p className="banner info" role="status">{status}</p>}
-    {error && <p className="banner error" role="alert">{error}</p>}
+    {status && <Banner tone="info" role="status">{status}</Banner>}
+    {error && <Banner tone="error" role="alert">{error}</Banner>}
   </>
 }
-

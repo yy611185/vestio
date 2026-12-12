@@ -63,11 +63,21 @@ internal fun AlertCenter(
             }
             items(visible, key = { it.key }) { alert ->
                 val p = alert.position
-                LedgerCard {
+                LedgerCard(Modifier.animateItem()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AssetTag(p.kind)
                         Text("${p.code} ${p.name}", Modifier.weight(1f))
-                        LedgerTextButton(onClick = { dismiss(listOf(alert.key)) }) { Text("忽略") }
+                        IconButton(
+                            onClick = { dismiss(listOf(alert.key)) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            AppIcon(
+                                VestioIcon.Close,
+                                tier = IconTier.Sm,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentDescription = "忽略 ${p.code} 估值提示"
+                            )
+                        }
                     }
                     alert.reasons.forEach { Badge(it.text, colors.warn, colors.warnBg) }
                     LedgerTextButton(onClick = { close(); inspect(p.product_id) }) { Text("查看溯源") }

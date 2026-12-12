@@ -3,6 +3,8 @@ import type { Client } from './api'
 import { Form, Input, field } from './forms'
 import { useResource } from './pages'
 import { errorText } from './format'
+import { AppIcon } from './icons'
+import { Banner, Collapsible } from './motion-primitives'
 
 interface Device { id: string; device: string; created_at: string; current: boolean }
 interface Event { id: number; action: string; created_at: string; user_id: number; details: Record<string, string | number> }
@@ -22,7 +24,7 @@ const services: Record<string, string> = { market: '定时估值', backup: '本�
 
 function Activity({ client, path, version }: { client: Client; path: string; version: number }) {
   const { data, error } = useResource<Event[]>(client, path + '/events', version)
-  return <details><summary>{path === '/auth' ? '登录与安全记录' : '账本操作记录'}</summary>
+  return <Collapsible title={path === '/auth' ? '登录与安全记录' : '账本操作记录'}>
     <small>{error || '最近 100 条，按操作时间倒序排列'}</small>
     {data?.map(e => <div className="activity" key={e.id}>
       <strong>{actions[e.action] ?? e.action}</strong>
@@ -31,7 +33,7 @@ function Activity({ client, path, version }: { client: Client; path: string; ver
       {e.details.imported_trades && ' · ' + e.details.imported_trades + ' 笔'}
       <small>{time(e.created_at)} · 用户 #{e.user_id}</small>
     </div>)}
-  </details>
+  </Collapsible>
 }
 
 export function Security({ group, client, path, signOut }: {
@@ -56,9 +58,14 @@ export function Security({ group, client, path, signOut }: {
   }
 
   return <section className="security">
-    <div className="actions"><button disabled={busy} onClick={() => refresh(v => v + 1)}>刷新状态</button></div>
-    {message && <p role="status">{message}</p>}
-    {group === 1 && <><details><summary>修改密码</summary>
+    <div className="actions">
+      <button type="button" className="icon-btn" disabled={busy} onClick={() => refresh(v => v + 1)}>
+        <AppIcon name="refresh" tier="sm" className={busy ? 'spin' : undefined} />
+        <span>刷新状态</span>
+      </button>
+    </div>
+    {message && <Banner tone="info" role="status">{message}</Banner>}
+    {group === 1 && <><Collapsible title="修改密码">
       <Form label="修改密码并注销全部设备" onSave={async data => {
         const next = field(data, 'new')
         if (next !== field(data, 'repeat')) throw new Error('两次输入的新密码不一致')
@@ -69,26 +76,26 @@ export function Security({ group, client, path, signOut }: {
         <Input label="新密码（8–128 位，含小写字母和数字）" type="password" name="new" minLength={8} maxLength={128} required autoComplete="new-password" />
         <Input label="确认新密码" type="password" name="repeat" required autoComplete="new-password" />
       </Form>
-    </details>
-    <details><summary>登录设备（{sessions.data?.length ?? '…'}）</summary>
+    </Collapsible>
+    <Collapsible title={`登录设备（${sessions.data?.length ?? '…'}）`}>
       {sessions.error}
       {sessions.data?.map(d => <div key={d.id} className="activity">
         <strong>{d.current ? '当前设备' : '其他会话'} · {time(d.created_at)}</strong><small>{d.device}</small>
         {!d.current && <button disabled={busy} onClick={() => remove('/auth/sessions/' + d.id, '注销此会话')}>注销此设备</button>}
       </div>)}
       <button className="danger" disabled={busy} onClick={() => remove('/auth/sessions', '注销全部设备（包括本机）', true)}>注销全部设备</button>
-    </details>
+    </Collapsible>
     <Activity client={client} path="/auth" version={version} />
     </>}
     {path && group === 4 && <>
       <Activity client={client} path={path} version={version} />
     </>}
-    {group === 5 && <details open><summary>服务运行状态</summary>
+    {group === 5 && <Collapsible defaultOpen title="服务运行状态">
       {health.error || <small>数据库版本 {health.data?.schema_version} · 显示最近一次成功时间</small>}
       {Object.entries(health.data?.services ?? {}).map(([key, status]) => <div className="activity" key={key}>
         <strong>{services[key]} · {status.ok ? '正常' : status.last_success ? '已超时' : '未收到记录'}</strong>
         {status.last_success && <small>{time(status.last_success)}</small>}
       </div>)}
-    </details>}
+    </Collapsible>}
   </section>
 }

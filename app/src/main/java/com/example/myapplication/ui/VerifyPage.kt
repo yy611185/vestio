@@ -1,14 +1,25 @@
 package com.example.myapplication.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
 import com.example.myapplication.ui.theme.*
@@ -57,7 +68,9 @@ internal fun VerifyPage(
                 if (context.permits(LedgerAction.Record)) {
                     val kind = if (position.kind == AssetKind.money) TradeKind.money_update else TradeKind.buy
                     LedgerTextButton(onClick = { onEdit(Editor(kind, position.product_id, position.accounts.first().account_id)) }) {
-                        Text("+ 记录该标的")
+                        AppIcon(VestioIcon.Plus, tier = IconTier.Xs, strokeWidth = 2.1f)
+                        Spacer(Modifier.width(4.dp))
+                        Text("记录该标的")
                     }
                 }
             }
@@ -108,13 +121,34 @@ internal fun VerifyPage(
                         ValueRow("七日年化 · 公开参考", yield.annualized?.let { "$it%" } ?: "待更新")
                     }
                 }
-                account.lots.forEach { lot ->
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    val kind = TradeKind.entries.firstOrNull { it.name == lot.kind }?.label ?: "平均成本池"
-                    Meta("$kind · ${lot.date} · 剩余 ${formatQuantity(lot.quantity, hidden)}")
-                    ValueRow("单位成本 · 业务日汇率",
-                        "${formatAmount(lot.unit_cost, hidden, currency, digits = priceDigits(position.kind))} · ${formatAmount(lot.fx_rate, false, digits = 4)}")
-                    ValueRow("剩余人民币成本", formatAmount(lot.cost_cny, hidden, "CNY"))
+                if (account.lots.isNotEmpty()) {
+                    var showLots by rememberSaveable(account.account_id) { mutableStateOf(true) }
+                    val chevronAngle by animateFloatAsState(if (showLots) 180f else 0f, label = "LotsChevron")
+                    LedgerTextButton(onClick = { showLots = !showLots }) {
+                        AppIcon(
+                            VestioIcon.ChevronDown,
+                            tier = IconTier.Xs,
+                            modifier = Modifier.graphicsLayer { rotationZ = chevronAngle }
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (position.kind == AssetKind.us_stock || position.kind == AssetKind.hk_stock) "FIFO 剩余成本批次 (${account.lots.size})" else "加权平均成本池")
+                    }
+                    AnimatedVisibility(
+                        visible = showLots,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            account.lots.forEach { lot ->
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                val kind = TradeKind.entries.firstOrNull { it.name == lot.kind }?.label ?: "平均成本池"
+                                Meta("$kind · ${lot.date} · 剩余 ${formatQuantity(lot.quantity, hidden)}")
+                                ValueRow("单位成本 · 业务日汇率",
+                                    "${formatAmount(lot.unit_cost, hidden, currency, digits = priceDigits(position.kind))} · ${formatAmount(lot.fx_rate, false, digits = 4)}")
+                                ValueRow("剩余人民币成本", formatAmount(lot.cost_cny, hidden, "CNY"))
+                            }
+                        }
+                    }
                 }
                 account.reinvestments.forEach {
                     Meta("${it.date} · 分红再投新增 ${formatQuantity(it.quantity, hidden)} 份")
