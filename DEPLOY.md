@@ -126,4 +126,4 @@ backend\.venv\Scripts\python.exe app\src\test\run_fastapi_integration.py
 apksigner verify --verbose --print-certs app\build\outputs\apk\release\app-release.apk
 ```
 
-将 SDK build-tools 所在目录加入 PATH 并核对证书指纹。Release 仅用 HTTPS。在「家庭 → 切换数据源」填写 https://ledger.example.com，不加 /api/v1。离线演示记录不会上传。真机验收登录、邀请兑换、只读隔离、导出保存与主动分享。
+将 SDK build-tools 所在目录加入 PATH 并核对证书指纹。Release 仅用 HTTPS。可在打包时通过环境变量 `LEDGER_SERVER_URL` 或本地不入库的 `local.properties`（`ledger.serverUrl=https://ledger.example.com`）预填默认后端地址，也可在 App 顶栏或「家庭 → 切换数据源」填写 https://ledger.example.com，不加 /api/v1。离线演示记录不会上传。真机验收登录、邀请兑换、只读隔离、导出保存与主动分享。

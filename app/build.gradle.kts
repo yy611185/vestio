@@ -1,3 +1,6 @@
+import java.net.URI
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -9,12 +12,33 @@ android {
         version = release(37)
     }
 
+    val localPropsText = providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.orNull
+    val localProps = Properties().apply {
+        if (!localPropsText.isNullOrEmpty()) load(localPropsText.reader())
+    }
+    val rawServerUrl = (providers.environmentVariable("LEDGER_SERVER_URL").orNull
+        ?: providers.gradleProperty("ledger.serverUrl").orNull
+        ?: localProps.getProperty("ledger.serverUrl")
+        ?: "").trim().trimEnd('/')
+    if (rawServerUrl.isNotEmpty()) {
+        val uri = URI(rawServerUrl)
+        require(uri.scheme in setOf("https", "http") && !uri.host.isNullOrBlank() && uri.rawPath.isNullOrEmpty() &&
+            uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
+            "LEDGER_SERVER_URL / ledger.serverUrl 须为不含路径的有效地址，例如 https://ledger.example.com"
+        }
+        require(uri.scheme == "https" || uri.host in setOf("10.0.2.2", "127.0.0.1", "localhost")) {
+            "远程 LEDGER_SERVER_URL / ledger.serverUrl 须使用 HTTPS"
+        }
+    }
+    val escapedServerUrl = rawServerUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+
     defaultConfig {
         applicationId = "com.example.myapplication"
         minSdk = 24
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedServerUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

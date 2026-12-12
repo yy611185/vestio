@@ -22,14 +22,36 @@ import com.example.myapplication.BuildConfig
 
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 
+internal fun resolveInitialServerAddress(saved: String?, online: Boolean, configured: String, debug: Boolean): String {
+    val preset = configured.trim().trimEnd('/')
+    val stored = saved?.trim()?.trimEnd('/').orEmpty()
+    if (preset.isNotEmpty() && (stored.isEmpty() || (!online && stored == HttpLedgerApiTransport.EMULATOR_ADDRESS))) {
+        return preset
+    }
+    if (stored.isNotEmpty()) return stored
+    return if (debug) HttpLedgerApiTransport.EMULATOR_ADDRESS else ""
+}
+
+internal fun shouldPromptInitialConnection(configured: String, online: Boolean, demoChosen: Boolean): Boolean =
+    configured.isNotBlank() && !online && !demoChosen
+
 @Composable
 fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
     val prefs = LocalContext.current.getSharedPreferences("ledger_connection", 0)
-    var address by remember { mutableStateOf(prefs.getString("address", null) ?: if (BuildConfig.DEBUG) HttpLedgerApiTransport.EMULATOR_ADDRESS else "") }
+    val initialOnline = remember { prefs.getBoolean("online", false) }
+    var address by remember {
+        mutableStateOf(resolveInitialServerAddress(
+            prefs.getString("address", null), initialOnline, BuildConfig.DEFAULT_SERVER_URL, BuildConfig.DEBUG
+        ))
+    }
     var username by remember { mutableStateOf(prefs.getString("username", "").orEmpty()) }
     var token by remember { mutableStateOf(prefs.getString("token", null)) }
-    var online by remember { mutableStateOf(prefs.getBoolean("online", false)) }
-    var showConnection by rememberSaveable { mutableStateOf(false) }
+    var online by remember { mutableStateOf(initialOnline) }
+    var showConnection by rememberSaveable {
+        mutableStateOf(shouldPromptInitialConnection(
+            BuildConfig.DEFAULT_SERVER_URL, initialOnline, prefs.getBoolean("demo_chosen", false)
+        ))
+    }
     var expired by rememberSaveable { mutableStateOf(false) }
 
     val logout = rememberLedgerOperation()
@@ -60,7 +82,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
                     val endpoint = address
                     fun clearSession() {
                         logoutError = null
-                        prefs.edit().putBoolean("online", false).remove("token").apply()
+                        prefs.edit().putBoolean("online", false).putBoolean("demo_chosen", true).remove("token").apply()
                         online = false
                         token = null
                         expired = false
@@ -75,7 +97,8 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
                 },
                 onConnected = { server, session ->
                     prefs.edit().putString("address", server).putString("username", session.username)
-                        .putString("token", session.token).putBoolean("online", true).apply()
+                        .putString("token", session.token).putBoolean("online", true)
+                        .putBoolean("demo_chosen", false).apply()
                     logoutError = null
                     address = server
                     username = session.username
@@ -135,8 +158,11 @@ private fun ConnectionDialog(
                 if (expired) StatusBanner("登录已失效，请重新登录。", warn = true)
                 Chips(listOf(false, true), register, { if (it) "邀请注册" else "登录" }, { register = it })
                 InputField("服务器地址", server, { server = it }, keyboard = KeyboardType.Uri)
-                Meta(if (BuildConfig.DEBUG) "调试地址 http://10.0.2.2:8000，线上使用 HTTPS 域名。"
-                    else "填写 https:// 开头的域名，不含 /api/v1。")
+                Meta(when {
+                    BuildConfig.DEFAULT_SERVER_URL.isNotBlank() -> "已预设服务器地址，可直接登录，也可按需修改。"
+                    BuildConfig.DEBUG -> "调试地址 http://10.0.2.2:8000，线上使用 HTTPS 域名。"
+                    else -> "填写 https:// 开头的域名，不含 /api/v1。"
+                })
                 if (register) Meta("密码至少 8 位，需包含小写字母和数字。")
                 logoutError?.let { StatusBanner(it, warn = true) }
                 if (BuildConfig.DEBUG && !hasLocalPermission) LedgerTextButton(enabled = !operation.busy && !loggingOut, onClick = {

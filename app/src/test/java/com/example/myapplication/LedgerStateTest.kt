@@ -6,6 +6,8 @@ import com.example.myapplication.ui.history
 import com.example.myapplication.ui.valuationAlerts
 import com.example.myapplication.ui.filterAlerts
 import com.example.myapplication.ui.historyFields
+import com.example.myapplication.ui.resolveInitialServerAddress
+import com.example.myapplication.ui.shouldPromptInitialConnection
 import com.example.myapplication.ui.theme.ledgerColors
 import org.junit.Assert.*
 import org.junit.Test
@@ -238,5 +240,19 @@ class LedgerStateTest {
         assertTrue(members.getValue("xl/worksheets/sheet1.xml").contains("AAPL"))
         assertTrue(members.getValue("xl/worksheets/sheet2.xml").contains("2026-11-25"))
         assertFalse(members.getValue("xl/worksheets/sheet2.xml").contains("2026-10-15"))
+    }
+
+    @Test fun presetServerAddressReplacesEmptyOrOfflineEmulatorAndPromptsOnce() {
+        val preset = "https://finance.example.com"
+        assertEquals(preset, resolveInitialServerAddress(null, online = false, configured = "$preset/", debug = true))
+        assertEquals(preset, resolveInitialServerAddress(HttpLedgerApiTransport.EMULATOR_ADDRESS, online = false, configured = preset, debug = true))
+        assertEquals(HttpLedgerApiTransport.EMULATOR_ADDRESS, resolveInitialServerAddress(HttpLedgerApiTransport.EMULATOR_ADDRESS, online = true, configured = preset, debug = true))
+        assertEquals("https://custom.example.com", resolveInitialServerAddress("https://custom.example.com", online = false, configured = preset, debug = true))
+        assertEquals(HttpLedgerApiTransport.EMULATOR_ADDRESS, resolveInitialServerAddress(null, online = false, configured = "", debug = true))
+        assertEquals("", resolveInitialServerAddress(null, online = false, configured = "", debug = false))
+        assertTrue(shouldPromptInitialConnection(preset, online = false, demoChosen = false))
+        assertFalse(shouldPromptInitialConnection(preset, online = true, demoChosen = false))
+        assertFalse(shouldPromptInitialConnection(preset, online = false, demoChosen = true))
+        assertFalse(shouldPromptInitialConnection("", online = false, demoChosen = false))
     }
 }
