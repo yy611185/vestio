@@ -43,14 +43,38 @@ function valuationSummary(a: AccountPosition, p: Position, hidden: boolean) {
     {p.currency === 'USD' && a.fx.status !== 'fresh' && <small>汇率 <Status quote={a.fx} /></small>}
   </div>
 }
+const DISMISSED_ALERTS_KEY = 'vestio.dismissed_alerts'
+const readDismissedAlerts = (): string[] => {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(DISMISSED_ALERTS_KEY) ?? '[]')
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+const alertKey = (p: Position) => {
+  const states = p.accounts
+    .flatMap(a => [a.valuation, a.fx])
+    .filter(q => ['stale_fallback', 'pending_valuation'].includes(q.status))
+    .map(q => `${q.status}:${q.business_date ?? q.as_of ?? ''}`)
+    .sort()
+  return `${p.product_id}|${[...new Set(states)].join(',')}`
+}
 export function Overview({ report, accounts, hidden, toggleHidden, open, update }: {
   report: Portfolio; accounts: Account[]; hidden: boolean; toggleHidden: () => void
   open: (id: number) => void; update?: (id: number, accountId?: number) => void
 }) {
   const [platform, setPlatform] = useState('')
   const [compact, setCompact] = useState(() => !window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.layout') === 'table')
+  const [dismissed, setDismissed] = useState<string[]>(readDismissedAlerts)
+  const dismissAlert = (key: string) => setDismissed(prev => {
+    const next = prev.includes(key) ? prev : [...prev, key]
+    try { sessionStorage.setItem(DISMISSED_ALERTS_KEY, JSON.stringify(next)) } catch {}
+    return next
+  })
   const { totals, positions, usd_cny: fx } = report
   const affected = positions.filter(p => p.accounts.some(a => [a.valuation, a.fx].some(q => ['stale_fallback', 'pending_valuation'].includes(q.status))))
+  const visibleAffected = affected.filter(p => !dismissed.includes(alertKey(p)))
   const platforms = [...new Set([...accounts.map(a => a.platform), ...positions.flatMap(p => p.accounts.map(a => a.platform))])]
   const shown = positions.map(p => ({ p, rows: p.accounts.filter(a => !platform || a.platform === platform) })).filter(row => row.rows.length)
   return <>
@@ -68,10 +92,16 @@ export function Overview({ report, accounts, hidden, toggleHidden, open, update 
       ]} />
       <Distribution portfolio={report} />
     </section>
-    {affected.map(p => <div key={p.product_id} className="banner warn valuation-alert">
-      <span>{p.code} {p.name} · <span className="status">{p.accounts.some(a => [a.valuation, a.fx].some(q => q.status === 'pending_valuation')) ? '待估值' : '沿用历史有效值'}</span></span>
-      <button onClick={() => open(p.product_id)}>查看溯源</button>
-    </div>)}
+    {visibleAffected.map(p => {
+      const key = alertKey(p)
+      return <div key={p.product_id} className="banner warn valuation-alert">
+        <span>{p.code} {p.name} · <span className="status">{p.accounts.some(a => [a.valuation, a.fx].some(q => q.status === 'pending_valuation')) ? '待估值' : '沿用历史有效值'}</span></span>
+        <div className="valuation-alert-actions">
+          <button type="button" onClick={() => open(p.product_id)}>查看溯源</button>
+          <button type="button" className="alert-close" aria-label={`关闭 ${p.code} ${p.name} 估值提示`} title="关闭提示" onClick={() => dismissAlert(key)}>×</button>
+        </div>
+      </div>
+    })}
     <div className="split section-title"><h2>持仓</h2><div className="segments" aria-label="持仓布局">
       {[false, true].map(value => <button key={String(value)} aria-pressed={compact === value} onClick={() => {
         setCompact(value)

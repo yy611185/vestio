@@ -26,7 +26,8 @@ import java.math.RoundingMode
 @Composable
 internal fun AssetsPage(
     context: LedgerContext, portfolio: Portfolio, accounts: List<Account>,
-    hidden: Boolean, onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
+    hidden: Boolean, dismissedAlerts: Set<String> = emptySet(), onDismissAlert: (String) -> Unit = {},
+    onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
     onAddAccount: () -> Unit, onRedeem: () -> Unit
 ) {
     var platform by rememberSaveable { mutableStateOf<String?>(null) }
@@ -41,7 +42,7 @@ internal fun AssetsPage(
     val anomalies = portfolio.positions.filter { position ->
         position.accounts.any { row ->
             row.valuation.status != "fresh" || (row.fx.status != "fresh" && row.fx.status != "identity")
-        }
+        } && alertKey(position) !in dismissedAlerts
     }
 
     LazyColumn(
@@ -52,8 +53,9 @@ internal fun AssetsPage(
         item { Hero(portfolio, hidden, onPrivacy) }
         items(anomalies, key = { "status-${it.product_id}" }) { position ->
             val pending = position.accounts.any { it.valuation.value == null || it.fx.value == null }
+            val key = alertKey(position)
             StatusBanner("${position.code} ${position.name} · ${if (pending) "待估值" else "沿用历史有效值"}",
-                warn = true, onClick = { onInspect(position.product_id) })
+                warn = true, onClick = { onInspect(position.product_id) }, onDismiss = { onDismissAlert(key) })
         }
         item {
             Column {
@@ -134,6 +136,15 @@ internal fun AssetsPage(
             }
         }
     }
+}
+
+private fun alertKey(position: Position): String {
+    val states = position.accounts.flatMap { listOf(it.valuation, it.fx) }
+        .filter { it.status == "stale_fallback" || it.status == "pending_valuation" }
+        .map { "${it.status}:${it.business_date ?: it.as_of ?: ""}" }
+        .distinct()
+        .sorted()
+    return "${position.product_id}|${states.joinToString(",")}"
 }
 
 private fun pnlPercent(values: Metrics): String? {

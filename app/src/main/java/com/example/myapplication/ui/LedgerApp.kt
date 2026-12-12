@@ -21,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
@@ -61,6 +63,7 @@ fun LedgerApp(
     var selectedExplicitly by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf(Page.Assets) }
     var selectedProduct by rememberSaveable { mutableStateOf<Int?>(null) }
+    var dismissedAlerts by rememberSaveable { mutableStateOf(listOf<String>()) }
     var switching by rememberSaveable { mutableStateOf(false) }
     var setup by rememberSaveable { mutableStateOf<Setup?>(null) }
     var editor by remember { mutableStateOf<Editor?>(null) }
@@ -187,6 +190,8 @@ fun LedgerApp(
                     val editTrade: (Editor) -> Unit = { if (ready) editor = it }
                     when (page) {
                         Page.Assets -> AssetsPage(context, data.portfolio, data.accounts, hidden,
+                            dismissedAlerts = dismissedAlerts.toSet(),
+                            onDismissAlert = { key -> if (key !in dismissedAlerts) dismissedAlerts = dismissedAlerts + key },
                             onPrivacy = { hidden = !hidden }, onInspect = ::inspect, onEdit = editTrade,
                             onAddAccount = { if (ready) setup = Setup.Account }, onRedeem = { if (ready) setup = Setup.Invite })
                         Page.Verify -> VerifyPage(data.portfolio, selectedProduct, hidden, context,
@@ -369,7 +374,10 @@ internal fun LedgerCard(modifier: Modifier = Modifier, content: @Composable Colu
 }
 
 @Composable
-internal fun StatusBanner(text: String, modifier: Modifier = Modifier, warn: Boolean = false, onClick: (() -> Unit)? = null) {
+internal fun StatusBanner(
+    text: String, modifier: Modifier = Modifier, warn: Boolean = false,
+    onClick: (() -> Unit)? = null, onDismiss: (() -> Unit)? = null
+) {
     val colors = LocalLedgerColors.current
     val bg = if (warn) colors.warnBg else colors.infoBg
     val ink = if (warn) colors.warn else colors.info
@@ -379,6 +387,12 @@ internal fun StatusBanner(text: String, modifier: Modifier = Modifier, warn: Boo
             Text(text, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), style = NumericTextStyles.Body)
             if (onClick != null) TextButton(onClick, shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.textButtonColors(contentColor = ink)) { Text("查看溯源") }
+            if (onDismiss != null) IconButton(
+                onDismiss,
+                modifier = Modifier.size(36.dp).semantics { contentDescription = "关闭提示" }
+            ) {
+                Text("×", color = ink, style = MaterialTheme.typography.titleMedium)
+            }
         }
     }
 }
