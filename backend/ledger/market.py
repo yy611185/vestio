@@ -2,7 +2,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -221,18 +221,22 @@ def quote_data(row, day, probe=None):
                 session=row.session, fetched_at=utc(row.fetched_at), status=status)
 
 
-def record(db, target, observation, probe=True):
+def record(db, target, observation, probe=True, cache=None):
     market, code, kind, _ = target
     if probe:
         db.merge(Probe(market=market, code=code, kind=kind, attempted_at=now(),
                        failed=int(observation is None)))
     if observation is not None:
-        already = db.scalar(select(Quote).where(
+        key = observation["source"], utc(observation["as_of"])
+        already = cache.get(key) if cache is not None else db.scalar(select(Quote).where(
             Quote.market == market, Quote.code == code, Quote.kind == kind,
             Quote.source == observation["source"], Quote.as_of == observation["as_of"],
         ))
         if already is None:
-            db.add(Quote(**observation))
+            item = Quote(**observation)
+            db.add(item)
+            if cache is not None:
+                cache[key] = item
             return True
         if utc(already.fetched_at) > utc(observation["fetched_at"]):
             return False
@@ -255,4 +259,148 @@ def collect_targets(targets):
         return list(pool.map(isolated, targets))
 
 
+def record_many(db, target, observations):
+    market, code, kind, _ = target
+    cache = {(q.source, utc(q.as_of)): q for q in db.scalars(select(Quote).where(
+        Quote.market == market, Quote.code == code, Quote.kind == kind))}
+    return [row["business_date"] for row in observations if record(db, target, row, False, cache)]
 
+
+def fund_series(client, target, start, end):
+    import json
+    response = client.get(f"https://fund.eastmoney.com/pingzhongdata/{target[1]}.js")
+    response.raise_for_status()
+    series = re.search(r"var Data_netWorthTrend\s*=\s*(\[.*?\]);", response.text, re.S)
+    for row in json.loads(series.group(1), parse_float=Decimal):
+        yield timestamp(row["x"] // 1000).astimezone(CN).date(), row["y"], "Eastmoney fund public series"
+
+
+def fund_pages(client, target, start, end):
+    code = target[1]
+    for page in range(1, 501):
+        data = decimal_json(client.get(
+            "https://api.fund.eastmoney.com/f10/lsjz",
+            params=dict(fundCode=code, pageIndex=page, pageSize=20,
+                        startDate=str(start), endDate=str(end)),
+            headers={"Referer": f"https://fundf10.eastmoney.com/jjjz_{code}.html"},
+        ))
+        rows = data["Data"]["LSJZList"]
+        for row in rows:
+            yield date.fromisoformat(row["FSRQ"]), row["DWJZ"], "Eastmoney Fund F10"
+        if len(rows) < 20 or page * 20 >= int(data.get("TotalCount") or 10000):
+            break
+
+
+def alpaca_daily(client, target, start, end):
+    headers = {"APCA-API-KEY-ID": os.getenv("APCA_API_KEY_ID"),
+               "APCA-API-SECRET-KEY": os.getenv("APCA_API_SECRET_KEY")}
+    params = dict(timeframe="1Day", adjustment="raw", start=str(start), end=str(end),
+                  limit=10000, feed="iex")
+    for _ in range(10):
+        data = decimal_json(client.get(f"https://data.alpaca.markets/v2/stocks/{target[1]}/bars",
+                                       params=params, headers=headers))
+        for bar in data["bars"]:
+            yield datetime.fromisoformat(bar["t"]).astimezone(US).date(), bar["c"], "Alpaca IEX raw 1d"
+        if not data.get("next_page_token"):
+            break
+        params["page_token"] = data["next_page_token"]
+
+
+HK = ZoneInfo("Asia/Hong_Kong")
+
+
+def split_chart(client, target, start, host="query1"):
+    market, code, _, currency = target
+    symbol, zone = (f"{int(code):04d}.HK", HK) if market == "HK" else (code, US)
+    # Include splits after disposal to undo Yahoo's adjustment for closed positions.
+    until = now()
+    chart = decimal_json(client.get(
+        f"https://{host}.finance.yahoo.com/v8/finance/chart/{symbol}",
+        params=dict(period1=int(datetime.combine(start, time(), zone).timestamp()),
+                    period2=int(until.timestamp()), interval="1d", events="splits"),
+    ))["chart"]["result"][0]
+    if chart["meta"]["symbol"] != symbol or chart["meta"]["currency"] != currency:
+        raise ValueError("unexpected chart")
+    splits = []
+    for event in chart.get("events", {}).get("splits", {}).values():
+        instant = timestamp(event["date"])
+        if instant <= until:
+            splits.append((instant.astimezone(zone).date(), number(event["numerator"]),
+                           number(event["denominator"])))
+    return chart, zone, splits
+
+
+def yahoo_daily(client, target, start, end):
+    chart, zone, splits = split_chart(client, target, start)
+    source = "Yahoo Finance HK 1d" if zone == HK else "Yahoo Finance 1d"
+    closes = chart["indicators"]["quote"][0]["close"]
+    for raw, close in zip(chart["timestamp"], closes, strict=True):
+        if close is None:
+            continue
+        day = timestamp(raw).astimezone(zone).date()
+        with localcontext() as ctx:
+            ctx.prec = 48
+            value = number(close)
+            for split, numerator, denominator in splits:
+                if day < split:
+                    value = value * numerator / denominator
+        yield day, value, source
+
+
+def nasdaq_daily(client, target, start, end):
+    # Without a raw adjustment flag only use dates with no subsequent split.
+    _, _, splits = split_chart(client, target, start, "query2")
+    start = max([start] + [day for day, _, _ in splits])
+    if start > end:
+        return
+    for offset in range(0, 20000, 1000):
+        rows = decimal_json(client.get(
+            f"https://api.nasdaq.com/api/quote/{target[1]}/historical",
+            params=dict(assetclass="stocks", fromdate=str(start), todate=str(end), limit=1000, offset=offset),
+            headers={"Accept": "application/json", "Origin": "https://www.nasdaq.com"},
+        ))["data"]["tradesTable"]["rows"]
+        for row in rows:
+            day = datetime.strptime(row["date"], "%m/%d/%Y").date()
+            if day >= start:
+                yield day, row["close"].replace("$", "").replace(",", ""), "Nasdaq historical close"
+        if len(rows) < 1000:
+            break
+
+
+def historical_quotes(target, start, end):
+    import logging
+    market, code, kind, currency = target
+    if kind == "money_yield":
+        return []
+    providers = [fund_series, fund_pages] if kind == "nav" else [yahoo_daily]
+    if market == "US":
+        if os.getenv("APCA_API_KEY_ID") and os.getenv("APCA_API_SECRET_KEY"):
+            providers.insert(0, alpaca_daily)
+        providers.append(nasdaq_daily)
+    zone = US if market == "US" else HK if market == "HK" else CN
+    with httpx.Client(timeout=15, headers={"User-Agent": "Mozilla/5.0 Chrome/131.0.0.0"}) as client:
+        for provider in providers:
+            try:
+                rows = list(provider(client, target, start, end))
+                fetched = now()
+                result = []
+                for day, value, source in rows:
+                    if not start <= day <= min(end, fetched.astimezone(zone).date()):
+                        continue
+                    as_of = daily(str(day)) if kind == "nav" else datetime.combine(day, time(16), zone)
+                    if utc(as_of) > fetched:
+                        continue
+                    try:
+                        price = number(value)
+                    except (ArithmeticError, ValueError):
+                        continue
+                    result.append(dict(market=market, code=code, kind=kind, currency=currency,
+                                       value=price, as_of=as_of, business_date=day, source=source,
+                                       session="nav" if kind == "nav" else "regular_close",
+                                       fetched_at=fetched, status="fresh"))
+                if result:
+                    return result
+            except (httpx.HTTPError, ValueError, ArithmeticError, KeyError, IndexError,
+                    TypeError, AttributeError, OSError) as exc:
+                logging.getLogger(__name__).warning("%s %s %s", code, provider.__name__, type(exc).__name__)
+    return []

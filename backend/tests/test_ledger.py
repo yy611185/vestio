@@ -245,6 +245,7 @@ def test_empty_quote_and_worker_daily_gap(fx, monkeypatch):
     from ledger.db import Snapshot
     with fx.app.state.sessions() as db, write(db):
         db.execute(delete(Snapshot).where(Snapshot.date >= fx.days[4]))
+    monkeypatch.setattr("ledger.worker.historical_quotes", lambda *args: [])
     monkeypatch.setattr("ledger.worker.collect_targets", lambda targets: [(None, [], []) for _ in targets])
     run_cycle(fx.app.state.sessions)
     run_cycle(fx.app.state.sessions)

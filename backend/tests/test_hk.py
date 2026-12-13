@@ -103,12 +103,13 @@ def test_historical_worker(fx, monkeypatch):
     fx.add(hk, "buy", 1, quantity="2", price="100")
     assert fx.report()["hkd_cny"]["status"] == "pending_valuation"
     def history(currency, start, end):
-        assert currency == "HKD" and start < end == fx.days[1]
+        assert currency == "HKD" and start < end == fx.days[4]
         return [dict(market="FX", code=currency, kind="fx", currency="CNY",
                      value=Decimal("0.91234567890123456789"), source="fixture",
                      as_of=daily(str(fx.days[0])), business_date=fx.days[0],
                      fetched_at=daily(str(fx.days[5])), session="daily_reference", status="fresh")]
     monkeypatch.setattr("ledger.worker.historical_fx", history)
+    monkeypatch.setattr("ledger.worker.historical_quotes", lambda *args: [])
     monkeypatch.setattr("ledger.worker.collect_targets", lambda ts: [(None, [], []) for _ in ts])
     fx.quote("HK", "00700", "price", 4, "110")
     run_cycle(fx.app.state.sessions)

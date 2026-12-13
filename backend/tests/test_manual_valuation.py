@@ -56,6 +56,7 @@ def test_queue(book, monkeypatch):
                       fetched_at=now(), status="fresh", session="regular"), [], None)
                 for m, c, k, u in targets]
 
+    monkeypatch.setattr("ledger.worker.historical_quotes", lambda *args: [])
     monkeypatch.setattr(worker, "collect_targets", collect)
     monkeypatch.setattr(worker, "historical_fx", lambda *args: [])
     assert worker.run_job(sessions)
@@ -67,6 +68,7 @@ def test_queue(book, monkeypatch):
     assert Decimal(book.report()["positions"][0]["market_value"]) == Decimal("14.4")
     assert "秒" in check(book.ledger_call("POST", "/valuations"), 429)["detail"]
     monkeypatch.setenv("MANUAL_VALUATION_COOLDOWN_SECONDS", "0")
+    monkeypatch.setattr("ledger.worker.historical_quotes", lambda *args: [])
     monkeypatch.setattr(worker, "collect_targets", lambda targets: [(None, [], None)] * len(targets))
     new = submit(book)
     assert worker.run_job(sessions, new)
@@ -137,6 +139,7 @@ def test_poll_only_fills_history_for_requested_ledger(book, monkeypatch):
         assert delay == 1.5
         raise StopIteration
 
+    monkeypatch.setattr("ledger.worker.historical_quotes", lambda *args: [])
     monkeypatch.setattr(worker, "collect_targets", collect)
     monkeypatch.setattr(worker, "historical_fx", history)
     monkeypatch.setattr(worker, "time", type("Clock", (), {"sleep": staticmethod(stop)}))
@@ -153,6 +156,7 @@ def test_poll_only_fills_history_for_requested_ledger(book, monkeypatch):
 
 def test_expired_runner_cannot_publish_late_result(book, monkeypatch):
     sessions = book.app.state.sessions
+    book.add(book.product("fund", "100001"), "buy", 0, price="1", quantity="1")
     job = submit(book)
 
     def replace(targets):
@@ -161,8 +165,15 @@ def test_expired_runner_cannot_publish_late_result(book, monkeypatch):
         assert submit(book) != job
         return [(None, [], None)] * len(targets)
 
+    def delayed(target, start, end):
+        return [dict(market="FUND", code="100001", kind="nav", currency="CNY", value=Decimal("1"),
+                     as_of=daily(str(start)), business_date=start, session="nav",
+                     source="mock", fetched_at=now(), status="fresh")]
+
+    monkeypatch.setattr(worker, "historical_quotes", delayed)
     monkeypatch.setattr(worker, "collect_targets", replace)
     assert worker.run_job(sessions, job)
     assert status(book, job)["status"] == "failed"
     with sessions() as db:
         assert db.scalar(select(worker.Probe)) is None
+        assert db.scalar(select(worker.Quote)) is None

@@ -30,9 +30,10 @@ function plot(days: Day[], field: 'assets' | 'pnl') {
   const valid = values.filter(v => v != null)
   const low = valid.reduce((a, b) => a.lt(b) ? a : b)
   const high = valid.reduce((a, b) => a.gt(b) ? a : b)
+  const range = high.minus(low)
   const points = values.map((v, i) => v == null ? null : [
     values.length === 1 ? 250 : i * 500 / (values.length - 1),
-    low.eq(high) ? 64 : high.minus(v).div(high.minus(low)).times(114).toNumber() + 8
+    range.isZero() ? 64 : high.minus(v).div(range).times(114).toNumber() + 8
   ] as [number, number])
   const path = points.map((p, i) => p ? (points[i - 1] ? 'L' : 'M') + p[0].toFixed(2) + ' ' + p[1].toFixed(2) : '').join(' ')
 
@@ -52,8 +53,8 @@ function plot(days: Day[], field: 'assets' | 'pnl') {
   }
   flush()
 
-  const dots = points.map((p, i) => p && !points[i - 1] && !points[i + 1] &&
-    <circle key={i} cx={p[0]} cy={p[1]} r="3.5" fill="currentColor" />)
+  const dots = points.flatMap((p, i) => p && !points[i - 1] && !points[i + 1] ?
+    <circle key={i} cx={p[0]} cy={p[1]} r="3.5" fill="currentColor" /> : [])
   return { span, points, path, areaPath: areas.join(' '), dots, count: valid.length, low, high }
 }
 

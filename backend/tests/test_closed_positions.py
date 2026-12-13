@@ -46,6 +46,7 @@ def test_manual_valuation_skips_closed_quotes_but_requests_history(fx, monkeypat
         assert start <= fx.days[0] and end >= fx.days[1]
         return []
 
+    monkeypatch.setattr("ledger.worker.historical_quotes", lambda *args: [])
     monkeypatch.setattr(worker, "collect_targets", collect)
     monkeypatch.setattr(worker, "historical_fx", history)
     worker.run_cycle(fx.app.state.sessions, fx.ledger)

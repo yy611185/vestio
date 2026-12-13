@@ -6,7 +6,7 @@ import { useTrades } from './use-trades'
 import type { Account, AccountPosition, Amount, AssetKind, Client, Portfolio, Position, Quote, Trade } from './api'
 import { assetLabels, costLabels, Exact, money, numberText, sessionLabels, sign, sourceLabel, statusLabels, tradeLabels } from './format'
 import { AppIcon } from './icons'
-import { Banner, Collapsible, EASE_EXIT, IconSwap, MaskedValue, PillStrip, Segmented, SpinIcon, SPRING_REVEAL, TRANSITION_ENTER, TRANSITION_SWITCH } from './motion-primitives'
+import { Banner, Collapsible, EASE_EXIT, IconSwap, MaskedValue, PillStrip, Segmented, SpinIcon, TRANSITION_ENTER, TRANSITION_SWITCH } from './motion-primitives'
 
 export function Pnl({ value, hidden, currency }: { value: Amount; hidden: boolean; currency?: string }) {
   const direction = hidden ? 0 : sign(value)
@@ -254,7 +254,6 @@ export function Overview({ report, accounts, hidden, toggleHidden, history, open
         transition={TRANSITION_SWITCH}
       >
         {shown.map(({ p, rows }) => {
-          const animateLayout = shown.length <= 16
           const balance = (key: 'market_value' | 'market_value_cny' | 'unrealized_cny' | 'quantity' | 'cost_cny') => rows.length === p.accounts.length
             ? p[key] : rows.length === 1 ? rows[0][key] : null
           const split = rows.length > 1 && rows.length < p.accounts.length
@@ -283,19 +282,7 @@ export function Overview({ report, accounts, hidden, toggleHidden, history, open
               {p.kind === 'money' && update && <button onClick={e => { e.stopPropagation(); update(p.product_id, rows.length === 1 ? rows[0].account_id : undefined) }}>更新余额</button>}
             </>
           )
-          return animateLayout ? (
-            <motion.article
-              layout="position"
-              className="panel holding clickable"
-              key={p.product_id}
-              initial={{ opacity: 0, scale: 0.985 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={SPRING_REVEAL}
-              onClick={() => open(p.product_id)}
-            >
-              {content}
-            </motion.article>
-          ) : (
+          return (
             <article
               className="panel holding clickable"
               key={p.product_id}

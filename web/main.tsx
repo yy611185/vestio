@@ -426,15 +426,15 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
         </div>
       </div></header>
       <main>
-        <div className="split page-heading"><h1>{tabs[current].title}</h1>{owner && ['overview', 'verify', 'history'].includes(view) && <div className={'actions' + (view === 'overview' ? ' heading-pair' : '')}>
-          <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={action => {
+        <div className="split page-heading"><h1>{tabs[current].title}</h1>{owner && ['overview', 'verify', 'history', 'analysis'].includes(view) && <div className={'actions' + (view === 'overview' ? ' heading-pair' : '')}>
+          {view !== 'analysis' && <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={action => {
             if (action === 'trade') record()
             else setDrawer({ type: action })
-          }} />
-          {view === 'overview' && (
+          }} />}
+          {(view === 'overview' || view === 'analysis') && (
             <button type="button" className="icon-btn" onClick={startValuation} disabled={busy} aria-busy={busy}>
               <SpinIcon spinning={busy} tier="sm" />
-              <span>{busy ? '估值中…' : '估值'}</span>
+              <span>{busy ? '估值中…' : view === 'analysis' ? '刷新估值' : '估值'}</span>
             </button>
           )}
         </div>}</div>

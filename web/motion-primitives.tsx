@@ -1,4 +1,4 @@
-import { AnimatePresence, animate, motion, useIsPresent, useMotionValue, useReducedMotion } from 'motion/react'
+import { AnimatePresence, LayoutGroup, animate, motion, useIsPresent, useMotionValue, useReducedMotion } from 'motion/react'
 import { useLayoutEffect, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { AppIcon, type IconName, type IconTier } from './icons'
 
@@ -23,20 +23,20 @@ export const TRANSITION_ENTER = { duration: 0.2, ease: EASE_ENTER } as const
 export const TRANSITION_EXIT = { duration: 0.14, ease: EASE_EXIT } as const
 export const TRANSITION_DATA = { duration: 0.36, ease: EASE_ENTER } as const
 
-export function useMediaQuery(query: string) {
+export function useMediaQuery(query: string, enabled = true) {
   const [matches, setMatches] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia(query).matches
       : false
   )
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    if (!enabled || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const mq = window.matchMedia(query)
     const update = () => setMatches(mq.matches)
     update()
     mq.addEventListener('change', update)
     return () => mq.removeEventListener('change', update)
-  }, [query])
+  }, [query, enabled])
   return matches
 }
 
@@ -61,32 +61,34 @@ export function Segmented<T extends string | boolean>({
 }) {
   const pillId = useId()
   return (
-    <div className={'segments' + (className ? ' ' + className : '')} aria-label={ariaLabel}>
-      {options.map(option => {
-        const active = option.value === value
-        return (
-          <button
-            type="button"
-            key={String(option.value)}
-            aria-pressed={active}
-            onClick={() => onChange(option.value)}
-          >
-            {active && (
-              <motion.span
-                layoutId={pillId}
-                className="segment-pill"
-                transition={SPRING_SWITCH}
-                aria-hidden="true"
-              />
-            )}
-            <span className="segment-label">
-              {option.icon && <AppIcon name={option.icon} tier="xs" size={15} />}
-              {option.label}
-            </span>
-          </button>
-        )
-      })}
-    </div>
+    <LayoutGroup id={pillId}>
+      <motion.div layoutScroll className={'segments' + (className ? ' ' + className : '')} aria-label={ariaLabel}>
+        {options.map(option => {
+          const active = option.value === value
+          return (
+            <button
+              type="button"
+              key={String(option.value)}
+              aria-pressed={active}
+              onClick={() => onChange(option.value)}
+            >
+              {active && (
+                <motion.span
+                  layoutId="selection"
+                  className="segment-pill"
+                  transition={SPRING_SWITCH}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="segment-label">
+                {option.icon && <AppIcon name={option.icon} tier="xs" size={15} />}
+                {option.label}
+              </span>
+            </button>
+          )
+        })}
+      </motion.div>
+    </LayoutGroup>
   )
 }
 
@@ -107,33 +109,35 @@ export function PillStrip<T extends string>({
 }) {
   const pillId = useId()
   return (
-    <div
-      className={'pill-strip' + (className ? ' ' + className : '')}
-      role={role}
-      aria-label={ariaLabel}
-    >
-      {options.map(option => {
-        const active = option.value === value
-        return (
-          <button
-            type="button"
-            key={option.value || '__all__'}
-            aria-pressed={active}
-            onClick={() => onChange(option.value)}
-          >
-            {active && (
-              <motion.span
-                layoutId={pillId}
-                className="pill-strip-bg"
-                transition={SPRING_SWITCH}
-                aria-hidden="true"
-              />
-            )}
-            <span className="pill-strip-label">{option.label}</span>
-          </button>
-        )
-      })}
-    </div>
+    <LayoutGroup id={pillId}>
+      <motion.div layoutScroll
+        className={'pill-strip' + (className ? ' ' + className : '')}
+        role={role}
+        aria-label={ariaLabel}
+      >
+        {options.map(option => {
+          const active = option.value === value
+          return (
+            <button
+              type="button"
+              key={option.value || '__all__'}
+              aria-pressed={active}
+              onClick={() => onChange(option.value)}
+            >
+              {active && (
+                <motion.span
+                  layoutId="selection"
+                  className="pill-strip-bg"
+                  transition={SPRING_SWITCH}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="pill-strip-label">{option.label}</span>
+            </button>
+          )
+        })}
+      </motion.div>
+    </LayoutGroup>
   )
 }
 
@@ -232,10 +236,12 @@ function ModalDialogSurface({
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const closing = !useIsPresent()
+  // Switching the y motion value mid-exit can leave an invisible native modal open.
+  const isMobile = useMediaQuery('(max-width: 767px)', !closing)
   const reduced = useReducedMotion()
   const dragY = useMotionValue(0)
-  const closing = !useIsPresent()
   const gesture = useRef<{
     id: number
     startY: number
@@ -267,12 +273,15 @@ function ModalDialogSurface({
     close()
   }
 
+  const atTop = (el: HTMLDialogElement) =>
+    el.scrollTop <= 1 && (bodyRef.current?.scrollTop ?? 0) <= 1
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDialogElement>) => {
     if (!isMobile || reduced || closing || locked || !e.isPrimary || e.button !== 0) return
     const target = e.target as HTMLElement | null
     if (!target?.closest('.sheet-grabber, #drawer-title')) return
     const el = ref.current
-    if (!el || el.scrollTop > 1) return
+    if (!el || !atTop(el)) return
     gesture.current = {
       id: e.pointerId,
       startY: e.clientY,
@@ -294,7 +303,7 @@ function ModalDialogSurface({
     if (!g.decided) {
       if (Math.abs(dy) < 7 && Math.abs(dx) < 7) return
       g.decided = true
-      if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.15 && el.scrollTop <= 1) {
+      if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.15 && atTop(el)) {
         dragY.stop()
         g.active = true
         try { el.setPointerCapture(e.pointerId) } catch {}
@@ -340,22 +349,28 @@ function ModalDialogSurface({
     }
   }
 
-  const enterOffset = reduced
-    ? { x: 0, y: 0 }
-    : isMobile
-      ? { y: '100%', x: 0 }
-      : { x: '100%', y: 0 }
+  const animation = reduced ? {
+    initial: { opacity: 0 },
+    animate: { opacity: 1, transition: TRANSITION_MICRO },
+    exit: { opacity: 0, transition: { duration: 0.08 } },
+  } : isMobile ? {
+    initial: { opacity: 0.92, y: '100%' },
+    animate: { opacity: 1, y: 0, transition: SPRING_SHEET },
+    exit: { opacity: 0, y: '100%', transition: { duration: 0.16, ease: EASE_EXIT } },
+  } : {
+    initial: { opacity: 0, scale: 0.96, y: 8 },
+    animate: { opacity: 1, scale: 1, y: 0, transition: TRANSITION_ENTER },
+    exit: { opacity: 0, scale: 0.97, y: 6, transition: TRANSITION_EXIT },
+  }
 
   return (
     <motion.dialog
       ref={ref}
       inert={closing}
-      className={(wide ? 'wide-dialog' : '') + (closing ? ' is-closing' : '') || undefined}
+      className={'modal-dialog' + (wide ? ' wide-dialog' : '') + (closing ? ' is-closing' : '')}
       aria-labelledby="drawer-title"
       style={isMobile ? { y: dragY } : undefined}
-      initial={{ ...enterOffset, opacity: reduced ? 0 : 0.92 }}
-      animate={{ x: 0, y: 0, opacity: 1, transition: reduced ? TRANSITION_MICRO : SPRING_SHEET }}
-      exit={{ ...enterOffset, opacity: 0, transition: reduced ? { duration: 0.08 } : { duration: 0.16, ease: EASE_EXIT } }}
+      {...animation}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={e => finishGesture(e, false)}
@@ -371,14 +386,14 @@ function ModalDialogSurface({
       }}
     >
       {isMobile && <div className="sheet-grabber" aria-hidden="true" />}
-      <div className="split">
+      <div className="split dialog-header">
         <h2 id="drawer-title">{title}</h2>
         <button type="button" className="icon-btn" disabled={locked} onClick={requestClose}>
           <AppIcon name="close" tier="sm" size={15} />
           <span>关闭</span>
         </button>
       </div>
-      {children}
+      <div ref={bodyRef} className="dialog-body">{children}</div>
     </motion.dialog>
   )
 }

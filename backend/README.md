@@ -14,11 +14,13 @@ python -m venv .venv
 
 生产配置与旧卷迁移见 [DEPLOY.md](../DEPLOY.md)。API 仅在容器网络内监听 8000。生产由 init 执行建表与补索引，SQLite 启动自动初始化。独立运行可设置 DATABASE_URL 或 POSTGRES_HOST、POSTGRES_USER、POSTGRES_PASSWORD、POSTGRES_DB。测试环境可设 LEDGER_AUTO_CREATE=1。不要将测试连接指向生产库。
 
-行情单轮运行用 python -m ledger.worker once。常驻 poll 默认间隔 900 秒，上海时间 19 时至次日 1 时最多间隔 300 秒，最低 60 秒。每轮清除已过期会话、邀请码及认证计数，更新当日快照，补录缺失的业务日汇率并重算受影响快照。
+行情单轮运行用 python -m ledger.worker once。常驻 poll 默认间隔 900 秒，上海时间 19 时至次日 1 时最多间隔 300 秒，最低 60 秒。每轮清除已过期会话、邀请码及认证计数，更新当日快照，补录历史行情、单位净值和汇率并重算受影响快照。
+
+历史扫描覆盖已清仓标的，持有中的标的和非零外币现金检查至昨日，当日由实时任务覆盖。标的向前多取 14 天，汇率多取 7 天。首日无前值、标的间隔超过 12 天、汇率间隔超过 5 天或交易与资金日缺汇率时触发补录。全局成功探测当日复用，新增或更正记录会重新检查。货币基金使用手工余额。Yahoo 日线按后续拆股事件还原实际价格，Nasdaq 备选仅使用能核实无后续拆股的日期。
 
 ## 手动估值
 
-`initialize` 自动创建 `valuation_jobs` 表和索引。提交时以账本行锁（SQLite 使用 `BEGIN IMMEDIATE`）串行检查重复任务和冷却时间。执行者原子认领，先在事务外抓取当前账本仍持有的标的、USD/CNY、HKD/CNY 和全部交易（含已清仓账户）缺失业务日的历史汇率，再按原有写锁更新共享报价、探测状态与快照。抓取失败保留有效值。接口与计数见 [手动估值](API.md#手动估值)。
+`initialize` 自动创建 `valuation_jobs` 表和索引。提交时以账本行锁（SQLite 使用 `BEGIN IMMEDIATE`）串行检查重复任务和冷却时间。执行者原子认领，先在事务外抓取当前账本仍持有的标的、USD/CNY、HKD/CNY 和该账本的历史缺口（含已清仓标的），再按原有写锁更新共享报价、探测状态与快照。抓取失败保留有效值。接口与计数见 [手动估值](API.md#手动估值)。
 
 - SQLite 默认 `MANUAL_VALUATION_MODE=inline`，仅启动 uvicorn 即可，后台线程使用独立数据库会话。测试可注入 `app.state.valuation_runner(sessions, ledger_id)`，依次返回目标、更新、缺值和历史汇率更新数。
 - PostgreSQL 默认 `MANUAL_VALUATION_MODE=worker`，API 只排队，另启动 `python -m ledger.worker poll`。空闲时每 1.5 秒检查队列，与定时全量任务独立。`once` 只执行全量估值。SQLite 也可显式设置 worker 模式联调。

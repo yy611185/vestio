@@ -1,4 +1,6 @@
 import argparse
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -12,7 +14,8 @@ from sqlalchemy import delete, func, or_, select, text, update
 
 from .calc import portfolio, rebuild, today
 from .db import Heartbeat, Receipt, Account, AuthWindow, initialize, Invite, Ledger, Login, Movement, Probe, Product, Quote, Snapshot, Trade, ValuationJob, database, now, write
-from .market import CN, TARGETS, collect_targets, daily, decimal_json, number, product_target, record
+from .market import (CN, TARGETS, collect_targets, daily, decimal_json, historical_quotes,
+                     number, product_target, record, record_many)
 
 logger = logging.getLogger(__name__)
 
@@ -38,54 +41,98 @@ def historical_fx(currency, start, end):
     return result
 
 
+def history_key(target):
+    market, code, kind, _ = target
+    # Legacy fx_history only checked transaction dates.
+    return market, code, "fx_span_history" if kind == "fx" else kind + "_history"
+
+
+def history_ranges(db, ids, products, active, global_scan):
+    from .funds import cash_summary
+
+    dates = defaultdict(set)
+    latest = {}
+    currencies = {p.currency for p in products if p.id in active}
+    currencies.update(b["currency"] for b in cash_summary(db, ids, today())["balances"] if b["amount"])
+    mapping = {p.id: product_target(p) for p in products}
+
+    def include(target, day, recorded):
+        dates[target].add(day)
+        latest[target] = max(latest.get(target, recorded), recorded)
+
+    for model in (Trade, Movement):
+        column = Trade.product_id if model is Trade else Movement.target_currency
+        query = select(model.date, model.recorded_at, model.currency, column).join(
+            Account, Account.id == model.account_id).where(Account.ledger_id.in_(ids))
+        for day, recorded, currency, extra in db.execute(query):
+            if model is Trade and extra not in mapping:
+                # A new product was traded after the portfolio snapshot.
+                continue
+            if model is Trade and mapping[extra][2] != "money_yield":
+                include(mapping[extra], day, recorded)
+            for code in ((currency,) if model is Trade else (currency, extra)):
+                if code in ("USD", "HKD"):
+                    include(("FX", code, "fx", "CNY"), day, recorded)
+
+    opened = {mapping[i] for i in active}
+    gaps = {}
+    for target, required in dates.items():
+        market, code, kind, _ = target
+        probe = db.get(Probe, history_key(target)) if global_scan else None
+        if (probe and not probe.failed and latest[target] <= probe.attempted_at
+                and probe.attempted_at.astimezone(CN).date() == today()):
+            continue
+        fx = kind == "fx"
+        first, end = min(required), max(required)
+        if target in opened or (fx and code in currencies):
+            end = max(end, today() - timedelta(days=1))
+        start = date.fromordinal(max(1, first.toordinal() - (7 if fx else 14)))
+        days = sorted(set(db.scalars(select(Quote.business_date).where(
+            Quote.market == market, Quote.code == code, Quote.kind == kind,
+            Quote.business_date.between(start, end)))))
+        limit = timedelta(days=5 if fx else 12)
+        if (not days or days[0] > first or end - days[-1] > limit
+                or any(b - a > limit for a, b in zip(days, days[1:]))):
+            gaps[target] = start, end
+        elif fx and (missing := required.difference(days)):
+            gaps[target] = date.fromordinal(max(1, min(missing).toordinal() - 7)), max(missing)
+    return gaps
+
+
+def fetch_history(item):
+    target, (start, end) = item
+    rows = []
+    try:
+        if target[2] != "fx":
+            return historical_quotes(target, start, end)
+        while start <= end:
+            stop = min(end, start + timedelta(days=365))
+            rows.extend(historical_fx(target[1], start, stop))
+            start = stop + timedelta(days=1)
+        return rows
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError, OSError) as exc:
+        logger.warning("%s 历史补录失败 %s", target, type(exc).__name__)
+        return []
+
+
 def run_cycle(sessions, ledger_id=None, *, job_id=None):
     with sessions() as db:
         cycle_start = now()
+        ids = [ledger_id] if ledger_id is not None else db.scalars(select(Ledger.id)).all()
+        report = portfolio(db, ids)
+        active = {p["product_id"] for p in report["positions"]}
         query = select(Product)
         if ledger_id is not None:
-            # Only open holdings need live quotes. Historical FX below covers all trades.
-            active = portfolio(db, [ledger_id])["positions"]
-            query = query.where(Product.id.in_([p["product_id"] for p in active]))
+            query = query.where(Product.id.in_(active.union(p["product_id"] for p in report["closed_positions"])))
         products = db.scalars(query).all()
-        gaps = {}
-        for currency in ("USD", "HKD"):
-            history_key = ("FX", currency, "fx_history")
-            last_check = db.get(Probe, history_key)
-            spans = []
-            for model in (Trade, Movement):
-                exact_rate = select(Quote.id).where(
-                    Quote.market == "FX", Quote.code == currency, Quote.kind == "fx",
-                    Quote.business_date == model.date).exists()
-                relevant = model.currency == currency
-                if model is Movement:
-                    relevant = or_(relevant, Movement.target_currency == currency)
-                missing = select(func.min(model.date), func.max(model.date)).where(relevant, ~exact_rate)
-                if ledger_id is not None:
-                    missing = missing.join(Account, Account.id == model.account_id).where(Account.ledger_id == ledger_id)
-                elif last_check and not last_check.failed and last_check.attempted_at.astimezone(CN).date() == today():
-                    missing = missing.where(model.recorded_at > last_check.attempted_at)
-                first, last = db.execute(missing).one()
-                if first:
-                    spans.append((first, last))
-            if spans:
-                gaps[currency] = min(s[0] for s in spans), max(s[1] for s in spans)
+        gaps = history_ranges(db, ids, products, active, ledger_id is None)
     targets = {t for t in TARGETS if ledger_id is None or t[0] == "FX"}
-    targets.update(product_target(product) for product in products)
+    targets.update(product_target(p) for p in products if ledger_id is None or p.id in active)
     targets = sorted(targets)
-    observations = collect_targets(targets)
-    history = []
-    failed_history = set()
-    for currency, (first_missing, last_missing) in gaps.items():
-        first_day = date.fromordinal(max(1, first_missing.toordinal() - 7))
-        try:
-            cursor = first_day
-            while cursor <= last_missing:
-                end = min(last_missing, cursor + timedelta(days=365))
-                history.extend(historical_fx(currency, cursor, end))
-                cursor = end + timedelta(days=1)
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError, OSError) as exc:
-            failed_history.add(currency)
-            logger.warning("%s 历史汇率补录失败 %s", currency, type(exc).__name__)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        pending = pool.map(fetch_history, gaps.items())
+        observations = collect_targets(targets)
+        history = dict(zip(gaps, pending))
     with sessions() as db, write(db):
         if db.bind.dialect.name == "postgresql":
             db.execute(text("SELECT pg_advisory_xact_lock(987410632)"))
@@ -94,11 +141,6 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
                                              Receipt.created_at < now() - timedelta(hours=1)))
             for table in (Login, Invite, AuthWindow):
                 db.execute(delete(table).where(table.expires <= now()))
-            # Only a full scan can mark the global history check complete.
-            for currency in gaps:
-                db.merge(Probe(market="FX", code=currency, kind="fx_history", attempted_at=cycle_start,
-                               failed=int(currency in failed_history or not any(row["code"] == currency for row in history))))
-
         # Prices and FX are shared. Lock ledgers with potentially affected trades in stable order.
         scope = select(Account.ledger_id)
         if ledger_id is not None:
@@ -110,12 +152,20 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
             # A replacement request timed out this job during the upstream fetch.
             return len(targets), 0, 0, 0
         changed = {}
-        updated = history_count = 0
-        for observation in history:
-            currency = observation["code"]
-            if record(db, ("FX", currency, "fx", "CNY"), observation, probe=False):
-                history_count += 1
-                changed[currency] = min(changed.get(currency, today()), observation["business_date"])
+        updated = history_count = quote_count = 0
+        for target, rows in history.items():
+            if ledger_id is None:
+                market, code, kind = history_key(target)
+                db.merge(Probe(market=market, code=code, kind=kind, attempted_at=cycle_start,
+                               failed=int(not rows)))
+            days = record_many(db, target, rows) if rows else []
+            if days:
+                if target[0] == "FX":
+                    history_count += len(days)
+                    changed[target[1]] = min(days)
+                else:
+                    quote_count += len(days)
+                    changed[target[:3]] = min(days)
         for target, (observation, errors, _) in zip(targets, observations):
             if errors:
                 logger.info("%s %s", target, errors)
@@ -133,7 +183,9 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
                      .where(Account.ledger_id.in_(locked))
                      .group_by(Trade.account_id, Trade.product_id, Product.id))
         if ledger_id is not None:
-            changed_products = [p.id for p in products if product_target(p)[:3] in changed]
+            # Distinct US exchange labels can share one canonical quote target.
+            changed_products = [p.id for p in db.scalars(select(Product).where(
+                Product.code.in_([p.code for p in products]))) if product_target(p)[:3] in changed]
             changed_fx = [c for c in ("USD", "HKD") if c in changed]
             positions = positions.where(or_(Account.ledger_id == ledger_id,
                                             Trade.product_id.in_(changed_products), Trade.currency.in_(changed_fx)))
@@ -148,8 +200,9 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
             db.merge(Heartbeat(service="market", completed_at=now()))
 
     missing = sum(obs is None for obs, _, _ in observations)
-    logger.info("行情完成 目标=%d 缺值=%d 历史汇率=%d 变更=%d", len(targets), missing, history_count, updated)
-    return len(targets), updated, missing, history_count
+    logger.info("行情完成 目标=%d 缺值=%d 历史汇率=%d 历史行情=%d 变更=%d",
+                len(targets), missing, history_count, quote_count, updated)
+    return len(targets), updated, missing, history_count, quote_count, sum(not rows for rows in history.values())
 
 
 def run_job(sessions, job_id=None, runner=None):
@@ -167,8 +220,12 @@ def run_job(sessions, job_id=None, runner=None):
         ledger_id = db.get(ValuationJob, job_id).ledger_id
     try:
         stats = runner(sessions, ledger_id) if runner else run_cycle(sessions, ledger_id, job_id=job_id)
-        total, updated, missing, history = stats
-        message = f"估值完成，更新 {updated} 项" if updated or missing or history else "估值完成，当前已是最新"
+        total, updated, missing, history, *extra = stats
+        message = f"估值完成，更新 {updated} 项" if updated or missing or history or any(extra) else "估值完成，当前已是最新"
+        if extra and extra[0]:
+            message += f"，补录历史行情/净值 {extra[0]} 条"
+        if len(extra) > 1 and extra[1]:
+            message += f"，{extra[1]} 项历史数据暂不可用"
         if history:
             message += f"，补录历史汇率 {history} 条"
         if missing:
