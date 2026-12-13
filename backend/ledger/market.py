@@ -12,6 +12,7 @@ from .db import Probe, Quote, now, utc
 
 CN = ZoneInfo("Asia/Shanghai")
 US = ZoneInfo("America/New_York")
+BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
 TARGETS = [
     ("HK", "00700", "price", "HKD"),
     ("US", "AAPL", "price", "USD"),
@@ -92,12 +93,25 @@ def yahoo(client, code):
     return number(value), None, t, t.astimezone(US).date(), stock_session(t), "Yahoo Finance 5m", coverage
 
 
+def nasdaq_rows(client, code, assetclass=None, **params):
+    candidates = (assetclass,) if assetclass else ("stocks", "etf")
+    for assetclass in candidates:
+        response = client.get(
+            f"https://api.nasdaq.com/api/quote/{code}/historical",
+            params=dict(assetclass=assetclass, **params),
+            headers={"Accept": "application/json", "Origin": "https://www.nasdaq.com"},
+        )
+        if response.status_code in (400, 404) and len(candidates) > 1 and assetclass == "stocks":
+            continue
+        data = decimal_json(response).get("data") or {}
+        rows = (data.get("tradesTable") or {}).get("rows")
+        if rows:
+            return rows, assetclass
+    return [], None
+
+
 def nasdaq_close(client, code):
-    rows = decimal_json(client.get(
-        "https://api.nasdaq.com/api/quote/" + code + "/historical",
-        params={"assetclass": "stocks", "limit": 10},
-        headers={"Accept": "application/json", "Origin": "https://www.nasdaq.com"},
-    ))["data"]["tradesTable"]["rows"]
+    rows, _ = nasdaq_rows(client, code, limit=10)
     row = rows[0]
     day = datetime.strptime(row["date"], "%m/%d/%Y").date()
     t = datetime.combine(day, time(16), US)
@@ -169,12 +183,15 @@ def currency_chart(client, currency):
     return number(row["rates"]["CNY"]), None, t, t.date(), "daily_reference", "ExchangeRate-API open"
 
 
+def market_client(timeout):
+    return httpx.Client(timeout=timeout, transport=httpx.HTTPTransport(retries=1),
+                        follow_redirects=False, headers={"User-Agent": BROWSER_UA})
+
+
 def collect(target):
     market, code, kind, currency = target
     errors = []
-    with httpx.Client(timeout=8, transport=httpx.HTTPTransport(retries=1), follow_redirects=False, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
-    }) as client:
+    with market_client(timeout=8) as client:
         if kind == "price" and market == "HK":
             providers = [(hong_kong, (code,))]
         elif kind == "price":
@@ -331,7 +348,13 @@ def split_chart(client, target, start, host="query1"):
 
 
 def yahoo_daily(client, target, start, end):
-    chart, zone, splits = split_chart(client, target, start)
+    try:
+        chart, zone, splits = split_chart(client, target, start)
+    except httpx.HTTPError:
+        # US already uses query2 for the Nasdaq fallback's split check.
+        if target[0] != "HK":
+            raise
+        chart, zone, splits = split_chart(client, target, start, "query2")
     source = "Yahoo Finance HK 1d" if zone == HK else "Yahoo Finance 1d"
     closes = chart["indicators"]["quote"][0]["close"]
     for raw, close in zip(chart["timestamp"], closes, strict=True):
@@ -353,12 +376,10 @@ def nasdaq_daily(client, target, start, end):
     start = max([start] + [day for day, _, _ in splits])
     if start > end:
         return
+    assetclass = None
     for offset in range(0, 20000, 1000):
-        rows = decimal_json(client.get(
-            f"https://api.nasdaq.com/api/quote/{target[1]}/historical",
-            params=dict(assetclass="stocks", fromdate=str(start), todate=str(end), limit=1000, offset=offset),
-            headers={"Accept": "application/json", "Origin": "https://www.nasdaq.com"},
-        ))["data"]["tradesTable"]["rows"]
+        rows, assetclass = nasdaq_rows(client, target[1], assetclass, fromdate=str(start),
+                                       todate=str(end), limit=1000, offset=offset)
         for row in rows:
             day = datetime.strptime(row["date"], "%m/%d/%Y").date()
             if day >= start:
@@ -378,7 +399,7 @@ def historical_quotes(target, start, end):
             providers.insert(0, alpaca_daily)
         providers.append(nasdaq_daily)
     zone = US if market == "US" else HK if market == "HK" else CN
-    with httpx.Client(timeout=15, headers={"User-Agent": "Mozilla/5.0 Chrome/131.0.0.0"}) as client:
+    with market_client(timeout=15) as client:
         for provider in providers:
             try:
                 rows = list(provider(client, target, start, end))

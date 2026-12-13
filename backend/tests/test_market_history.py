@@ -12,8 +12,78 @@ from test_ledger import amounts, check, fx
 
 def mock_client(monkeypatch, respond):
     client = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond)))
+    options = []
+
+    def make_client(**kwargs):
+        options.append(kwargs)
+        return client(**{**kwargs, "transport": httpx.MockTransport(respond)})
+
+    monkeypatch.setattr(httpx, "Client", make_client)
     monkeypatch.delenv("APCA_API_KEY_ID", raising=False)
+    return options
+
+
+def test_browser_headers_and_hk_query2(monkeypatch):
+    day = datetime(2025, 1, 2, 10, tzinfo=market.HK)
+    target = ("HK", "00700", "price", "HKD")
+    hosts = []
+
+    def respond(request):
+        hosts.append(request.url.host)
+        assert request.url.path.endswith("/0700.HK")
+        if request.url.host == "query1.finance.yahoo.com":
+            return httpx.Response(429)
+        chart = dict(meta=dict(currency="HKD", symbol="0700.HK"),
+                     timestamp=[int(day.timestamp())], indicators=dict(quote=[dict(close=[416])]))
+        return httpx.Response(200, json=dict(chart=dict(result=[chart])))
+
+    options = mock_client(monkeypatch, respond)
+    market.collect(target)
+    row, = market.historical_quotes(target, day.date(), day.date())
+    assert row["value"] == Decimal("416")
+    assert hosts == ["query1.finance.yahoo.com"] * 2 + ["query2.finance.yahoo.com"]
+    live, history = options
+    assert history["headers"]["User-Agent"] == live["headers"]["User-Agent"] == (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+    )
+    assert history["follow_redirects"] is False
+
+
+def test_nasdaq_etf_fallback(monkeypatch):
+    day = datetime(2025, 1, 2, 10, tzinfo=market.US)
+    target = ("US", "QQQ", "price", "USD")
+    classes = []
+
+    def respond(request):
+        if request.url.host == "query1.finance.yahoo.com":
+            return httpx.Response(429)
+        if request.url.host == "query2.finance.yahoo.com":
+            assert request.url.params["events"] == "splits"
+            chart = dict(meta=dict(currency="USD", symbol="QQQ"))
+            return httpx.Response(200, json=dict(chart=dict(result=[chart])))
+        assert request.url.path == "/api/quote/QQQ/historical"
+        classes.append(request.url.params["assetclass"])
+        if classes[-1] == "stocks":
+            return httpx.Response(404) if "offset" in request.url.params else httpx.Response(200, json={"data": None})
+        rows = [dict(date="01/02/2025", close="$1,234.567890123456789")]
+        return httpx.Response(200, json=dict(data=dict(tradesTable=dict(rows=rows))))
+
+    mock_client(monkeypatch, respond)
+    history, = market.historical_quotes(target, day.date(), day.date())
+    live, _, _ = market.collect(target)
+    assert classes == ["stocks", "etf"] * 2
+    assert history["value"] == live["value"] == Decimal("1234.567890123456789")
+    assert history["source"] == live["source"] == "Nasdaq historical close"
+
+
+def test_nasdaq_requires_split_check(monkeypatch):
+    def respond(request):
+        assert request.url.host.endswith(".finance.yahoo.com")
+        return httpx.Response(429)
+
+    mock_client(monkeypatch, respond)
+    day = datetime(2025, 1, 2).date()
+    assert market.historical_quotes(("US", "VOO", "price", "USD"), day, day) == []
 
 
 def test_split_history_and_analysis(fx, monkeypatch):
