@@ -16,6 +16,12 @@ from ledger.calc import today
 from ledger.db import write
 
 
+def choose(trigger, value):
+    trigger.click()
+    list_id = trigger.get_attribute("aria-controls")
+    trigger.page.locator(f'[id="{list_id}"] [role="option"][data-value="{value}"]').click()
+
+
 def exercise(browser, origin, root, invite):
     page = browser.new_page()
     page.set_default_timeout(9000)
@@ -60,6 +66,28 @@ def exercise(browser, origin, root, invite):
     expect(page.locator(".import-new")).to_contain_text("海外基金")
     if os.getenv("VESTIO_SCREENSHOT"):
         page.screenshot(path=os.environ["VESTIO_SCREENSHOT"])
+    # Lose the first success response after the real server commits. A manual
+    # retry must reuse the preview, file and duplicate policy and write only once.
+    page.evaluate("""() => {
+        const original = window.fetch
+        window.fetch = async (...args) => {
+            const result = await original(...args)
+            if (String(args[0]).endsWith('/import/commit') && result.ok) {
+                window.fetch = original
+                await new Promise(resolve => { window.dropResponse = resolve })
+                throw new TypeError('Connection lost')
+            }
+            return result
+        }
+    }""")
+    page.get_by_text("确认导入").click()
+    page.wait_for_function("typeof window.dropResponse === 'function'")
+    expect(page.locator(".hub-tabs button:disabled")).to_have_count(5)
+    expect(page.locator(".dialog-header button")).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(page.locator("dialog.create-hub")).to_be_visible()
+    page.evaluate("window.dropResponse()")
+    expect(page.get_by_text("可在此重试同一批次", exact=False)).to_be_visible()
     page.get_by_text("确认导入").click()
     expect(page.get_by_text("已导入 1 笔交易", exact=False)).to_be_visible()
     expect(page.locator(".trade-card")).to_have_count(1)
@@ -86,10 +114,11 @@ def exercise(browser, origin, root, invite):
     expect(page.locator(".import-table")).to_contain_text("卖出份额超过可用持仓")
     expect(page.get_by_text("确认导入")).to_be_disabled()
     page.get_by_text("关闭", exact=True).click()
+    page.get_by_role("button", name="放弃并关闭").click()
     page.set_viewport_size({"width": 390, "height": 844})
     expect(page.locator(".mobile-brand")).to_contain_text("维序")
     expect(page.locator(".mobile-brand small")).to_have_text("Vestio")
-    page.locator(".ledger-switch").select_option("family")
+    choose(page.get_by_label("切换账本"), "family")
     expect(page.locator("main")).to_contain_text("当前为只读视角")
     expect(entry).to_have_count(0)
     expect(add_btn).to_have_count(0)
@@ -107,7 +136,7 @@ def exercise(browser, origin, root, invite):
     assert viewer.ok
     page.evaluate("auth => sessionStorage.setItem('wealth.auth', JSON.stringify(auth))", viewer.json())
     page.reload(wait_until="networkidle")
-    page.locator(".ledger-switch").select_option("1")
+    choose(page.get_by_label("切换账本"), "1")
     expect(page.locator("main")).to_contain_text("你拥有只读查看权限")
     for label in ("历史", "设置"):
         page.locator(".mobile-nav").get_by_text(label).click()
@@ -116,6 +145,12 @@ def exercise(browser, origin, root, invite):
         if label == "历史":
             expect(page.locator(".trade-card")).to_have_count(1)
             expect(page.locator(".trade-actions")).to_have_count(0)
+    page.locator(".preferences nav").get_by_text("账本与账户").click()
+    page.get_by_role("button", name="创建账本").click()
+    hub = page.locator("dialog.create-hub")
+    expect(hub.get_by_role("tab")).to_have_count(1)
+    expect(hub.get_by_role("tab")).to_have_text("新增账本")
+    expect(hub.locator(".reference-list")).to_contain_text("只读共享")
     assert not errors, errors
     print("Vestio Chrome E2E passed: brand, template, preview, duplicate skip, commit, refresh, permissions")
 

@@ -44,6 +44,7 @@ export interface SegmentOption<T extends string | boolean> {
   value: T
   label: ReactNode
   icon?: IconName
+  disabled?: boolean
 }
 
 export function Segmented<T extends string | boolean>({
@@ -52,7 +53,9 @@ export function Segmented<T extends string | boolean>({
   onChange,
   ariaLabel,
   className,
+  tabs,
 }: {
+  tabs?: boolean
   options: SegmentOption<T>[]
   value: T
   onChange: (next: T) => void
@@ -62,14 +65,24 @@ export function Segmented<T extends string | boolean>({
   const pillId = useId()
   return (
     <LayoutGroup id={pillId}>
-      <motion.div layoutScroll className={'segments' + (className ? ' ' + className : '')} aria-label={ariaLabel}>
+      <motion.div layoutScroll role={tabs ? 'tablist' : undefined} className={'segments' + (className ? ' ' + className : '')} aria-label={ariaLabel}>
         {options.map(option => {
           const active = option.value === value
           return (
             <button
               type="button"
               key={String(option.value)}
-              aria-pressed={active}
+              disabled={option.disabled}
+              role={tabs ? 'tab' : undefined}
+              aria-selected={tabs ? active : undefined}
+              aria-pressed={tabs ? undefined : active}
+              onKeyDown={tabs ? e => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+                e.preventDefault()
+                const buttons = Array.from(e.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>('button:enabled'))
+                const next = buttons.indexOf(e.currentTarget) + (e.key === 'ArrowRight' ? 1 : -1)
+                buttons.at(e.key === 'Home' ? 0 : e.key === 'End' ? -1 : next % buttons.length)?.focus()
+              } : undefined}
               onClick={() => onChange(option.value)}
             >
               {active && (
@@ -225,18 +238,17 @@ export function Collapsible({
 function ModalDialogSurface({
   title,
   locked,
-  wide,
+  hubTabs,
   close,
   children,
 }: {
   title: string
   locked?: boolean
-  wide?: boolean
+  hubTabs?: ReactNode
   close: () => void | false
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const bodyRef = useRef<HTMLDivElement>(null)
   const closing = !useIsPresent()
   // Switching the y motion value mid-exit can leave an invisible native modal open.
   const isMobile = useMediaQuery('(max-width: 767px)', !closing)
@@ -274,7 +286,7 @@ function ModalDialogSurface({
   }
 
   const atTop = (el: HTMLDialogElement) =>
-    el.scrollTop <= 1 && (bodyRef.current?.scrollTop ?? 0) <= 1
+    el.scrollTop <= 1 && (el.querySelector('.dialog-body')?.scrollTop ?? 0) <= 1
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDialogElement>) => {
     if (!isMobile || reduced || closing || locked || !e.isPrimary || e.button !== 0) return
@@ -367,7 +379,7 @@ function ModalDialogSurface({
     <motion.dialog
       ref={ref}
       inert={closing}
-      className={'modal-dialog' + (wide ? ' wide-dialog' : '') + (closing ? ' is-closing' : '')}
+      className={'modal-dialog' + (hubTabs ? ' create-hub' : '') + (closing ? ' is-closing' : '')}
       aria-labelledby="drawer-title"
       style={isMobile ? { y: dragY } : undefined}
       {...animation}
@@ -393,7 +405,8 @@ function ModalDialogSurface({
           <span>关闭</span>
         </button>
       </div>
-      <div ref={bodyRef} className="dialog-body">{children}</div>
+      {hubTabs}
+      {hubTabs ? children : <div className="dialog-body">{children}</div>}
     </motion.dialog>
   )
 }
@@ -402,21 +415,21 @@ export function AnimatedDialog({
   open,
   title,
   locked,
-  wide,
+  hubTabs,
   close,
   children,
 }: {
   open: boolean
   title: string
   locked?: boolean
-  wide?: boolean
+  hubTabs?: ReactNode
   close: () => void | false
   children: ReactNode
 }) {
   return (
     <AnimatePresence>
       {open && (
-        <ModalDialogSurface key="modal-drawer" title={title} locked={locked} wide={wide} close={close}>
+        <ModalDialogSurface key="modal-drawer" title={title} locked={locked} hubTabs={hubTabs} close={close}>
           {children}
         </ModalDialogSurface>
       )}

@@ -1,3 +1,4 @@
+import { CustomSelect, labelOptions } from './select'
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/react'
 import { Performance } from './performance'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -12,7 +13,7 @@ import { ImportTrades } from './import-trades'
 import { Security } from './security'
 import { MoneyDesk, MaintenanceTools } from './funds'
 import { AppIcon, BrandMark, type IconName } from './icons'
-import { AnimatedDialog, Banner, ConfirmDialog, EASE_EXIT, IconSwap, QuietSkeleton, SpinIcon, SPRING_SWITCH, TRANSITION_ENTER, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
+import { AnimatedDialog, Segmented, Banner, ConfirmDialog, EASE_EXIT, IconSwap, QuietSkeleton, SpinIcon, SPRING_SWITCH, TRANSITION_ENTER, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
 import './style.css'
 
 const tabs = [
@@ -35,8 +36,12 @@ function usePreference<T extends string>(key: string, fallback: T, alternative: 
   return [value, set] as const
 }
 
+const creationActions = ['trade', 'import', 'product', 'account', 'ledger'] as const
+type Creation = typeof creationActions[number]
+const creationTitles = { trade: '记一笔', import: '批量导入', product: '新增标的', account: '新增账户', ledger: '新增账本' }
+
 function AddMenu({ canRecord, onSelect }: {
-  canRecord: boolean; onSelect: (action: 'trade' | 'import' | 'product' | 'account' | 'ledger') => void
+  canRecord: boolean; onSelect: (action: Creation) => void
 }) {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
@@ -59,18 +64,18 @@ function AddMenu({ canRecord, onSelect }: {
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey) }
   }, [open])
-  const pick = (action: 'trade' | 'import' | 'product' | 'account' | 'ledger') => {
+  const pick = (action: Creation) => {
     trigger.current?.focus()
     setOpen(false)
     onSelect(action)
   }
-  const entries: ({ action: 'trade' | 'import' | 'product' | 'account' | 'ledger'; icon: IconName; title: string; subtitle: string; disabled?: boolean } | 'divider')[] = [
-    { action: 'trade', icon: 'penLine', title: '记一笔', subtitle: '买入、卖出、分红或货基更新', disabled: !canRecord },
-    { action: 'import', icon: 'fileUp', title: '批量导入', subtitle: '通过 Excel 模板导入交易' },
+  const entries: ({ action: Creation; icon: IconName; subtitle: string; disabled?: boolean } | 'divider')[] = [
+    { action: 'trade', icon: 'penLine', subtitle: '买入、卖出、分红或货基更新', disabled: !canRecord },
+    { action: 'import', icon: 'fileUp', subtitle: '通过 Excel 模板导入交易' },
     'divider',
-    { action: 'product', icon: 'candlestick', title: '新增标的', subtitle: '美股、港股、基金或货基' },
-    { action: 'account', icon: 'building', title: '新增账户', subtitle: '添加券商或基金平台账户' },
-    { action: 'ledger', icon: 'folderPlus', title: '新增账本', subtitle: '创建独立投资账本' },
+    { action: 'product', icon: 'candlestick', subtitle: '美股、港股、基金或货基' },
+    { action: 'account', icon: 'building', subtitle: '添加券商或基金平台账户' },
+    { action: 'ledger', icon: 'folderPlus', subtitle: '创建独立投资账本' },
   ]
   return <div className="menu-wrap" ref={wrap}
     onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false) }}
@@ -114,7 +119,7 @@ function AddMenu({ canRecord, onSelect }: {
               >
                 <span className="menu-item-icon"><AppIcon name={entry.icon} tier="md" /></span>
                 <span className="menu-item-text">
-                  <strong>{entry.title}</strong>
+                  <strong>{creationTitles[entry.action]}</strong>
                   <small>{entry.subtitle}</small>
                 </span>
               </button>
@@ -172,8 +177,10 @@ function App() {
         <>
           <Workspace key={auth.user_id} client={client} auth={auth} signOut={s => { setNotice(s); authenticate(null) }} hidden={privacy === 'hidden'}
             toggleHidden={() => setPrivacy(privacy === 'hidden' ? 'visible' : 'hidden')} settings={<>
-              <label>主题<select value={theme} onChange={e => setTheme(e.target.value === 'dark' ? 'dark' : 'light')}><option value="light">浅色</option><option value="dark">暗色</option></select></label>
-              <label>涨跌配色<select value={scheme} onChange={e => setScheme(e.target.value === 'us' ? 'us' : 'cn')}><option value="cn">红涨绿跌</option><option value="us">绿涨红跌</option></select></label>
+              <CustomSelect label="主题" value={theme} options={labelOptions({ light: '浅色', dark: '暗色' })}
+                onChange={next => setTheme(next === 'dark' ? 'dark' : 'light')} />
+              <CustomSelect label="涨跌配色" value={scheme} options={labelOptions({ cn: '红涨绿跌', us: '绿涨红跌' })}
+                onChange={next => setScheme(next === 'us' ? 'us' : 'cn')} />
             </>} logout={<button type="button" className="danger-subtle" onClick={() => setConfirmLogout(true)}>退出登录</button>} />
           <ConfirmDialog
             open={confirmLogout}
@@ -287,16 +294,20 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   }, [valuationPending, drawer])
   const [committing, setCommitting] = useState(false)
   const [dirty, setDirty] = useState(false)
-  const [confirmDiscard, setConfirmDiscard] = useState(false)
-  const openImport = () => { setDirty(false); setDrawer({ type: 'import' }) }
-  const titles = { import: '批量导入 · ' + ledger?.name, trade: '记一笔', account: '新增账户', product: '新增标的', delete: '删除交易', ledger: '新增账本' }
-  const forceClose = () => { setDirty(false); setConfirmDiscard(false); setDrawer(null) }
-  const close = () => {
-    if (dirty && drawer && ['trade', 'account', 'product', 'ledger'].includes(drawer.type)) {
-      setConfirmDiscard(true)
+  const [pending, setPending] = useState<Creation | 'close' | null>(null)
+  const openImport = () => changeAction('import')
+  const forceClose = () => { setDirty(false); setPending(null); setDrawer(null) }
+  function changeAction(next: Creation | 'close', discard = false) {
+    if (committing || next === drawer?.type) return
+    if (next !== 'close' && ((!owner && next !== 'ledger') || (next === 'trade' && !canRecord))) return
+    if (dirty && !discard) {
+      setPending(next)
       return false
     }
-    forceClose()
+    if (next === 'close') return forceClose()
+    setPending(null)
+    setDirty(false)
+    setDrawer(next === 'trade' ? { type: next, seed: {} } : { type: next })
   }
   useEffect(() => {
     if (!message) return
@@ -318,7 +329,14 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   const openProduct = (id: number) => { setProductId(id); go('verify') }
   const record = (id?: number, accountId?: number) => { setDirty(false); setDrawer({ type: 'trade', seed: { productId: id, accountId } }) }
   const ledgerNames = useMemo(() => Object.fromEntries((ledgers.data ?? []).map(l => [l.id, l.name])), [ledgers.data])
-  const knownPlatforms = useMemo(() => [...new Set(accounts.map(a => a.platform))], [accounts])
+  // The product API is global. Only associate observed positions and registrations with this ledger.
+  const [registered, setRegistered] = useState<Record<string, number[]>>({})
+  const ledgerProducts = () => {
+    const ids = new Set(registered[path])
+    report.data?.positions.forEach(p => ids.add(p.product_id))
+    report.data?.closed_positions?.forEach(p => ids.add(p.product_id))
+    return products.data?.filter(p => ids.has(p.id)) ?? []
+  }
   const showOnboarding = Boolean(view === 'overview' && owner && report.data?.positions.length === 0 && !report.data.closed_positions?.length)
   const nav = (mobile: boolean) => tabs.map(item => {
     const active = view === item.icon
@@ -346,91 +364,74 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
     )
   })
   const actionDrawerOpen = Boolean((owner || drawer?.type === 'ledger') && drawer && drawer.type !== 'alerts')
-  const actionDrawerTitle = drawer && drawer.type !== 'alerts'
-    ? (drawer.type === 'trade' && drawer.seed.trade ? '更正交易' : titles[drawer.type])
-    : ''
+  const hub = drawer && drawer.type !== 'alerts' && drawer.type !== 'delete' && !(drawer.type === 'trade' && drawer.seed.trade) ? drawer.type : null
+  const hubTabs = hub && <Segmented<Creation> tabs className="hub-tabs" ariaLabel="新建操作" value={hub}
+    onChange={changeAction} options={creationActions.filter(action => owner || action === 'ledger').map(action => ({
+      value: action, label: creationTitles[action], disabled: committing || (action === 'trade' && !canRecord),
+    }))} />
+  const ledgerSwitch = <CustomSelect className="ledger-switch" aria-label="切换账本" placement={isMobile ? 'bottom' : 'top'}
+    value={family ? 'family' : String(ledger?.id ?? '')}
+    onChange={next => selectLedger(next === 'family' ? 'family' : Number(next))}
+    options={[
+      ...(ledgers.data?.map(l => ({ value: String(l.id), label: l.name, badge: l.role === 'viewer' ? '只读' : undefined }))
+        ?? [{ value: '', label: '正在加载账本…', disabled: true }]),
+      { value: 'family', label: '家庭总览', badge: '只读' },
+    ]} />
+  const privacyTitle = hidden ? '显示金额' : '隐藏金额'
+  const privacyButton = <button type="button" className="icon-btn" title={privacyTitle} aria-label={privacyTitle}
+    aria-pressed={hidden} onClick={toggleHidden}>
+    <IconSwap name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
+    <span>{isMobile ? privacyTitle : privacyTitle.slice(0, 2)}</span>
+  </button>
+  const alertButton = <button type="button" className="icon-btn" onClick={() => setDrawer({ type: 'alerts' })} title="提示中心">
+    <AppIcon name="bell" tier="sm" />
+    <span>提示</span>
+    <AnimatePresence initial={false}>
+      {!!alerts.visible.length && (
+        <motion.span
+          key="alert-badge"
+          initial={{ scale: 0.72, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1, transition: SPRING_SWITCH }}
+          exit={{ scale: 0.72, opacity: 0, transition: { duration: 0.1, ease: EASE_EXIT } }}
+          className="badge warn"
+        >
+          <motion.span
+            key={alerts.visible.length}
+            className="alert-badge-count"
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={TRANSITION_MICRO}
+          >
+            {alerts.visible.length}
+          </motion.span>
+        </motion.span>
+      )}
+    </AnimatePresence>
+  </button>
 
   return <div className="layout">
     <aside className="sidebar">
       <div className="brand"><BrandMark /><div>维序<small>Vestio</small></div></div>
       <nav aria-label="主导航">{nav(false)}</nav>
+      {!isMobile && <div className="sidebar-dock">
+        <div className="top-actions">{alertButton}{privacyButton}</div>
+        {ledgerSwitch}
+      </div>}
     </aside>
     <div className="workspace">
-      <header className="topbar"><div className="top-inner">
+      <header className="topbar">{isMobile && <div className="top-inner">
         <div className="actions">
           <span className="mobile-brand"><BrandMark compact /><span>维序<small>Vestio</small></span></span>
-          <select className="ledger-switch" aria-label="切换账本" value={family ? 'family' : ledger?.id ?? ''} onChange={e => {
-            selectLedger(e.target.value === 'family' ? 'family' : Number(e.target.value))
-          }}>
-            {!ledgers.data && <option value="">正在加载账本…</option>}
-            {ledgers.data?.map(l => <option key={l.id} value={l.id}>{l.name}{l.role === 'viewer' ? '（只读）' : ''}</option>)}
-            <option value="family">家庭总览</option>
-          </select>
-          <AnimatePresence initial={false}>
-            {readonly && (
-              <motion.span
-                key="readonly-badge"
-                className="badge info"
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1, transition: TRANSITION_MICRO }}
-                exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.09, ease: EASE_EXIT } }}
-              >
-                只读
-              </motion.span>
-            )}
-          </AnimatePresence>
+          {ledgerSwitch}
         </div>
         <div className="actions top-actions">
-          <AnimatePresence initial={false}>
-            {(view !== 'overview' || !report.data) && (
-              <motion.button
-                key="topbar-privacy"
-                type="button"
-                className="icon-btn"
-                aria-pressed={hidden}
-                onClick={toggleHidden}
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1, transition: TRANSITION_MICRO }}
-                exit={{ opacity: 0, scale: 0.95, transition: { duration: 0.09, ease: EASE_EXIT } }}
-              >
-                <IconSwap name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
-                <span>{hidden ? '显示金额' : '隐藏金额'}</span>
-              </motion.button>
-            )}
-          </AnimatePresence>
-          <button type="button" className="icon-btn" onClick={() => setDrawer({ type: 'alerts' })} title="提示中心">
-            <AppIcon name="bell" tier="sm" />
-            <span>提示</span>
-            <AnimatePresence initial={false}>
-              {!!alerts.visible.length && (
-                <motion.span
-                  key="alert-badge"
-                  initial={{ scale: 0.72, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1, transition: SPRING_SWITCH }}
-                  exit={{ scale: 0.72, opacity: 0, transition: { duration: 0.1, ease: EASE_EXIT } }}
-                  className="badge warn"
-                >
-                  <motion.span
-                    key={alerts.visible.length}
-                    className="alert-badge-count"
-                    initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={TRANSITION_MICRO}
-                  >
-                    {alerts.visible.length}
-                  </motion.span>
-                </motion.span>
-              )}
-            </AnimatePresence>
-          </button>
+          {(view !== 'overview' || !report.data) && privacyButton}
+          {alertButton}
         </div>
-      </div></header>
+      </div>}</header>
       <main>
         <div className="split page-heading"><h1>{tabs[current].title}</h1>{owner && ['overview', 'verify', 'history', 'analysis'].includes(view) && <div className={'actions' + (view === 'overview' ? ' heading-pair' : '')}>
-          {view !== 'analysis' && <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={action => {
-            if (action === 'trade') record()
-            else setDrawer({ type: action })
-          }} />}
+          {view !== 'analysis' && <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={changeAction} />}
           {(view === 'overview' || view === 'analysis') && (
             <button type="button" className="icon-btn" onClick={startValuation} disabled={busy} aria-busy={busy}>
               <SpinIcon spinning={busy} tier="sm" />
@@ -535,12 +536,11 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
             >
               <div className="split"><h2>{groups[group][0]}</h2><small>{group < 2 ? auth.username : group === 5 ? '服务器' : family ? '家庭总览' : ledger?.name}</small></div>
               {group === 0 && <div className="settings">{settings}
-                <label>金额和份额<select value={hidden ? 'hidden' : 'visible'} onChange={toggleHidden}>
-                  <option value="visible">显示</option><option value="hidden">隐藏</option></select></label>
-                {['wealth.layout', 'wealth.historyLayout'].map((key, i) => <label key={key}>{i ? '交易历史' : '持仓'}默认布局（桌面）
-                  <select defaultValue={localStorage.getItem(key) ?? 'cards'} onChange={e => localStorage.setItem(key, e.target.value)}>
-                    <option value="cards">卡片</option><option value="table">紧凑对账表</option>
-                  </select></label>)}
+                <CustomSelect label="金额和份额" value={hidden ? 'hidden' : 'visible'} onChange={toggleHidden}
+                  options={labelOptions({ visible: '显示', hidden: '隐藏' })} />
+                {['wealth.layout', 'wealth.historyLayout'].map((key, i) => <CustomSelect key={key}
+                  label={(i ? '交易历史' : '持仓') + '默认布局（桌面）'} defaultValue={localStorage.getItem(key) ?? 'cards'}
+                  onChange={next => localStorage.setItem(key, next)} options={labelOptions({ cards: '卡片', table: '紧凑对账表' })} />)}
                 <div className="split"><span>估值提示 · 已忽略 {alerts.ignored} 项</span><button disabled={!alerts.ignored} onClick={alerts.restore}>恢复提示</button></div>
               </div>}
               {group === 2 && <>
@@ -570,8 +570,9 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
         onValuate={owner ? () => { forceClose(); void startValuation() } : undefined} valuing={busy} /> :
         <p>{report.error ?? '正在加载估值提示…'}</p>}
     </AnimatedDialog>
-    <AnimatedDialog open={actionDrawerOpen} locked={committing} wide={drawer?.type === 'import'} title={actionDrawerTitle} close={close}>
-      {drawer?.type === 'import' && <ImportTrades client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting} />}
+    <AnimatedDialog open={actionDrawerOpen} locked={committing} hubTabs={hubTabs}
+      title={hub ? '新建中心' : drawer?.type === 'delete' ? '删除交易' : '更正交易'} close={() => changeAction('close')}>
+      {drawer?.type === 'import' && <ImportTrades ledgerName={ledger?.name} onDirty={setDirty} client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting} />}
       {drawer?.type === 'trade' && report.data && <TradeForm client={client} path={path} accounts={accounts.filter(a => !a.archived)} products={products.data ?? []} seed={drawer.seed} report={report.data} hidden={hidden}
         onBusy={setCommitting} onDirty={setDirty} onDone={() => done(drawer.seed.trade ? '交易已更正' : '交易已保存')} />}
       {drawer?.type === 'delete' && (() => {
@@ -593,18 +594,21 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
         </Form>
       })()}
       {(drawer?.type === 'account' || drawer?.type === 'product' || drawer?.type === 'ledger') &&
-        <Maintenance client={client} path={path} mode={drawer.type} platforms={knownPlatforms} onBusy={setCommitting} onDirty={setDirty} onDone={id => {
-          if (id !== undefined) selectLedger(id)
-          done(drawer.type === 'ledger' ? '账本已创建' : drawer.type === 'account' ? '账户已创建' : '标的已登记')
-        }} />}
+        <Maintenance key={drawer.type} client={client} path={path} mode={drawer.type} accounts={accounts}
+          products={drawer.type === 'product' ? ledgerProducts() : []} ledgers={ledgers.data ?? []}
+          onRegistered={id => setRegistered(prev => ({ ...prev, [path]: [...(prev[path] ?? []), id] }))}
+          onBusy={setCommitting} onDirty={setDirty} onDone={id => {
+            if (id !== undefined) selectLedger(id)
+            done(drawer.type === 'ledger' ? '账本已创建' : drawer.type === 'account' ? '账户已创建' : '标的已登记')
+          }} />}
     </AnimatedDialog>
     <ConfirmDialog
-      open={confirmDiscard}
+      open={pending !== null}
       title="放弃未保存的编辑？"
-      message="当前表单中还有已填写但未保存的内容，关闭后将丢失。"
-      confirmLabel="放弃并关闭"
-      onCancel={() => setConfirmDiscard(false)}
-      onConfirm={forceClose}
+      message="当前表单中还有已填写但未保存的内容，放弃后将丢失。"
+      confirmLabel={pending === 'close' ? '放弃并关闭' : '放弃并切换'}
+      onCancel={() => setPending(null)}
+      onConfirm={() => { if (pending) changeAction(pending, true) }}
     />
   </div>
 }

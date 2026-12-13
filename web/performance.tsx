@@ -1,3 +1,4 @@
+import { CustomSelect } from './select'
 import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Client, AssetKind } from './api'
@@ -245,8 +246,8 @@ export function Performance({ client, path, version }: { client: Client; path: s
         ['累计持仓汇兑', signedCell(r.fx_total)],
       ]} />
       <div className={'actions comparison' + (updating ? ' is-updating' : '')}>
-        <label>年化基准 <select value={target} onChange={e => setTarget(e.target.value)}>
-          {[0, 3, 5, 8, 10].map(n => <option key={n} value={n}>{n}%</option>)}</select></label>
+        <CustomSelect label="年化基准" value={target} onChange={setTarget}
+          options={[0, 3, 5, 8, 10].map(n => ({ value: String(n), label: n + '%' }))} />
         <span>同期基准 {data ? percent(data.benchmark) : updating ? '计算中…' : '—'}</span><span>超额收益 {data ? percent(data.excess) : '—'}</span>
         <small>{r.days[0].date} — {r.days.at(-1)!.date}</small>
       </div>

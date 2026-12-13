@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from ledger.calc import today
 from ledger.market import daily, record
-from scripts.web_import_e2e import main
+from scripts.web_import_e2e import choose, main
 
 
 def seed(db):
@@ -70,8 +70,8 @@ def exercise(browser, origin, root, invite):
         curves.first.blur()
         page.wait_for_timeout(400)
         page.screenshot(path=os.environ["VESTIO_SCREENSHOT"], animations="disabled")
-    panel.locator("select").select_option("5")
-    expect(panel.locator("select")).to_have_value("5")
+    choose(panel.get_by_label("年化基准"), "5")
+    expect(panel.get_by_label("年化基准")).to_have_attribute("data-value", "5")
     assert requests[-1].endswith("/ledgers/1/analysis?benchmark=5")
     panel.get_by_text("按日", exact=True).click()
     panel.get_by_text("更早").click()
@@ -82,11 +82,11 @@ def exercise(browser, origin, root, invite):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if os.getenv("VESTIO_SCREENSHOT"):
         page.screenshot(path=os.environ["VESTIO_SCREENSHOT"] + ".mobile.png", animations="disabled")
-    page.get_by_text("隐藏金额").click()
+    page.get_by_role("button", name="隐藏金额", exact=True).click()
     expect(panel).to_have_count(0)
     count = len(requests)
     page.locator(".mobile-nav").get_by_text("资产").click()
-    page.locator(".ledger-switch").select_option("family")
+    choose(page.get_by_label("切换账本"), "family")
     page.locator(".mobile-nav").get_by_text("分析").click()
     expect(page.locator("main")).to_contain_text("已隐藏收益分析")
     assert len(requests) == count
@@ -103,7 +103,7 @@ def exercise(browser, origin, root, invite):
     assert page.request.post(ledger + "/trades?request_id=" + str(uuid4()), headers=headers,
         data=dict(kind="buy", account_id=account["id"], product_id=product["id"],
                   date=str(today()-timedelta(days=15)), price="1", quantity="10")).ok
-    page.locator(".ledger-switch").select_option("1")
+    choose(page.get_by_label("切换账本"), "1")
     page.locator(".mobile-nav").get_by_text("分析").click()
     expect(panel).to_contain_text("522.50")
     expect(panel).to_contain_text("15 天缺少估值或汇率")

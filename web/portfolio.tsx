@@ -1,3 +1,4 @@
+import { CustomSelect } from './select'
 import { AnimatePresence, motion } from 'motion/react'
 import { valuationAlerts } from './valuation'
 import { useState, type ReactNode } from 'react'
@@ -152,7 +153,7 @@ export function Overview({ report, accounts, hidden, toggleHidden, history, open
   return <>
     <section className="hero">
       <div className="split"><p>人民币总市值</p>
-        <button type="button" className="icon-btn" aria-pressed={hidden} onClick={toggleHidden}>
+        <button type="button" className="icon-btn hero-privacy" aria-pressed={hidden} onClick={toggleHidden}>
           <IconSwap name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
           <span>{hidden ? '显示金额' : '隐藏金额'}</span>
         </button>
@@ -339,11 +340,11 @@ export function Detail({ client, version, positions, closedPositions, selected, 
   ]
   const closedOnly = closedPositions.filter(row => !positions.some(a => a.product_id === row.product_id))
   return <>
-    {all.length > 1 && <div className="actions"><label>当前标的<select value={p.product_id} onChange={e => select(Number(e.target.value))}>
-      {!!positions.length && <optgroup label="当前持仓">{positions.map(row => <option key={row.product_id} value={row.product_id}>{row.name} · {row.code}</option>)}</optgroup>}
-      {!!closedOnly.length && <optgroup label="已清仓">{closedOnly.map(row =>
-        <option key={row.product_id} value={row.product_id}>{row.name} · {row.code}</option>)}</optgroup>}
-    </select></label></div>}
+    {all.length > 1 && <div className="actions"><CustomSelect label="当前标的" value={String(p.product_id)} onChange={id => select(Number(id))}
+      options={[...positions, ...closedOnly].map(row => ({
+        value: String(row.product_id), label: row.name + ' · ' + row.code,
+        badge: closedOnly.includes(row) ? '已清仓' : '当前持仓',
+      }))} /></div>}
     <motion.div
       key={p.product_id}
       initial={{ opacity: 0, y: 5 }}

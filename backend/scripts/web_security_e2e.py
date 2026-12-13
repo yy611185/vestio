@@ -1,7 +1,7 @@
 """Run with python -m scripts.web_security_e2e after building web/dist."""
 from playwright.sync_api import expect
 
-from scripts.web_import_e2e import main
+from scripts.web_import_e2e import choose, main
 
 
 def exercise(browser, origin, root, invite):
@@ -23,7 +23,7 @@ def exercise(browser, origin, root, invite):
     settings.click()
     nav = page.locator(".preferences nav")
     nav.get_by_text("账本与账户").click()
-    page.get_by_label("管理对象").select_option("1")
+    choose(page.get_by_label("管理对象"), "1")
     page.locator(".settings [name=name]").fill("长期")
     page.get_by_role("button", name="保存账户").click()
     expect(page.get_by_text("账户资料已更新")).to_be_visible()

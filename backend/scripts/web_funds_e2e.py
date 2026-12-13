@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 from playwright.sync_api import expect
-from scripts.web_import_e2e import main
+from scripts.web_import_e2e import choose, main
 
 
 def exercise(browser, origin, root, invite):
@@ -31,10 +31,10 @@ def exercise(browser, origin, root, invite):
     page.get_by_role("button", name="资金与对账").click()
     def record(kind, amount):
         page.get_by_text("记录资金或转仓").click()
-        page.get_by_label("变动类型").select_option(kind)
+        choose(page.get_by_label("变动类型"), kind)
         page.locator("[name=amount]").fill(amount)
         if kind == "transfer":
-            page.locator("[name=target]").select_option("2")
+            choose(page.get_by_label("转入账户"), "2")
         page.get_by_text("保存流水").click()
         expect(page.locator(".entry-grid")).to_have_count(0)
         page.wait_for_load_state("networkidle")

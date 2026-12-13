@@ -1,3 +1,4 @@
+import { CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade, type TradeKind } from './api'
@@ -203,7 +204,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const [product, setProduct] = useState('')
   const [showClosed, setShowClosed] = useState(initialClosed)
   const [compact, setCompact] = useState(() => !window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.historyLayout') === 'table')
-  const selector = useRef<HTMLSelectElement>(null)
+  const selector = useRef<HTMLButtonElement>(null)
   const closed = report?.closed_positions ?? []
   const held = new Set(report?.positions.map(p => p.product_id))
   const sold = new Set(closed.map(p => p.product_id))
@@ -286,14 +287,13 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
     ) : <>
     <section className="panel filters history-filters">
       <AccountSelect accounts={accounts} all value={account} onChange={setAccount} />
-      <label>标的<select ref={selector} value={product} onChange={e => setProduct(e.target.value)}>
-        <option value="">全部标的</option>
-        {products.map(p => <option key={p.id} value={p.id}>{p.name} · {p.code}{sold.has(p.id) && (held.has(p.id) ? '（部分账户已清仓）' : '（已清仓）')}</option>)}
-      </select></label>
+      <CustomSelect label="标的" ref={selector} value={product} onChange={setProduct}
+        options={[{ value: '', label: '全部标的' }, ...products.map(p => ({
+          value: String(p.id), label: p.name + ' · ' + p.code + (sold.has(p.id) ? held.has(p.id) ? '（部分账户已清仓）' : '（已清仓）' : ''),
+        }))]} />
       <DateFilters start={start} end={end} onStart={setStart} onEnd={setEnd} />
-      <label>交易类型<select value={kind} onChange={e => setKind(e.target.value)}>
-        <option value="">全部类型</option>{Object.entries(tradeLabels).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-      </select></label>
+      <CustomSelect label="交易类型" value={kind} onChange={setKind}
+        options={[{ value: '', label: '全部类型' }, ...labelOptions(tradeLabels)]} />
       {hasFilter && <button type="button" className="link" onClick={resetFilters}>重置筛选</button>}
     </section>
     {current?.rows && current.rows.length > 0 && <small className="muted">{hasFilter ? `筛选结果共 ${current.rows.length} 笔` : `共 ${current.rows.length} 笔交易 · 最新在前`}</small>}

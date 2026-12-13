@@ -1,7 +1,7 @@
 """Run python -m scripts.web_hk_e2e after building web/dist."""
 from playwright.sync_api import expect
 
-from scripts.web_import_e2e import main
+from scripts.web_import_e2e import choose, main
 
 
 def exercise(browser, origin, root, invite):
@@ -19,16 +19,23 @@ def exercise(browser, origin, root, invite):
     dialog = page.locator("dialog")
     page.get_by_role("button", name="＋ 新增", exact=True).click()
     page.get_by_role("menuitem", name="新增标的").click()
+    expect(dialog.get_by_role("tab", name="新增标的")).to_have_attribute("aria-selected", "true")
     dialog.get_by_label("标的名称").fill("腾讯控股")
-    dialog.get_by_label("资产类别").select_option("hk_stock")
+    dialog.get_by_role("tab", name="新增账户").click()
+    discard = page.locator("dialog.confirm-dialog")
+    discard.get_by_role("button", name="取消").click()
+    expect(discard).to_have_count(0)
+    expect(dialog.get_by_label("标的名称")).to_have_value("腾讯控股")
+    choose(dialog.get_by_label("资产类别"), "hk_stock")
     dialog.locator("[name=code]").fill("0700.HK")
     dialog.locator("[type=submit]").click()
     expect(dialog).not_to_be_visible()
     page.wait_for_load_state("networkidle")
     page.get_by_role("button", name="＋ 新增", exact=True).click()
     page.get_by_role("menuitem", name="记一笔").click()
-    dialog.locator("[name=account_id]").select_option(str(account["id"]))
-    dialog.locator("[name=product_id]").select_option(index=1)
+    choose(dialog.get_by_label("投资账户"), str(account["id"]))
+    dialog.get_by_label("标的", exact=True).click()
+    dialog.get_by_role("option", name="腾讯控股").click()
     expect(dialog).to_contain_text("交易原币 HKD")
     dialog.get_by_role("button", name="买入").click()
     dialog.locator("[name=quantity]").fill("2")
@@ -51,6 +58,8 @@ def exercise(browser, origin, root, invite):
     page.locator(".mobile-nav").get_by_text("历史").click()
     expect(page.locator(".trade-card")).to_contain_text("HK$100.125")
     page.get_by_role("button", name="更正").click()
+    expect(dialog.get_by_role("tab")).to_have_count(0)
+    expect(dialog.get_by_role("heading", name="更正交易")).to_be_visible()
     expect(dialog.locator("[name=price]")).to_have_value("100.125")
     dialog.locator("[name=price]").fill("111.125")
     dialog.locator("[type=submit]").click()

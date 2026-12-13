@@ -1,3 +1,4 @@
+import { CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion, useReducedMotion, usePresenceData } from 'motion/react'
 import { useState } from 'react'
 import { type Account, type Client, type Ledger, type Product, type Quote, ledgerPath, query } from './api'
@@ -19,9 +20,9 @@ const kinds: Record<string, string> = { opening:'期初现金', deposit:'入金'
 const auto: Record<string, string> = { buy:'买入扣款', sell:'卖出到账', dividend:'净分红' }
 const metrics: Record<string, string> = { cash:'现金余额', quantity:'持仓份额', cost:'剩余成本', market_value:'持仓市值', dividends:'累计净分红', net_assets_cny:'账户总资产（人民币）' }
 const currencies = ['CNY','USD','HKD']
-const options = (labels: Record<string, string>) => Object.entries(labels).map(([k, v]) => <option key={k} value={k}>{v}</option>)
+const currencyOptions = currencies.map(value => ({ value, label: value }))
 const accountLabel = (a: Account) => a.platform + ' · ' + a.name + (a.archived ? '（已归档）' : '')
-const accountOptions = (rows: Account[]) => rows.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)
+const accountOptions = (rows: Account[]) => rows.map(a => ({ value: String(a.id), label: accountLabel(a) }))
 const validDecimal = new RegExp('^' + exactPattern + '$')
 
 function EntryForm({ client, path, accounts, products, hidden: masked, done, check }: Props & {
@@ -76,17 +77,22 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
     done(check ? '对账结果已保存' : '资金流水已保存')
   }}>
     <div className="entry-grid">
-      <label>{check ? '核对项目' : '变动类型'}<select value={kind} onChange={e => { setKind(e.target.value); pick(''); setAmountInput(''); setReceivedInput('') }}>{options(check ? metrics : kinds)}</select></label>
+      <CustomSelect label={check ? '核对项目' : '变动类型'} value={kind} options={labelOptions(check ? metrics : kinds)}
+        onChange={next => { setKind(next); pick(''); setAmountInput(''); setReceivedInput('') }} />
       {!needsTwoAccounts && <>
         <Input label="业务日期" name="date" required type="date" defaultValue={today()} max={today()} min="1900-01-01" />
-        <label>{paired ? '转出账户' : '投资账户'}<select value={account} required onChange={e => choose(e.target.value)}>{accountOptions(accounts)}</select></label>
-        {paired && <label>转入账户<select name="target" required><option value="">请选择账户</option>{accountOptions(accounts.filter(a => String(a.id) !== account))}</select></label>}
-        {needsProduct ? <label>标的<select value={instrument} onChange={e => pick(e.target.value)} required><option value="">请选择标的</option>
-          {products.filter(p => !custody || p.kind.endsWith('_stock')).map(p => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}</select></label> :
-          kind !== 'net_assets_cny' && <label>{kind === 'exchange' ? '付出币种' : '币种'}<select value={currency} onChange={e => setCurrency(e.target.value)}>{currencies.map(c => <option key={c}>{c}</option>)}</select></label>}
+        <CustomSelect label={paired ? '转出账户' : '投资账户'} value={account} required onChange={choose} options={accountOptions(accounts)} />
+        {paired && <CustomSelect key={account} label="转入账户" name="target" required
+          options={[{ value: '', label: '请选择账户' }, ...accountOptions(accounts.filter(a => String(a.id) !== account))]} />}
+        {needsProduct ? <CustomSelect label="标的" value={instrument} onChange={pick} required
+          options={[{ value: '', label: '请选择标的' }, ...products.filter(p => !custody || p.kind.endsWith('_stock'))
+            .map(p => ({ value: String(p.id), label: p.code + ' · ' + p.name }))]} /> :
+          kind !== 'net_assets_cny' && <CustomSelect label={kind === 'exchange' ? '付出币种' : '币种'} value={currency}
+            onChange={setCurrency} options={currencyOptions} />}
         {amountField(check ? 'actual' : custody ? 'quantity' : 'amount', (check ? '对账单数值' : custody ? '转仓股数' : kind === 'exchange' ? '实际付出' : '金额') +
           (custody || kind === 'quantity' ? '' : ' ' + (ccy ?? '')), amountInput, setAmountInput)}
-        {kind === 'exchange' && <><label>到账币种<select name="target_currency" value={effectiveTargetCurrency} onChange={e => setTargetCurrency(e.target.value)}>{currencies.filter(c => c !== currency).map(c => <option key={c}>{c}</option>)}</select></label>
+        {kind === 'exchange' && <><CustomSelect label="到账币种" name="target_currency" value={effectiveTargetCurrency}
+          onChange={setTargetCurrency} options={currencyOptions.filter(o => o.value !== currency)} />
           {amountField('received','实际到账 ' + effectiveTargetCurrency, receivedInput, setReceivedInput)}</>}
         <Input label="备注（选填）" name="note" maxLength={500} placeholder="可选备注说明" type={hidden ? 'password' : 'text'} />
       </>}
@@ -249,10 +255,9 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
   }
   return <>
     {owner && ledger && <div className="settings">
-      <label>管理对象<select value={source} onChange={e => {setSource(e.target.value); setTarget(''); notify('')}}>
-        <option value="">当前账本 · {ledger.name}</option>
-        {accounts.map(a => <option key={a.id} value={a.id}>{accountLabel(a)} #{a.id}</option>)}
-      </select></label>
+      <CustomSelect label="管理对象" value={source} onChange={next => { setSource(next); setTarget(''); notify('') }}
+        options={[{ value: '', label: '当前账本 · ' + ledger.name },
+          ...accounts.map(a => ({ value: String(a.id), label: accountLabel(a) + ' #' + a.id }))]} />
       {account && <Form key={account.id} label="保存账户" onSave={async data => {
           await client.request(ledgerPath(ledger.id) + '/accounts/' + account.id, 'PUT', { platform: field(data, 'platform'), name: field(data, 'name') })
           done('账户资料已更新')
@@ -268,10 +273,10 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
         <button type="button" className="danger-subtle" disabled={busy} onClick={() => requestAction(ledger.id, 'delete')}>删除空{entity}</button>
       </div>
       {mergeTargets.length > 0 && <Collapsible title={`合并${entity}`}>
-        <label>合并至<select value={target} onChange={e=>setTarget(e.target.value)}>
-          <option value="">请选择目标{entity}</option>
-          {book ? others.map(l=><option key={l.id} value={l.id}>{l.name}</option>) : accountOptions(accounts.filter(a=>!a.archived && a.id!==account?.id))}
-        </select></label>
+        <CustomSelect label="合并至" value={target} onChange={setTarget}
+          options={[{ value: '', label: '请选择目标' + entity }, ...(book
+            ? others.map(l => ({ value: String(l.id), label: l.name }))
+            : accountOptions(accounts.filter(a => !a.archived && a.id !== account?.id)))]} />
         <button type="button" className="danger" disabled={busy || !target} onClick={() => requestAction(ledger.id,'merge')}>确认合并</button>
       </Collapsible>}
     </div>}

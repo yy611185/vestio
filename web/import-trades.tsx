@@ -23,8 +23,8 @@ type Preview = {
 }
 type Result = { created_accounts: number; created_products: number; imported_trades: number; skipped_duplicates: number }
 
-export function ImportTrades({ client, path, hidden, done, setCommitting }: {
-  client: Client; path: string; hidden: boolean; done: (s: string) => void; setCommitting: (v: boolean) => void
+export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, setCommitting }: {
+  ledgerName?: string; onDirty: (dirty: boolean) => void; client: Client; path: string; hidden: boolean; done: (s: string) => void; setCommitting: (v: boolean) => void
 }) {
   const [file, setFile] = useState<File>()
   const [preview, setPreview] = useState<Preview>()
@@ -52,6 +52,7 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
   async function upload(source: File, skipRows: boolean, commit = false) {
     setError('')
     setFile(source)
+    onDirty(true)
     setSkip(skipRows)
     if (!commit) setPreview(undefined)
     if (!source.name.toLowerCase().endsWith('.xlsx')) return setError('请选择 .xlsx 文件')
@@ -61,7 +62,7 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
     if (commit && preview?.preview_id) body.set('preview_id', preview.preview_id)
     body.set('skip_duplicates', String(skipRows))
     setBusy(commit ? '正在导入并重算持仓…' : '正在校验交易和持仓…')
-    setCommitting(commit)
+    if (commit) setCommitting(true)
     try {
       if (commit) {
         const result = await client.request<Result>(base + 'commit', 'POST', body)
@@ -80,15 +81,15 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
       }
     } finally {
       setBusy('')
-      setCommitting(false)
+      if (commit) setCommitting(false)
     }
   }
 
   const s = preview?.summary
   const rows = preview?.rows.filter(r => !issues || r.status !== 'ok')
-  return <div className="import-trades">
+  const content = <div className="dialog-body import-trades">
     <div className="split"><h3>1　填写交易</h3><button disabled={!!busy} onClick={download}>下载专属 Excel 模板</button></div>
-    <small>从「交易导入」第 2 行开始填写，同日交易按实际顺序排列。示例和账本字典见模板。</small>
+    <small>将导入「{ledgerName}」。从「交易导入」第 2 行开始填写，同日交易按实际顺序排列。示例和账本字典见模板。</small>
     <div
       className={'split dropzone' + (dragging ? ' dragging' : '')}
       onDragOver={e => { e.preventDefault(); if (!busy) setDragging(true) }}
@@ -161,9 +162,12 @@ export function ImportTrades({ client, path, hidden, done, setCommitting }: {
               {r.warnings.map((msg, i) => <p key={i} className="warn">{msg}</p>)}</td>
           </tr>)}</tbody></table></div>}
     </motion.div>}
-    <footer className="split">
+  </div>
+  return <>
+    {content}
+    <footer className="dialog-footer">
       <strong>{s?.error_rows ? '请修正错误后重新上传' : '待导入 ' + (s?.importable_rows ?? 0) + ' 笔'}</strong>
       <button className="primary" disabled={!!busy || !preview?.can_commit} onClick={() => file && upload(file, skip, true)}>确认导入</button>
     </footer>
-  </div>
+  </>
 }

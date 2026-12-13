@@ -45,8 +45,10 @@ def exercise(browser, origin, root, invite):
     page.evaluate("a => sessionStorage.setItem('wealth.auth', JSON.stringify(a))", auth)
     page.reload(wait_until="networkidle")
     expect(page.locator(".holding")).to_have_count(8)
+    expect(page.locator(".topbar")).to_be_hidden()
+    expect(page.locator(".sidebar-dock")).to_be_visible()
     page.evaluate("""() => {
-        window.measure = () => ['html', '#root', '.top-inner', 'main', '.hero'].map(s => {
+        window.measure = () => ['html', '#root', '.sidebar-dock', '.page-heading', 'main', '.hero'].map(s => {
             const {left, width} = document.querySelector(s).getBoundingClientRect()
             return [left, width]
         })

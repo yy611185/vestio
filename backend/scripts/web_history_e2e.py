@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from ledger.calc import today
 from ledger.market import daily, record
-from scripts.web_import_e2e import main
+from scripts.web_import_e2e import choose, main
 
 
 def seed_fx(db):
@@ -56,6 +56,8 @@ def check_history(browser, origin, root, invite):
     add.click()
     expect(menu.get_by_role("menuitem", name="记一笔")).to_be_disabled()
     expect(menu.get_by_role("menuitem", name="批量导入")).to_be_focused()
+    menu.get_by_role("menuitem", name="批量导入").click()
+    expect(page.get_by_role("tab", name="记一笔")).to_be_disabled()
     page.reload(wait_until="networkidle")
 
     def check_widths(check_menu=False):
@@ -98,11 +100,11 @@ def check_history(browser, origin, root, invite):
     check_widths()
     if os.getenv("VESTIO_SCREENSHOT"):
         page.screenshot(path=os.environ["VESTIO_SCREENSHOT"], full_page=True)
-    page.get_by_text("隐藏金额", exact=True).click()
+    page.get_by_role("button", name="隐藏金额", exact=True).click()
     expect(history).not_to_contain_text("1.123456789")
     expect(history).to_contain_text("****")
-    page.get_by_text("显示金额", exact=True).click()
-    page.get_by_label("当前标的").select_option(str(stock))
+    page.get_by_role("button", name="显示金额", exact=True).click()
+    choose(page.get_by_label("当前标的"), str(stock))
     expect(rows).to_have_count(5)
     expect(rows.first).to_contain_text("USD")
     expect(rows.first).to_contain_text("现金分红")
@@ -138,8 +140,8 @@ def check_history(browser, origin, root, invite):
     for theme in ("light", "dark"):
         for scheme in ("cn", "us"):
             page.get_by_role("button", name="设置", exact=True).click()
-            page.get_by_label("主题").select_option(theme)
-            page.get_by_label("涨跌配色").select_option(scheme)
+            choose(page.get_by_label("主题"), theme)
+            choose(page.get_by_label("涨跌配色"), scheme)
             page.locator(".mobile-nav").get_by_text("历史").click()
             expect(page.locator("html")).to_have_attribute("data-theme", theme)
             red, green, _ = gain.evaluate("e => getComputedStyle(e).color.match(/\\d+/g).map(Number)")
@@ -150,12 +152,12 @@ def check_history(browser, origin, root, invite):
     expect(toggles.last).to_have_text("展开")
     toggles.first.click()
     expect(cards.locator(".clamped")).to_have_count(2)
-    page.get_by_text("隐藏金额", exact=True).click()
+    page.get_by_role("button", name="隐藏金额", exact=True).click()
     for item in cards.locator("dd, .trade-headline, .return").all_inner_texts():
         assert not any(c.isdigit() for c in item.replace(day.isoformat(), "")), item
     expect(cards.locator(".quote-line").first).to_contain_text("USD/CNY ****")
     expect(cards.locator(".gain, .loss")).to_have_count(0)
-    page.get_by_text("显示金额", exact=True).click()
+    page.get_by_role("button", name="显示金额", exact=True).click()
     cards.get_by_role("button", name=name, exact=True).first.click()
     expect(page.locator("h1")).to_have_text("标的详情")
     page.set_viewport_size({"width": 1440, "height": 850})
@@ -171,7 +173,7 @@ def check_history(browser, origin, root, invite):
         expect(page.locator("h1")).to_contain_text(tab)
         page.wait_for_load_state("networkidle")
         check_widths()
-    page.locator(".ledger-switch").select_option("family")
+    choose(page.get_by_label("切换账本"), "family")
     expect(page.locator("main")).to_contain_text("当前为只读视角")
     page.get_by_role("button", name=name, exact=True).click()
     expect(rows).to_have_count(3)

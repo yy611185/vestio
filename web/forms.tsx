@@ -1,3 +1,5 @@
+import { AssetTag } from './portfolio'
+import { ComboboxInput, CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { query, type Account, type Client, type DecimalField, type Ledger, type Portfolio, type Product, type Trade, type TradeInput, type TradeKind } from './api'
@@ -5,8 +7,9 @@ import { assetLabels, errorText, Exact, exactPattern, money, normalizeDecimal, n
 import { AppIcon } from './icons'
 import { Banner, ExpandSection, PillStrip, TRANSITION_SWITCH } from './motion-primitives'
 
-export function Form({ onSave, onBusy, children, label = '保存', variant = 'primary' }: {
+export function Form({ onSave, onBusy, children, footerHint, label = '保存', variant = 'primary' }: {
   onBusy?: (busy: boolean) => void
+  footerHint?: string
   onSave: (data: FormData) => Promise<void>; children: ReactNode; label?: string; variant?: 'primary' | 'danger'
 }) {
   const [error, setError] = useState('')
@@ -21,16 +24,28 @@ export function Form({ onSave, onBusy, children, label = '保存', variant = 'pr
     try { await onSave(data) } catch (failure) { setError(errorText(failure)) }
     finally { setBusy(false); onBusy?.(false) }
   }
-  return <form onSubmit={submit}><fieldset disabled={busy}>
+  const id = useId()
+  const action = <button form={id} disabled={busy} className={(variant === 'danger' ? 'danger-primary' : 'primary') + ' icon-btn'} type="submit">
+    {busy && <AppIcon name="refresh" tier="xs" className="spin" />}
+    <span>{busy ? '处理中…' : label}</span>
+  </button>
+  const form = <form id={id} onSubmit={submit}><fieldset disabled={busy}>
     {children}
-    <AnimatePresence initial={false}>
-      {error && <Banner key="form-error" tone="error" role="alert">{error}</Banner>}
-    </AnimatePresence>
-    <button className={(variant === 'danger' ? 'danger-primary' : 'primary') + ' icon-btn'} type="submit">
-      {busy && <AppIcon name="refresh" tier="xs" className="spin" />}
-      <span>{busy ? '处理中…' : label}</span>
-    </button>
+    {!footerHint && <>
+      <AnimatePresence initial={false}>
+        {error && <Banner key="form-error" tone="error" role="alert">{error}</Banner>}
+      </AnimatePresence>
+      {action}
+    </>}
   </fieldset></form>
+  if (!footerHint) return form
+  return <>
+    <div className="dialog-body">{form}</div>
+    <footer className="dialog-footer">
+      {error ? <span className="error" role="alert">{error}</span> : <span>{footerHint}</span>}
+      {action}
+    </footer>
+  </>
 }
 export const field = (data: FormData, name: string) => String(data.get(name) ?? '').trim()
 export function Input({ name, label, ...props }: React.ComponentProps<'input'> & { name: string; label: string }) {
@@ -39,20 +54,30 @@ export function Input({ name, label, ...props }: React.ComponentProps<'input'> &
 export function AccountSelect({ accounts, all, value, onChange }: {
   accounts: Account[]; all?: boolean; value: string; onChange: (value: string) => void
 }) {
-  return <label>投资账户<select required={!all} name="account_id" value={value} onChange={e => onChange(e.target.value)}>
-    <option value="">{all ? '全部账户' : '请选择账户'}</option>
-    {accounts.map(a => <option key={a.id} value={a.id}>{a.name} · {a.platform}</option>)}
-  </select></label>
+  return <CustomSelect label="投资账户" required={!all} name="account_id" value={value} onChange={onChange}
+    options={[{ value: '', label: all ? '全部账户' : '请选择账户' },
+      ...accounts.map(a => ({ value: String(a.id), label: a.name + ' · ' + a.platform }))]} />
 }
 const commonPlatforms = ['长桥证券', 'IBKR', '支付宝', '广发基金', '富途证券', '招商银行']
 const usMarkets = ['NASDAQ', 'NYSE', 'ARCA', 'AMEX']
-export function Maintenance({ client, path, mode, platforms = [], onBusy, onDirty, onDone }: {
-  client: Client; path: string; mode: 'account' | 'product' | 'ledger'; platforms?: string[]; onBusy?: (busy: boolean) => void; onDirty?: (dirty: boolean) => void; onDone: (ledgerId?: number) => void
+export function Maintenance({ client, path, mode, accounts, products, ledgers, onRegistered, onBusy, onDirty, onDone }: {
+  client: Client; path: string; mode: 'account' | 'product' | 'ledger'; accounts: Account[]
+  products: Product[]; ledgers: Ledger[]; onRegistered: (id: number) => void
+  onBusy?: (busy: boolean) => void; onDirty?: (dirty: boolean) => void; onDone: (ledgerId?: number) => void
 }) {
   const [kind, setKind] = useState('us_stock')
-  const listId = useId()
+  const [platform, setPlatform] = useState('')
+  const [market, setMarket] = useState('NASDAQ')
+  const choosePlatform = (name: string) => { setPlatform(name); onDirty?.(true) }
+  const platforms = accounts.map(a => a.platform)
+  const currency = kind === 'hk_stock' ? 'HKD' : kind === 'us_stock' ? 'USD' : 'CNY'
+  const actions = {
+    ledger: ['创建账本', '创建后将自动切换至新账本'],
+    product: ['登记标的', '核算币种 ' + currency],
+    account: ['创建账户', '投资账户仅属于当前账本'],
+  }
   const platformChoices = [...new Set([...platforms, ...commonPlatforms])]
-  return <Form onBusy={onBusy} onSave={async data => {
+  return <Form label={actions[mode][0]} footerHint={actions[mode][1]} onBusy={onBusy} onSave={async data => {
     const name = field(data, 'name')
     if (mode === 'ledger') {
       const ledger = await client.request<Ledger>('/ledgers', 'POST', { name })
@@ -63,38 +88,56 @@ export function Maintenance({ client, path, mode, platforms = [], onBusy, onDirt
     if (mode === 'account') await client.request(path + '/accounts', 'POST', { name, platform: field(data, 'platform') })
     if (mode === 'product') {
       const code = field(data, 'code').replace(/\s+/g, '').toUpperCase()
-      const market = kind === 'hk_stock' ? 'HK' : kind === 'us_stock' ? field(data, 'market').replace(/\s+/g, '').toUpperCase() : 'FUND'
-      await client.request(path + '/products', 'POST', {
-        name, kind, code, market,
-        currency: kind === 'hk_stock' ? 'HKD' : kind === 'us_stock' ? 'USD' : 'CNY',
+      const product = await client.request<Product>(path + '/products', 'POST', {
+        name, kind, code, currency,
+        market: kind === 'hk_stock' ? 'HK' : kind === 'us_stock' ? field(data, 'market').replace(/\s+/g, '').toUpperCase() : 'FUND',
       })
+      onRegistered(product.id)
     }
     onDirty?.(false)
     onDone()
   }}>
-    <Input name="name" label={mode === 'ledger' ? '账本名称' : mode === 'account' ? '账户名称' : '标的名称'} required maxLength={120}
-      autoFocus
-      placeholder={mode === 'ledger' ? '例如 家庭长期投资' : mode === 'account' ? '例如 美股主账户' : kind === 'hk_stock' ? '例如 腾讯控股' : kind === 'us_stock' ? '例如 苹果' : '例如 余额宝 / 纳指联接'}
-      onChange={() => onDirty?.(true)} />
-    {mode === 'account' && <>
-      <Input name="platform" label="平台" required maxLength={120} list={listId} placeholder="例如 长桥证券、支付宝" onChange={() => onDirty?.(true)} />
-      <datalist id={listId}>{platformChoices.map(p => <option key={p} value={p} />)}</datalist>
-    </>}
+    <div className="form-row">
+      <Input name="name" label={mode === 'ledger' ? '账本名称' : mode === 'account' ? '账户名称' : '标的名称'} required maxLength={120}
+        autoFocus
+        placeholder={mode === 'ledger' ? '例如 家庭长期投资' : mode === 'account' ? '例如 美股主账户' : kind === 'hk_stock' ? '例如 腾讯控股' : kind === 'us_stock' ? '例如 苹果' : '例如 余额宝 / 纳指联接'}
+        onChange={() => onDirty?.(true)} />
+      {mode === 'account' && <ComboboxInput name="platform" label="平台" required maxLength={120}
+        options={platformChoices} value={platform} onChange={choosePlatform} placeholder="例如 长桥证券、支付宝" />}
+      {mode === 'product' && <CustomSelect label="资产类别" value={kind} options={labelOptions(assetLabels)}
+        onChange={value => { setKind(value); onDirty?.(true) }} />}
+    </div>
+    {mode === 'account' && <div className="platform-shortcuts">
+      {commonPlatforms.map(p => <button key={p} type="button" aria-pressed={platform === p} onClick={() => choosePlatform(p)}>{p}</button>)}
+    </div>}
     {mode === 'product' && <>
-      <label>资产类别<select value={kind} onChange={e => { setKind(e.target.value); onDirty?.(true) }}>
-        {Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>
-      <ExpandSection open={kind === 'us_stock'}>
-        <div>
-          <Input name="market" label="证券市场" defaultValue="NASDAQ" list={listId} required={kind === 'us_stock'} maxLength={24} placeholder="NASDAQ / NYSE" onChange={() => onDirty?.(true)} />
-          <datalist id={listId}>{usMarkets.map(m => <option key={m} value={m} />)}</datalist>
-        </div>
-      </ExpandSection>
-      <Input key={kind} name="code" label={kind === 'hk_stock' ? '港股代码（00700 或 0700.HK）' : kind === 'us_stock' ? '证券代码' : '六位基金份额代码'} required
-        placeholder={kind === 'hk_stock' ? '例如 00700 或 0700.HK' : kind === 'us_stock' ? '例如 AAPL' : '例如 040046'}
-        maxLength={kind === 'us_stock' ? 40 : kind === 'hk_stock' ? 12 : 12} onChange={() => onDirty?.(true)} />
+      <div className="form-row">
+        {kind === 'us_stock' && <ComboboxInput name="market" label="证券市场" options={usMarkets}
+          value={market} onChange={next => { setMarket(next); onDirty?.(true) }}
+          required maxLength={24} placeholder="NASDAQ / NYSE" />}
+        <Input key={kind} name="code" label={kind === 'hk_stock' ? '港股代码（00700 或 0700.HK）' : kind === 'us_stock' ? '证券代码' : '六位基金份额代码'} required
+          placeholder={kind === 'hk_stock' ? '例如 00700 或 0700.HK' : kind === 'us_stock' ? '例如 AAPL' : '例如 040046'}
+          maxLength={kind === 'us_stock' ? 40 : 12} onChange={() => onDirty?.(true)} />
+      </div>
       <p className="muted">{kind === 'us_stock' ? '自动使用美元（USD）核算' : kind === 'hk_stock' ? '自动匹配 HK 市场与港元（HKD），代码自动补齐五位' : '自动匹配 FUND 市场与人民币（CNY）'}</p>
     </>}
+    <section className="reference-list">
+      {mode === 'product' && <>
+        <h3>已登记标的</h3>
+        <small>当前账本的持仓、已清仓标的和本页新登记的标的</small>
+        {!products.length && <p>代码示例　美股 AAPL　港股 00700　基金 040046</p>}
+        {products.map(p => <div key={p.id}><AssetTag kind={p.kind} /><strong>{p.code}</strong><span>{p.name}</span><small>{p.currency}</small></div>)}
+      </>}
+      {mode === 'account' && <>
+        <h3>已有投资账户</h3>
+        {!accounts.length && <p>还没有投资账户。可以按平台或投资用途分别建立账户。</p>}
+        {accounts.map(a => <div key={a.id}><strong>{a.platform}</strong><span>{a.name}</span><small>{a.archived ? '已归档' : '使用中'}</small></div>)}
+      </>}
+      {mode === 'ledger' && <>
+        <h3>已有账本</h3>
+        {ledgers.map(l => <div key={l.id}><strong>{l.name}</strong><small>{l.role === 'owner' ? '本人账本' : '只读共享'}</small></div>)}
+      </>}
+    </section>
   </Form>
 }
 
@@ -196,7 +239,8 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
     if (name === 'income') return '可填正负收益'
     return '支持粘贴含逗号数字'
   }
-  return <Form onBusy={onBusy} label={trade ? '保存更正' : '保存交易'} onSave={async data => {
+  return <Form footerHint={trade ? undefined : !accountId || !product ? '请选择投资账户和标的' : '以业务日为准核算收益'}
+    onBusy={onBusy} label={trade ? '保存更正' : '保存交易'} onSave={async data => {
     const payload: TradeInput = { account_id: Number(accountId), product_id: Number(productId), kind,
       date: field(data, 'date'), note: field(data, 'note') }
     for (const name of decimalFields) {
@@ -216,11 +260,11 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   }}>
     {unavailable && !accountId ? <Banner tone="warn">原账户已归档或不可用。请恢复原账户或明确选择其他账户。</Banner>
       : (!accounts.length || !products.length) && <Banner tone="info">请先创建或恢复投资账户并登记标的。</Banner>}
-    <AccountSelect accounts={accounts} value={accountId} onChange={v => { setAccountId(v); onDirty?.(true) }} />
-    <label>标的<select name="product_id" required value={productId} onChange={e => handleProductChange(e.target.value)}>
-      <option value="">请选择标的</option>
-      {products.map(row => <option key={row.id} value={row.id}>{row.name} · {row.code}</option>)}
-    </select></label>
+    <div className="form-row">
+      <AccountSelect accounts={accounts} value={accountId} onChange={v => { setAccountId(v); onDirty?.(true) }} />
+      <CustomSelect label="标的" name="product_id" required value={productId} onChange={handleProductChange}
+        options={[{ value: '', label: '请选择标的' }, ...products.map(row => ({ value: String(row.id), label: row.name + ' · ' + row.code }))]} />
+    </div>
     <PillStrip
       role="group"
       ariaLabel="交易类型"
@@ -228,7 +272,6 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
       onChange={type => { setKind(type); onDirty?.(true) }}
       options={types.map(type => ({ value: type, label: tradeLabels[type] }))}
     />
-    <Input name="date" label="业务日期" type="date" required value={date} onChange={e => { setDate(e.target.value); onDirty?.(true) }} max={today()} />
     {product && <p className="muted">交易原币 {product.currency}{kind === 'sell' && position?.quantity != null && !trade && (
       <> · 当前可用 {numberText(position.quantity, hidden)} 份 <button type="button" className="quick-chip" onClick={() => {
         setInputs(prev => ({ ...prev, [kind + 'quantity']: position.quantity! }))
@@ -238,11 +281,11 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
       <> · 当前账面余额 {money(position.market_value, hidden, product.currency)} · 累计收益 {money(position.money_income, hidden, product.currency)}</>
     )}</p>}
     <ExpandSection open={kind === 'opening'}>
-      <label>期初成本口径<select value={openingMode} onChange={e => setOpeningMode(e.target.value)}>
-        <option value="amount">总成本</option><option value="price">持仓均价</option>
-      </select></label>
+      <CustomSelect label="期初成本口径" value={openingMode} onChange={next => { setOpeningMode(next); onDirty?.(true) }}
+        options={labelOptions({ amount: '总成本', price: '持仓均价' })} />
     </ExpandSection>
     <motion.div key={kind + ':' + openingMode} className="form-row" initial={{ opacity: 0.45 }} animate={{ opacity: 1 }} transition={TRANSITION_SWITCH}>
+      <Input name="date" label="业务日期" type="date" required value={date} onChange={e => { setDate(e.target.value); onDirty?.(true) }} max={today()} />
       {decimalFields.map(name => <Input key={kind + name} name={name}
         label={kind === 'opening' && name === 'amount' ? '总成本' : kind === 'opening' && name === 'price' ? '持仓均价' :
           name === 'amount' ? '分红总额' : name === 'fee' && ['dividend', 'reinvest'].includes(kind) ? '税费（选填）' : labels[name] + (name === 'fee' ? '（选填）' : '')}
@@ -251,9 +294,8 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
         title="最多 30 位整数和 24 位小数" value={raw(name)} onChange={e => { setInputs({ ...inputs, [kind + name]: e.target.value }); onDirty?.(true) }} />)}
     </motion.div>
     <ExpandSection open={kind === 'money_update'}>
-      <label>收益录入口径<select name="income_mode" defaultValue={trade?.income_mode ?? 'cumulative'} onChange={() => onDirty?.(true)}>
-        <option value="cumulative">累计收益</option><option value="incremental">本次新增收益</option>
-      </select></label>
+      <CustomSelect label="收益录入口径" name="income_mode" defaultValue={trade?.income_mode ?? 'cumulative'}
+        options={labelOptions({ cumulative: '累计收益', incremental: '本次新增收益' })} onChange={() => onDirty?.(true)} />
     </ExpandSection>
     <section className="subpanel" aria-label="录入预览">
       <p>{previewHints[kind]}</p>
