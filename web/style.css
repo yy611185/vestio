@@ -98,7 +98,6 @@ button.danger-subtle:hover:not(:disabled) { background: var(--red-bg); color: va
 .page-stage { overflow-x: clip; min-width: 0; }
 .banner-close { flex: none; padding: 3px; background: transparent; color: currentColor; opacity: .75; border-radius: 6px; margin: -2px -4px -2px 0; }
 .banner-close:hover { background: rgba(0, 0, 0, .08); opacity: 1; color: currentColor; }
-dialog.confirm-dialog[open] { margin: auto; height: auto; max-height: 85dvh; width: min(400px, calc(100vw - 32px)); border-radius: 14px; padding: 22px; display: grid; gap: 14px; }
 dialog.confirm-dialog h2 { font-size: 17px; }
 .confirm-body { color: var(--secondary); font-size: 14px; line-height: 1.6; }
 .confirm-actions { justify-content: flex-end; margin-top: 4px; }
@@ -317,13 +316,20 @@ fieldset > button { justify-self: start; }
 .grant-list li { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .grant-list button { margin-left: auto; }
 dialog { color: var(--ink); overscroll-behavior: contain; }
-dialog.modal-dialog {
+dialog.confirm-dialog, dialog.modal-dialog {
   /* Avoid stretching short dialogs and account for the reserved scrollbar gutter. */
   align-self: center; right: calc(100% - 100vw);
-  margin: auto; height: auto; max-height: 85dvh; width: min(540px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
-  padding: 0; border-radius: 14px; box-shadow: 0 20px 64px rgba(11, 13, 17, .18), 0 4px 16px rgba(11, 13, 17, .08);
+  margin: auto; max-height: 85dvh; max-width: calc(100vw - 32px);
+  border-radius: 14px; box-shadow: 0 20px 64px rgba(11, 13, 17, .18), 0 4px 16px rgba(11, 13, 17, .08);
 }
+:root[data-theme="dark"] dialog.confirm-dialog,
 :root[data-theme="dark"] dialog.modal-dialog { box-shadow: 0 24px 72px rgba(0, 0, 0, .56), 0 4px 18px rgba(0, 0, 0, .32), 0 0 0 1px rgba(255, 255, 255, .06); }
+dialog.confirm-dialog {
+  width: min(400px, calc(100vw - 32px)); height: fit-content; padding: 22px;
+  align-content: start; overflow-y: auto; gap: 14px;
+}
+dialog.confirm-dialog[open] { display: grid; }
+dialog.modal-dialog { width: min(540px, calc(100vw - 32px)); height: auto; padding: 0; }
 dialog.modal-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 @media (min-width: 768px) {
   dialog.modal-dialog.create-hub { width: min(720px, calc(100vw - 32px)); height: min(620px, 84dvh); max-height: 84dvh; }
