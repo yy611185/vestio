@@ -114,7 +114,14 @@ internal enum class VestioIcon(val paths: List<String>) {
         "M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12",
         "M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"
     )),
+    Back(listOf("M20 12H4", "m11 5-7 7 7 7")),
     ChevronDown(listOf("m6 9 6 6 6-6")),
+    ChevronRight(listOf("m9 18 6-6-6-6")),
+    Upload(listOf(
+        "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+        "m17 8-5-5-5 5",
+        "M12 3v12"
+    )),
     Cloud(listOf("M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9")),
     CloudOff(listOf(
         "M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057",

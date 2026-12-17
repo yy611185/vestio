@@ -23,6 +23,7 @@ import com.example.myapplication.ui.theme.*
 @Composable
 internal fun VerifyPage(
     portfolio: Portfolio, trades: List<Trade>, selectedId: Int?, hidden: Boolean, context: LedgerContext,
+    repository: LedgerRepository, revision: Int, onError: (Exception, (String) -> Unit) -> Unit,
     ledgerNames: Map<Int, String> = emptyMap(),
     onSelect: (Int) -> Unit, onEdit: (Editor) -> Unit
 ) {
@@ -35,9 +36,8 @@ internal fun VerifyPage(
     val history = remember(position, accounts, trades) { position?.copy(accounts = accounts)?.history(trades).orEmpty() }
     val limit = rememberSaveable(position?.product_id) { mutableIntStateOf(5) }
     val showLedgerName = context.ledgerId == null
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+    LazyColumn(Modifier.fillMaxSize(), state = pageListState(), contentPadding = LocalPagePadding.current,
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { SectionTitle("标的核对") }
         if (position == null) {
             item { LedgerCard { Text("录入交易后可在这里核对标的与估值溯源") } }
             return@LazyColumn
@@ -73,6 +73,15 @@ internal fun VerifyPage(
                         Text(if (position.kind == AssetKind.money) "更新余额" else "记录该标的")
                     }
                 }
+            }
+        }
+        if (!hidden && position.kind != AssetKind.money) {
+            item {
+                if (repository is RemoteLedgerRepository) {
+                    androidx.compose.runtime.key(repository.api, context.ledgerId, position.product_id) {
+                        ProductChartCard(repository.api, context, position, revision, ledgerNames, onError)
+                    }
+                } else LedgerCard { Meta("走势与收益曲线需要连接在线账本。请在设置中切换数据源。") }
             }
         }
         item { SectionTitle("投资历史 · ${history.size} 笔") }

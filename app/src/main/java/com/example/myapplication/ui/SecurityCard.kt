@@ -71,7 +71,7 @@ internal fun SecurityCard(
         }
     }
     confirmDevice?.let { d ->
-        AlertDialog(
+        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
             onDismissRequest = { confirmDevice = null }, title = { Text("注销该设备？") },
             text = { Text("该设备将被强制退出登录，需要重新输入密码。") },
             confirmButton = {
@@ -86,7 +86,7 @@ internal fun SecurityCard(
             }, dismissButton = { LedgerTextButton(onClick = { confirmDevice = null }) { Text("取消") } }
         )
     }
-    if (confirmAll) AlertDialog(
+    if (confirmAll) AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
         onDismissRequest = { confirmAll = false }, title = { Text("注销所有设备，包括本机？") },
         text = { Text("所有已登录的网页和手机端都会立即退出，本机也需要重新登录。") },
         confirmButton = {
@@ -102,17 +102,21 @@ internal fun SecurityCard(
 internal fun InviteTools(repository: RemoteLedgerRepository, context: LedgerContext, operation: LedgerOperation,
     ready: Boolean, notify: (String) -> Unit, onError: (Exception, (String) -> Unit) -> Unit) {
     var invites by remember { mutableStateOf<List<PendingInvite>?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var cancelling by remember { mutableStateOf<PendingInvite?>(null) }
     val failure: (Exception) -> Unit = { onError(it, notify) }
     LaunchedEffect(repository, context.ledgerId, refreshTick) {
+        loadError = null
+        invites = null
         try { invites = ledgerIo { repository.pendingInvites(context) } }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { failure(e) }
+        catch (e: Exception) { onError(e) { loadError = it } }
     }
     LedgerCard {
         SectionTitle("未使用的邀请")
-        if (invites == null) Meta("正在读取有效邀请…")
+        loadError?.let { StatusBanner(it, warn = true) }
+        if (invites == null && loadError == null) Meta("正在读取有效邀请…")
         invites?.let { entries ->
             if (entries.isEmpty()) Meta("暂无有效邀请")
             entries.forEach { item ->
@@ -125,7 +129,7 @@ internal fun InviteTools(repository: RemoteLedgerRepository, context: LedgerCont
         LedgerTextButton(enabled = ready, onClick = { refreshTick++ }) { Text("刷新") }
     }
     cancelling?.let { item ->
-        AlertDialog(
+        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
             onDismissRequest = { cancelling = null }, title = { Text("撤销这份邀请？") },
             text = { Text("撤销后该邀请码立即失效，家人将无法使用它加入账本。") },
             confirmButton = {

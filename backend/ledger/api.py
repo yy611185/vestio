@@ -545,6 +545,34 @@ def family(uid=UID, db=DB):
     return response(portfolio(db, [row.id for row in accessible(db, uid)]) | {"role": "viewer"})
 
 
+def chart_response(db, ids, product_id, account_id):
+    from .product_chart import product_chart
+    product = db.get(Product, product_id)
+    if product is None:
+        fail(404, "标的不存在")
+    if product.kind == "money":
+        fail(422, "货币基金无净值走势，不支持走势图")
+    return response(product_chart(db, ids, product, account_id))
+
+
+@router.get("/ledgers/{ledger_id}/products/{product_id}/chart")
+def ledger_chart(ledger_id: int, product_id: int, account_id: int | None = None, uid=UID, db=DB):
+    ledger_access(db, ledger_id, uid)
+    if account_id is not None:
+        account_in(db, ledger_id, account_id)
+    return chart_response(db, [ledger_id], product_id, account_id)
+
+
+@router.get("/family/products/{product_id}/chart")
+def family_chart(product_id: int, account_id: int | None = None, uid=UID, db=DB):
+    ids = list(dict.fromkeys(row.id for row in accessible(db, uid)))
+    if account_id is not None:
+        account = db.get(Account, account_id)
+        if account is None or account.ledger_id not in ids:
+            fail(404, "没有可访问的投资账户")
+    return chart_response(db, ids, product_id, account_id)
+
+
 def analysis_response(db, ids, benchmark):
     from .analysis import analysis
     if not 0 <= benchmark <= 100:

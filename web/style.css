@@ -539,3 +539,26 @@ dialog.is-closing::backdrop {
   .spin { animation-duration: 1400ms !important; }
   .skeleton-bar, .pulse-subtle { animation-duration: 2400ms !important; }
 }
+
+.product-chart { font-variant-numeric: tabular-nums; min-width: 0; }
+.product-chart .is-updating { opacity: .55; pointer-events: none; }
+.product-chart .pc-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 26px; }
+.product-chart h2 { margin: 0; }
+.product-chart .pc-controls { margin: 14px 0; justify-content: space-between; }
+.product-chart .pc-controls > * { max-width: 100%; min-width: 0; }
+.pc-tag { background: var(--soft); color: var(--soft-ink); padding: 2px 7px; border-radius: 6px; font-size: 12px; }
+.pc-values { display: grid; grid-template-columns: repeat(auto-fit,minmax(122px,1fr)); gap: 10px; margin: 10px 0 16px; }
+.pc-values strong { display: block; font-size: 16px; overflow-wrap: anywhere; }
+.pc-price::before, .pc-cost::before { content: ''; display: inline-block; width: 16px; margin: 0 5px 3px 0; border-top: 2px solid var(--soft-ink); }
+.pc-cost::before { border-top: 2px dashed var(--warn); }
+.pc-plots { cursor: crosshair; touch-action: pan-y; user-select: none; position: relative; }
+.pc-plots:focus-visible { outline: 2px solid var(--soft-ink); }
+.pc-plots svg { width: 100%; display: block; }
+.pc-plots small { display: block; line-height: 1; color: var(--secondary); }
+.pc-event { margin-top: 6px; background: var(--subtle); border-radius: 8px; padding: 6px 10px; overflow-wrap: anywhere; }
+.product-chart > div > small { display: block; margin-top: 8px; }
+@media (max-width: 767px) {
+  .pc-values { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pc-values strong { font-size: 14px; }
+  .product-chart .pc-controls > * { width: 100%; }
+}

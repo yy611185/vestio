@@ -13,6 +13,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 internal object VestioMotion {
     private val enter = CubicBezierEasing(.22f, 1f, .36f, 1f)
     private val exit = CubicBezierEasing(.4f, 0f, 1f, 1f)
+    fun <T> dock() = spring<T>(dampingRatio = .84f, stiffness = 430f)
+    fun <T> capsule() = spring<T>(dampingRatio = .78f, stiffness = 560f)
+    fun <T> press() = spring<T>(dampingRatio = .76f, stiffness = 900f)
     fun <T> micro() = tween<T>(110, easing = enter)
     fun <T> switch() = tween<T>(160, easing = enter)
     fun <T> reveal() = tween<T>(200, easing = enter)
@@ -25,7 +28,7 @@ internal object VestioMotion {
 @Composable
 internal fun Modifier.pressFeedback(source: MutableInteractionSource): Modifier {
     val pressed by source.collectIsPressedAsState()
-    val scale = animateFloatAsState(if (pressed) .975f else 1f, VestioMotion.micro(), label = "Press")
+    val scale = animateFloatAsState(if (pressed) .975f else 1f, VestioMotion.press(), label = "Press")
     return graphicsLayer { scaleX = scale.value; scaleY = scale.value }
 }
 

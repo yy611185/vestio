@@ -3,16 +3,53 @@ package com.example.myapplication.data
 import com.example.myapplication.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.UUID
 
-class LedgerHttpException(val status: Int, detail: String) : IOException(detail)
+class LedgerHttpException(
+    val status: Int,
+    detail: String,
+    val rawBody: String? = null
+) : IOException(detail)
 
 class HttpLedgerApiTransport(address: String, private val token: String? = null) : LedgerApiTransport {
     private val base = serverAddress(address)
 
     override fun request(method: String, path: String, body: JSONObject?): ByteArray {
+        val bytes = body?.toString()?.toByteArray(Charsets.UTF_8)
+        return execute(method, path, bytes?.let { "application/json; charset=UTF-8" }, bytes)
+    }
+
+    override fun multipart(
+        path: String,
+        fields: Map<String, String>,
+        fileField: String,
+        fileName: String,
+        contentType: String,
+        fileBytes: ByteArray
+    ): ByteArray {
+        val boundary = "----VestioBoundary${UUID.randomUUID().toString().replace("-", "")}"
+        val safeName = fileName.substringBefore('\r').substringBefore('\n').replace("\"", "").ifBlank { "import.xlsx" }
+        val payload = ByteArrayOutputStream().apply {
+            fields.forEach { (key, value) ->
+                write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+                write("Content-Disposition: form-data; name=\"$key\"\r\n\r\n".toByteArray(Charsets.UTF_8))
+                write(value.toByteArray(Charsets.UTF_8))
+                write("\r\n".toByteArray(Charsets.UTF_8))
+            }
+            write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+            write("Content-Disposition: form-data; name=\"$fileField\"; filename=\"$safeName\"\r\n".toByteArray(Charsets.UTF_8))
+            write("Content-Type: $contentType\r\n\r\n".toByteArray(Charsets.UTF_8))
+            write(fileBytes)
+            write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+        }.toByteArray()
+        return execute("POST", path, "multipart/form-data; boundary=$boundary", payload)
+    }
+
+    private fun execute(method: String, path: String, contentType: String?, bodyBytes: ByteArray?): ByteArray {
         require(path.startsWith("${LedgerPaths.ROOT}/"))
         val connection = URI("$base$path").toURL().openConnection() as HttpURLConnection
         try {
@@ -21,17 +58,16 @@ class HttpLedgerApiTransport(address: String, private val token: String? = null)
             connection.readTimeout = 90_000
             connection.instanceFollowRedirects = false
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
-            if (body != null) {
-                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+            if (bodyBytes != null) {
                 connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                if (contentType != null) connection.setRequestProperty("Content-Type", contentType)
                 // Buffered request bodies let HttpURLConnection expose 401 response details.
-                connection.outputStream.use { it.write(bytes) }
+                connection.outputStream.use { it.write(bodyBytes) }
             }
             val status = connection.responseCode
             if (status !in 200..299) {
                 val response = connection.errorStream?.use { it.readBytes().decodeToString() }
-                throw LedgerHttpException(status, errorDetail(response) ?: "服务器返回 HTTP $status")
+                throw LedgerHttpException(status, errorDetail(response) ?: "服务器返回 HTTP $status", response)
             }
             return if (status == 204) ByteArray(0) else connection.inputStream.use { it.readBytes() }
         } finally {
@@ -43,6 +79,7 @@ class HttpLedgerApiTransport(address: String, private val token: String? = null)
         val detail = body?.let { runCatching { JSONObject(it).opt("detail") }.getOrNull() }
         return when (detail) {
             is String -> detail.takeIf { it.isNotBlank() }
+            is JSONObject -> if (detail.has("summary") && detail.has("rows")) "预检未通过，请核对下方校验结果" else null
             is JSONArray -> (0 until detail.length()).mapNotNull { index ->
                 val item = detail.optJSONObject(index) ?: return@mapNotNull null
                 val location = item.optJSONArray("loc")?.let { fields ->

@@ -103,13 +103,34 @@ object LedgerPaths {
     fun ledger(id: Int) = "$LEDGERS/$id"
 }
 
-enum class LedgerAction { Value, Record, UpdateBalance, Correct, Invite, Revoke, Export }
+enum class LedgerAction { Value, Record, UpdateBalance, Correct, Invite, Revoke, Export, Import }
 data class LedgerContext(val name: String, val ledgerId: Int?, val role: String) {
     fun permits(action: LedgerAction): Boolean = when (action) {
         LedgerAction.Value, LedgerAction.Record, LedgerAction.UpdateBalance, LedgerAction.Correct,
-        LedgerAction.Invite, LedgerAction.Revoke, LedgerAction.Export -> ledgerId != null && role == "owner"
+        LedgerAction.Invite, LedgerAction.Revoke, LedgerAction.Export, LedgerAction.Import -> ledgerId != null && role == "owner"
     }
 }
+
+data class ImportSummary(
+    val totalRows: Int, val validRows: Int, val importableRows: Int, val errorRows: Int,
+    val duplicateRows: Int, val warningRows: Int, val newAccountCount: Int, val newProductCount: Int
+)
+data class ImportNewAccount(val platform: String, val name: String)
+data class ImportNewProduct(val kind: String, val market: String, val code: String, val name: String, val currency: String)
+data class ImportRow(
+    val rowNumber: Int, val date: String, val platform: String, val accountName: String,
+    val kind: String, val productCode: String, val productName: String, val tradeKind: String,
+    val summary: String, val status: String, val isDuplicate: Boolean, val willSkip: Boolean,
+    val warnings: List<String>, val errors: List<String>
+)
+data class ImportPreview(
+    val previewId: String?, val canCommit: Boolean, val skipDuplicates: Boolean,
+    val summary: ImportSummary, val newAccounts: List<ImportNewAccount>,
+    val newProducts: List<ImportNewProduct>, val rows: List<ImportRow>
+)
+data class ImportCommitResult(
+    val createdAccounts: Int, val createdProducts: Int, val importedTrades: Int, val skippedDuplicates: Int
+)
 
 enum class ExportFormat(val extension: String, val mime: String) {
     Excel("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), Csv("csv", "text/csv")

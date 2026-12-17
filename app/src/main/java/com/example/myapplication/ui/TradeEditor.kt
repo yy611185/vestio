@@ -9,6 +9,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
@@ -33,12 +35,12 @@ private enum class Field(val label: String) {
 internal fun TradeEditor(
     repository: LedgerRepository, context: LedgerContext, request: Editor, accounts: List<Account>,
     products: List<Product>, portfolio: Portfolio, hidden: Boolean, operation: LedgerOperation,
-    onError: (Exception, (String) -> Unit) -> Unit, onDismiss: () -> Unit, onSaved: (String) -> Unit
+    onError: (Exception, (String) -> Unit) -> Unit, onSaved: (String) -> Unit
 ) {
     val original = request.trade?.input
-    val requestId = remember(request) { java.util.UUID.randomUUID().toString() }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var kind by remember { mutableStateOf(original?.kind ?: request.kind) }
+    val requestId = request.requestId
+    var confirmDelete by rememberSaveable(requestId) { mutableStateOf(false) }
+    var kind by rememberSaveable(requestId) { mutableStateOf(original?.kind ?: request.kind) }
     val initialAccount = original?.account_id ?: request.accountId
     val initialProduct = original?.product_id ?: request.productId ?: products.singleOrNull()?.id
     fun onlyHoldingAccount(pid: Int?): Int? {
@@ -48,17 +50,29 @@ internal fun TradeEditor(
             ?.filter { it.account_id in activeIds }.orEmpty()
         return slices.singleOrNull()?.account_id
     }
-    var productId by remember { mutableStateOf(initialProduct) }
-    var accountId by remember {
+    var productId by rememberSaveable(requestId) { mutableStateOf(initialProduct) }
+    var accountId by rememberSaveable(requestId) {
         mutableStateOf(initialAccount ?: onlyHoldingAccount(initialProduct) ?: accounts.singleOrNull()?.id ?: accounts.firstOrNull()?.id)
     }
     val selectedAccount = accounts.firstOrNull { it.id == accountId }
-    var date by remember { mutableStateOf(original?.date ?: repository.today) }
-    var note by remember { mutableStateOf(original?.note.orEmpty()) }
-    var cumulative by remember { mutableStateOf(original?.income_mode != "incremental") }
-    var openingTotal by remember { mutableStateOf(original?.price == null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val fields = remember {
+    var date by rememberSaveable(requestId) { mutableStateOf(original?.date ?: repository.today) }
+    var note by rememberSaveable(requestId) { mutableStateOf(original?.note.orEmpty()) }
+    var cumulative by rememberSaveable(requestId) { mutableStateOf(original?.income_mode != "incremental") }
+    var openingTotal by rememberSaveable(requestId) { mutableStateOf(original?.price == null) }
+    var error by rememberSaveable(requestId) { mutableStateOf<String?>(null) }
+    val fields = rememberSaveable(
+        requestId,
+        saver = listSaver(
+            save = { map -> map.entries.flatMap { (k, v) -> listOf(k.name, v) } },
+            restore = { flat ->
+                mutableStateMapOf<Field, String>().apply {
+                    for (i in 0 until flat.size step 2) {
+                        put(Field.valueOf(flat[i]), flat[i + 1])
+                    }
+                }
+            }
+        )
+    ) {
         mutableStateMapOf<Field, String>().apply {
             if (original != null) {
                 put(Field.Shares, original.quantity.orEmpty())
@@ -108,16 +122,18 @@ internal fun TradeEditor(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = { if (!operation.busy) onDismiss() }) {
-        Column(
-            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                .imePadding().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(if (request.trade == null) "记一笔" else "更正交易", style = MaterialTheme.typography.titleLarge)
-            if (request.trade != null) StatusBanner(
-                "保存后将从受影响的最早业务日起重算账户与标的的成本批次、盈亏和每日快照。", warn = true
-            )
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(pageScrollState())
+            .imePadding()
+            .padding(LocalPagePadding.current),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (request.trade != null) StatusBanner(
+            "保存后将从受影响的最早业务日起重算账户与标的的成本批次、盈亏和每日快照。", warn = true
+        )
+        LedgerCard {
             if (allowedKinds.size > 1) {
                 Chips(allowedKinds, effectiveKind, { it.label }, {
                     kind = it
@@ -164,27 +180,29 @@ internal fun TradeEditor(
                 } }
             }
             InputField("备注（选填）", note, { note = it }, obscure = hidden)
-            LedgerCard(Modifier.animateContentSize(VestioMotion.reveal())) { TradePreview(input, product, current.takeIf { original == null && input.date == repository.today }, fx, hidden) }
-            FormFeedback(error, operation.busy)
-            if (initialAccount != null && selectedAccount == null) Meta("原账户已归档或不可用。请恢复原账户或明确选择其他账户。")
-            else if (accounts.isEmpty() || candidates.isEmpty()) Meta("请先在设置中添加或恢复投资账户并登记标的。")
-            PrimaryButton(modifier = Modifier.fillMaxWidth(),
-                enabled = !operation.busy && selectedAccount != null && candidates.isNotEmpty(),
-                onClick = {
-                    error = input.validationError(repository.today)
-                    if (error == null) operation.run(
-                        { repository.save(context, input, request.trade?.id, request.trade?.recorded_at, requestId) },
-                        { onSaved(if (request.trade == null) "已保存交易" else "已保存更正并重算") },
-                        { onError(it) { message -> error = message } })
-                }) { Text(if (request.trade == null) "保存交易" else "保存更正") }
-            if (request.trade != null) LedgerTextButton(enabled = !operation.busy, onClick = { confirmDelete = true }) {
-                Text("删除交易", color = MaterialTheme.colorScheme.error)
-            }
+        }
+        LedgerCard(Modifier.animateContentSize(VestioMotion.reveal())) {
+            TradePreview(input, product, current.takeIf { original == null && input.date == repository.today }, fx, hidden)
+        }
+        FormFeedback(error, operation.busy)
+        if (initialAccount != null && selectedAccount == null) Meta("原账户已归档或不可用。请恢复原账户或明确选择其他账户。")
+        else if (accounts.isEmpty() || candidates.isEmpty()) Meta("请先在新增或设置中添加投资账户并登记标的。")
+        PrimaryButton(modifier = Modifier.fillMaxWidth(),
+            enabled = !operation.busy && selectedAccount != null && candidates.isNotEmpty(),
+            onClick = {
+                error = input.validationError(repository.today)
+                if (error == null) operation.run(
+                    { repository.save(context, input, request.trade?.id, request.trade?.recorded_at, requestId) },
+                    { onSaved(if (request.trade == null) "已保存交易" else "已保存更正并重算") },
+                    { onError(it) { message -> error = message } })
+            }) { Text(if (request.trade == null) "保存交易" else "保存更正") }
+        if (request.trade != null) LedgerTextButton(enabled = !operation.busy, onClick = { confirmDelete = true }) {
+            Text("删除交易", color = MaterialTheme.colorScheme.error)
         }
     }
     val trade = request.trade
     if (confirmDelete && trade != null) {
-        AlertDialog(
+        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
             onDismissRequest = { if (!operation.busy) confirmDelete = false },
             title = { Text("删除这笔交易？") },
             text = { Text("将删除 ${trade.input.date} 的${trade.input.kind.label}记录，并从该业务日起重算持仓、盈亏和快照。此操作不可撤销。") },

@@ -6,6 +6,15 @@ import org.json.JSONObject
 /** A transport can attach the Bearer token, schedule I/O and map API detail errors. */
 fun interface LedgerApiTransport {
     fun request(method: String, path: String, body: JSONObject?): ByteArray
+
+    fun multipart(
+        path: String,
+        fields: Map<String, String>,
+        fileField: String,
+        fileName: String,
+        contentType: String,
+        fileBytes: ByteArray
+    ): ByteArray = throw UnsupportedOperationException("当前连接不支持文件上传")
 }
 
 data class LoginDevice(val id: String, val current: Boolean, val device: String, val createdAt: String)
@@ -13,6 +22,12 @@ data class PendingInvite(val id: String, val expires: String)
 
 /** Maps the API's flat wire objects to the grouped models shared with the demo. */
 class LedgerApi(private val transport: LedgerApiTransport) {
+    fun productChart(ledgerId: Int?, productId: Int, accountId: Int? = null): JSONObject {
+        val prefix = ledgerId?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family"
+        val query = accountId?.let { "?account_id=$it" }.orEmpty()
+        return obj("GET", "$prefix/products/$productId/chart$query")
+    }
+
     fun logout() {
         transport.request("POST", "${LedgerPaths.ROOT}/auth/logout", null)
     }
@@ -215,12 +230,106 @@ class LedgerApi(private val transport: LedgerApiTransport) {
         return transport.request("GET", path, null)
     }
 
+    fun importTemplate(ledgerId: Int): ByteArray =
+        transport.request("GET", "${LedgerPaths.ledger(ledgerId)}/import/template", null)
+
+    fun importPreview(ledgerId: Int, fileName: String, fileBytes: ByteArray, skipDuplicates: Boolean): ImportPreview {
+        val raw = transport.multipart(
+            path = "${LedgerPaths.ledger(ledgerId)}/import/preview",
+            fields = mapOf("skip_duplicates" to skipDuplicates.toString()),
+            fileField = "file",
+            fileName = fileName,
+            contentType = ExportFormat.Excel.mime,
+            fileBytes = fileBytes
+        )
+        return parseImportPreview(JSONObject(raw.decodeToString()))
+    }
+
+    fun importCommit(
+        ledgerId: Int,
+        fileName: String,
+        fileBytes: ByteArray,
+        skipDuplicates: Boolean,
+        previewId: String
+    ): ImportCommitResult {
+        val raw = transport.multipart(
+            path = "${LedgerPaths.ledger(ledgerId)}/import/commit",
+            fields = mapOf(
+                "skip_duplicates" to skipDuplicates.toString(),
+                "preview_id" to previewId
+            ),
+            fileField = "file",
+            fileName = fileName,
+            contentType = ExportFormat.Excel.mime,
+            fileBytes = fileBytes
+        )
+        val json = JSONObject(raw.decodeToString())
+        return ImportCommitResult(
+            createdAccounts = json.getInt("created_accounts"),
+            createdProducts = json.getInt("created_products"),
+            importedTrades = json.getInt("imported_trades"),
+            skippedDuplicates = json.getInt("skipped_duplicates")
+        )
+    }
+
     private fun obj(method: String, path: String, body: JSONObject? = null) =
         JSONObject(transport.request(method, path, body).decodeToString())
 
     private fun <T> array(path: String, mapper: JSONObject.() -> T): List<T> =
         JSONArray(transport.request("GET", path, null).decodeToString()).objects(mapper)
 }
+
+internal fun parseImportPreview(json: JSONObject): ImportPreview {
+    val summary = json.getJSONObject("summary")
+    return ImportPreview(
+        previewId = json.string("preview_id"),
+        canCommit = json.getBoolean("can_commit"),
+        skipDuplicates = json.getBoolean("skip_duplicates"),
+        summary = ImportSummary(
+            totalRows = summary.getInt("total_rows"),
+            validRows = summary.getInt("valid_rows"),
+            importableRows = summary.getInt("importable_rows"),
+            errorRows = summary.getInt("error_rows"),
+            duplicateRows = summary.getInt("duplicate_rows"),
+            warningRows = summary.getInt("warning_rows"),
+            newAccountCount = summary.getInt("new_account_count"),
+            newProductCount = summary.getInt("new_product_count")
+        ),
+        newAccounts = json.optJSONArray("new_accounts")?.objects {
+            ImportNewAccount(getString("platform"), getString("name"))
+        }.orEmpty(),
+        newProducts = json.optJSONArray("new_products")?.objects {
+            ImportNewProduct(getString("kind"), getString("market"), getString("code"), getString("name"), getString("currency"))
+        }.orEmpty(),
+        rows = json.optJSONArray("rows")?.objects {
+            ImportRow(
+                rowNumber = getInt("row_number"),
+                date = optString("date"),
+                platform = optString("platform"),
+                accountName = optString("account_name"),
+                kind = optString("kind"),
+                productCode = optString("product_code"),
+                productName = optString("product_name"),
+                tradeKind = optString("trade_kind"),
+                summary = optString("summary"),
+                status = optString("status", "ok"),
+                isDuplicate = optBoolean("is_duplicate"),
+                willSkip = optBoolean("will_skip"),
+                warnings = optJSONArray("warnings")?.strings().orEmpty(),
+                errors = optJSONArray("errors")?.strings().orEmpty()
+            )
+        }.orEmpty()
+    )
+}
+
+internal fun parseImportPreviewFromError(rawBody: String?): ImportPreview? = rawBody?.let { body ->
+    runCatching {
+        val detail = JSONObject(body).optJSONObject("detail") ?: return@runCatching null
+        if (detail.has("summary") && detail.has("rows")) parseImportPreview(detail) else null
+    }.getOrNull()
+}
+
+private fun JSONArray.strings() = List(length()) { getString(it) }
 
 private fun JSONObject.string(name: String): String? {
     if (isNull(name)) return null

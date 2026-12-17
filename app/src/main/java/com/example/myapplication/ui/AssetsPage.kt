@@ -48,7 +48,7 @@ internal fun AssetsPage(
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (compact) 16.dp else 92.dp),
+        state = pageListState(), contentPadding = LocalPagePadding.current,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Hero(portfolio, hidden, compact, onPrivacy) }

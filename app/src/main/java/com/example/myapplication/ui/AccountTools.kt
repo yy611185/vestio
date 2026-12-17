@@ -13,15 +13,18 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
     onError: (Exception, (String) -> Unit) -> Unit, changed: () -> Unit) {
     val failure: (Exception) -> Unit = { onError(it, notify) }
     var archived by remember { mutableStateOf<List<LedgerContext>?>(null) }
+    var archivedError by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var selected by remember(accounts) { mutableStateOf<Account?>(null) }
     var confirm by remember { mutableStateOf<Triple<String, Boolean, () -> Unit>?>(null) }
     LaunchedEffect(api, refreshTick) {
+        archivedError = null
         try { archived = ledgerIo { api.archived() } }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { failure(e) }
+        catch (e: Exception) { onError(e) { archivedError = it } }
     }
     LedgerCard {
+        SectionTitle("账本与账户管理")
         if (context.permits(LedgerAction.Record)) {
             val book = requireNotNull(context.ledgerId)
             val source = selected
@@ -64,6 +67,10 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
                 confirm = Triple("永久删除空$subject 后无法恢复。", true) { run("delete") }
             }) { Text("删除空" + subject, color = MaterialTheme.colorScheme.error) }
         }
+        archivedError?.let {
+            StatusBanner(it, warn = true)
+            LedgerTextButton(enabled = ready, onClick = { refreshTick++ }) { Text("重试读取已归档账本") }
+        }
         archived?.takeIf { it.isNotEmpty() }?.let { books ->
             SectionTitle("已归档账本")
             books.forEach { book ->
@@ -75,7 +82,7 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
         }
     }
     confirm?.let { (message, danger, action) ->
-        AlertDialog(onDismissRequest = { confirm = null }, title = { Text("确认操作") }, text = { Text(message) },
+        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(), onDismissRequest = { confirm = null }, title = { Text("确认操作") }, text = { Text(message) },
             confirmButton = {
                 LedgerTextButton(onClick = { confirm = null; action() }) {
                     Text("确认", color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer)
@@ -85,36 +92,66 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
     }
 }
 
+internal enum class StatusScope { AuthEvents, LedgerEvents, SystemServices }
+
+internal const val STATUS_PREVIEW_LIMIT = 5
+
+internal fun visibleStatusRows(rows: List<String>, scope: StatusScope, expanded: Boolean): List<String> =
+    if (scope == StatusScope.SystemServices || expanded || rows.size <= STATUS_PREVIEW_LIMIT) rows
+    else rows.take(STATUS_PREVIEW_LIMIT)
+
 @Composable
-internal fun StatusTools(api: LedgerApi, context: LedgerContext, group: String, operation: LedgerOperation,
-    ready: Boolean, notify: (String) -> Unit, onError: (Exception, (String) -> Unit) -> Unit) {
+internal fun StatusTools(
+    api: LedgerApi, context: LedgerContext, scope: StatusScope,
+    ready: Boolean, onError: (Exception, (String) -> Unit) -> Unit
+) {
     var rows by remember { mutableStateOf<List<String>?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var expanded by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    val system = group == "系统状态"
-    LaunchedEffect(api, context.ledgerId, group, refreshTick) {
+    val ledgerKey = if (scope == StatusScope.LedgerEvents) context.ledgerId else null
+    LaunchedEffect(api, ledgerKey, scope, refreshTick) {
+        loadError = null
+        rows = null
         try {
             rows = ledgerIo {
-                if (!system) api.events(if (group == "登录与安全") null else context.ledgerId)
-                else {
-                    val data = api.status()
-                    mapOf("market" to "定时估值", "backup" to "数据库备份", "offsite" to "异地加密备份", "drill" to "恢复演练").map { (k,v) ->
-                        val service = data.getJSONObject(k)
-                        v + " · " + if (service.isNull("last_success")) "暂无记录"
-                        else (if (service.getBoolean("ok")) "正常 " else "超时 ") + service.getString("last_success").take(16) + " UTC"
+                when (scope) {
+                    StatusScope.AuthEvents -> api.events(null)
+                    StatusScope.LedgerEvents -> api.events(context.ledgerId)
+                    StatusScope.SystemServices -> {
+                        val data = api.status()
+                        mapOf("market" to "定时估值", "backup" to "数据库备份", "offsite" to "异地加密备份", "drill" to "恢复演练").map { (k, v) ->
+                            val service = data.getJSONObject(k)
+                            v + " · " + if (service.isNull("last_success")) "暂无记录"
+                            else (if (service.getBoolean("ok")) "正常 " else "超时 ") + service.getString("last_success").take(16) + " UTC"
+                        }
                     }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            onError(e, notify)
+            onError(e) { loadError = it }
         }
     }
     LedgerCard {
-        SectionTitle(if (system) "服务运行状态" else "最近操作记录")
-        if (rows == null) Meta("正在读取…")
-        else if (rows!!.isEmpty()) Meta("暂无记录")
-        else rows!!.forEach { Meta(it) }
+        SectionTitle(when (scope) {
+            StatusScope.AuthEvents -> "登录与安全记录"
+            StatusScope.LedgerEvents -> "账本操作记录"
+            StatusScope.SystemServices -> "服务运行状态"
+        })
+        loadError?.let { StatusBanner(it, warn = true) }
+        val loaded = rows
+        if (loaded == null && loadError == null) Meta("正在读取…")
+        else if (loaded?.isEmpty() == true) Meta("暂无记录")
+        else if (loaded != null) {
+            visibleStatusRows(loaded, scope, expanded).forEach { Meta(it) }
+            if (scope != StatusScope.SystemServices && loaded.size > STATUS_PREVIEW_LIMIT) {
+                LedgerTextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起记录" else "展开全部（共 ${loaded.size} 条）")
+                }
+            }
+        }
         LedgerTextButton(enabled = ready, onClick = { refreshTick++ }) { Text("刷新") }
     }
 }

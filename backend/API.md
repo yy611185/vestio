@@ -33,6 +33,25 @@
 | POST `/ledgers/{ledger_id}/import/preview` | 预检不写业务流水，成功时保存预览凭据并返回 `preview_id` |
 | POST `/ledgers/{ledger_id}/import/commit` | 重读文件并重新校验，整批写入和重算 |
 
+## 单标的走势与收益
+
+- `GET /ledgers/{ledger_id}/products/{product_id}/chart` 供所有者和已授权只读成员查询。无权限或授权撤销后返回 403。
+- `GET /family/products/{product_id}/chart` 按当前可访问的账本 ID 去重汇总。
+
+两个接口均可传整数查询参数 `account_id`。账户不在查询范围内或标的不存在时返回 404。货币基金返回 422，提示「货币基金无净值走势，不支持走势图」。响应包含以下三部分，日期格式为 `YYYY-MM-DD`，金额、价格、份额及倍数均为十进制字符串。
+
+| 字段 | 含义 |
+|---|---|
+| `product` | 包含 `product_id, market, code, name, kind, currency`。`first_trade_date` 为首笔交易日，`last_quote_date` 为首笔交易至今日间最后一个实际行情日。`closed` 表示当前已清仓，`closed_date` 为最近一次从有仓到空仓的日期，始终空仓时取末笔交易日，重新建仓后为 null。`post_close_tracking` 表示清仓后仍有新行情，`split_adjusted` 表示存在拆股前复权。 |
+| `accounts[]` | 按 `account_id` 升序列出范围内有该标的交易的全部账户，包含 `ledger_id, account_name, platform, closed`。筛选账户后仍返回完整列表。 |
+| `points[]` | 按 `date` 升序排列。`price` 为行情原币前复权价，按报价所属日计算。`avg_cost` 为原币剩余总成本除以逐账户前复权后的总份额，空仓时为 null。`quantity` 为当日实际份额。 |
+
+每个点的 `pnl` 和 `pnl_cny` 分别为原币和人民币累计盈亏，包含已实现盈亏、浮盈亏和分红，人民币值含汇兑影响。`gain_cny` 为相邻输出点的人民币累计盈亏差，首点取自身累计盈亏。缺行情或汇率时受影响的值为 null，差值任一端缺失也为 null。有仓位且沿用过期行情或汇率时 `stale` 为 true。
+
+各点的 `events[]` 按交易 ID 排序，包含 `trade_id, kind, account_id, account_name, quantity, price, amount, fee, ratio`。期初、买卖和再投资单价按该账户交易日之后的拆股前复权，其他事件单价为 null。份额与金额保留原始记录。范围内双方均可见的股票转仓隐藏成对事件，单账户可见对应的 `transfer_in` 或 `transfer_out`。
+
+仅保留实际行情日、可见事件日、首笔交易日、清仓日及未清仓时的今日。清仓后行情延续至最后实际行情日。筛选范围内无交易时 `points` 为空，三个日期为 null，三个标记为 false。
+
 ## 收益分析
 
 `GET /ledgers/{id}/analysis` 与 `GET /family/analysis` 返回账本或家庭去重汇总的逐日表现，仅允许账本所有者或已获只读授权成员查询，权限撤销后立即返回 403。`benchmark` 为年化目标收益率百分比（整数 0–100，默认 3），超范围返回 422。

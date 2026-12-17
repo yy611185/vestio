@@ -507,7 +507,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
                 <div className="actions"><button type="button" className="primary" onClick={toggleHidden}>立即查看分析</button></div>
               </div>
             : <Performance {...{ client, path, version }} />)}
-          {view === 'verify' && report.data && <Detail client={client} version={version} positions={report.data.positions} closedPositions={report.data.closed_positions ?? []} selected={productId} select={setProductId}
+          {view === 'verify' && report.data && <Detail scopePath={path} client={client} version={version} positions={report.data.positions} closedPositions={report.data.closed_positions ?? []} selected={productId} select={setProductId}
             hidden={hidden} record={canRecord ? record : undefined} ledgerNames={ledgerNames} showLedger={family} />}
           {view === 'history' && accountReady && ledgers.data && <Trades report={report.data} open={openProduct} initialClosed={historyClosed} key={context + ':' + String(historyClosed)} client={client} ledgers={scopedLedgers} accounts={accounts}
             products={products.data ?? []} owner={canRecord} hidden={hidden} version={version}

@@ -29,14 +29,13 @@ private enum class TradeFilter(val label: String, vararg val kinds: TradeKind) {
 @Composable
 internal fun TradesPage(
     trades: List<Trade>, accounts: List<Account>, products: List<Product>,
-    context: LedgerContext, hidden: Boolean, compact: Boolean, closed: List<Position>,
-    initialClosed: Boolean = false, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit
+    context: LedgerContext, hidden: Boolean, closed: List<Position>,
+    initialClosed: Boolean = false, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit, onFunds: () -> Unit
 ) {
     var filter by rememberSaveable { mutableStateOf(TradeFilter.All) }
     var accountId by rememberSaveable { mutableStateOf<Int?>(null) }
     var showClosed by rememberSaveable(initialClosed) { mutableStateOf(initialClosed) }
     var productId by rememberSaveable { mutableStateOf<Int?>(null) }
-    val bottomPadding = if (!compact && context.permits(LedgerAction.Record)) 92.dp else 16.dp
     val visible = trades.filter {
         (productId == null || it.input.product_id == productId) &&
             (filter == TradeFilter.All || it.input.kind in filter.kinds) &&
@@ -45,69 +44,71 @@ internal fun TradesPage(
     val accountNames = accounts.associate { it.id to it.name }
     val productNames = products.associateBy { it.id }
     val colors = LocalLedgerColors.current
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            SectionTitle("交易历史")
+    val scope: @Composable () -> Unit = {
+        Column {
+            ActivitySwitch(false, onFunds)
             Chips(listOf(false, true), showClosed,
                 { if (it) "已清仓标的 · ${closed.size}" else "全部交易" }, { showClosed = it })
         }
-        AnimatedContent(
-            targetState = showClosed,
-            transitionSpec = { fadeIn(VestioMotion.switch()) togetherWith fadeOut(VestioMotion.dismiss()) },
-            label = "TradesScopeSwitch"
-        ) { closedMode ->
-            if (closedMode) {
-                LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (closed.isEmpty()) item { Meta("暂无已清仓标的") }
-                    items(closed, key = { it.product_id }) { p ->
-                        LedgerCard(Modifier.animateItem()) {
-                            Badge("已清仓", colors.info, colors.infoBg)
-                            SectionTitle("${p.name} · ${p.code} · ${p.kind.label}")
-                            Meta(p.accounts.joinToString("、") { "${it.platform} / ${it.account_name}" })
-                            HistoryAmounts(p.metrics, hidden)
-                            Meta("${p.trade_count ?: "—"} 笔 · 最后交易 ${p.last_trade_date ?: "—"}")
-                            Row {
-                                LedgerTextButton(onClick = {
-                                    accountId = null
-                                    filter = TradeFilter.All
-                                    productId = p.product_id
-                                    showClosed = false
-                                }) { Text("筛选交易") }
-                                LedgerTextButton(onClick = { onInspect(p.product_id) }) { Text("查看详情") }
-                            }
+    }
+    AnimatedContent(
+        targetState = showClosed,
+        transitionSpec = { fadeIn(VestioMotion.switch()) togetherWith fadeOut(VestioMotion.dismiss()) },
+        label = "TradesScopeSwitch"
+    ) { closedMode ->
+        if (closedMode) {
+            LazyColumn(Modifier.fillMaxSize(), state = pageListState(), contentPadding = LocalPagePadding.current,
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item { scope() }
+                if (closed.isEmpty()) item { Meta("暂无已清仓标的") }
+                items(closed, key = { it.product_id }) { p ->
+                    LedgerCard(Modifier.animateItem()) {
+                        Badge("已清仓", colors.info, colors.infoBg)
+                        SectionTitle("${p.name} · ${p.code} · ${p.kind.label}")
+                        Meta(p.accounts.joinToString("、") { "${it.platform} / ${it.account_name}" })
+                        HistoryAmounts(p.metrics, hidden)
+                        Meta("${p.trade_count ?: "—"} 笔 · 最后交易 ${p.last_trade_date ?: "—"}")
+                        Row {
+                            LedgerTextButton(onClick = {
+                                accountId = null
+                                filter = TradeFilter.All
+                                productId = p.product_id
+                                showClosed = false
+                            }) { Text("筛选交易") }
+                            LedgerTextButton(onClick = { onInspect(p.product_id) }) { Text("查看详情") }
                         }
                     }
                 }
-            } else {
-                val hasFilter = filter != TradeFilter.All || accountId != null || productId != null
-                val ids = trades.map { it.input.product_id }.distinct().sortedByDescending { it == productId }
-                TradeList(visible, context, hidden, bottomPadding, accountNames, productNames, hasFilter,
-                    onResetFilters = { filter = TradeFilter.All; accountId = null; productId = null },
-                    onInspect = onInspect, onEdit = onEdit) {
-                    if (trades.isNotEmpty()) {
-                        Chips(TradeFilter.entries, filter, { it.label }, {
-                            filter = if (it != TradeFilter.All && it == filter) TradeFilter.All else it
+            }
+        } else {
+            val hasFilter = filter != TradeFilter.All || accountId != null || productId != null
+            val ids = trades.map { it.input.product_id }.distinct().sortedByDescending { it == productId }
+            TradeList(visible, context, hidden, accountNames, productNames, hasFilter,
+                onResetFilters = { filter = TradeFilter.All; accountId = null; productId = null },
+                onInspect = onInspect, onEdit = onEdit) {
+                scope()
+                if (trades.isNotEmpty()) {
+                    Chips(TradeFilter.entries, filter, { it.label }, {
+                        filter = if (it != TradeFilter.All && it == filter) TradeFilter.All else it
+                    })
+                    if (accounts.size > 1) {
+                        Chips(listOf(null) + accounts.map { it.id }, accountId, { accountNames[it] ?: "全部账户" }, {
+                            accountId = if (it != null && it == accountId) null else it
                         })
-                        if (accounts.size > 1) {
-                            Chips(listOf(null) + accounts.map { it.id }, accountId, { accountNames[it] ?: "全部账户" }, {
-                                accountId = if (it != null && it == accountId) null else it
-                            })
-                        }
-                        if (ids.size > 1) {
-                            Chips(listOf(null) + ids, productId, { id ->
-                                productNames[id]?.let { "${it.name} · ${it.code}" } ?: "全部标的"
-                            }, {
-                                productId = if (it != null && it == productId) null else it
-                            })
-                        }
-                        if (hasFilter) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Meta("筛选结果共 ${visible.size} 笔")
-                                LedgerTextButton(onClick = { filter = TradeFilter.All; accountId = null; productId = null }) {
-                                    Text("重置筛选")
-                                }
+                    }
+                    if (ids.size > 1) {
+                        Chips(listOf(null) + ids, productId, { id ->
+                            productNames[id]?.let { "${it.name} · ${it.code}" } ?: "全部标的"
+                        }, {
+                            productId = if (it != null && it == productId) null else it
+                        })
+                    }
+                    if (hasFilter) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Meta("筛选结果共 ${visible.size} 笔")
+                            LedgerTextButton(onClick = { filter = TradeFilter.All; accountId = null; productId = null }) {
+                                Text("重置筛选")
                             }
                         }
                     }
@@ -126,13 +127,13 @@ internal fun HistoryAmounts(amount: Metrics, hidden: Boolean) {
 
 @Composable
 private fun TradeList(
-    visible: List<Trade>, context: LedgerContext, hidden: Boolean, bottomPadding: androidx.compose.ui.unit.Dp,
+    visible: List<Trade>, context: LedgerContext, hidden: Boolean,
     accountNames: Map<Int, String>, productNames: Map<Int, Product>, hasFilter: Boolean,
     onResetFilters: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
     filters: @Composable () -> Unit
 ) {
     val colors = LocalLedgerColors.current
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+    LazyColumn(Modifier.fillMaxSize(), state = pageListState(), contentPadding = LocalPagePadding.current,
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Column { filters() } }
         if (visible.isEmpty()) item {

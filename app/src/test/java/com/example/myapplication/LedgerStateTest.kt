@@ -6,8 +6,14 @@ import com.example.myapplication.ui.history
 import com.example.myapplication.ui.valuationAlerts
 import com.example.myapplication.ui.filterAlerts
 import com.example.myapplication.ui.historyFields
+import com.example.myapplication.ui.STATUS_PREVIEW_LIMIT
+import com.example.myapplication.ui.SettingsCategory
+import com.example.myapplication.ui.StatusScope
+import com.example.myapplication.ui.resolveExportAccountState
 import com.example.myapplication.ui.resolveInitialServerAddress
+import com.example.myapplication.ui.settingsCapabilities
 import com.example.myapplication.ui.shouldPromptInitialConnection
+import com.example.myapplication.ui.visibleStatusRows
 import com.example.myapplication.ui.theme.ledgerColors
 import org.junit.Assert.*
 import org.junit.Test
@@ -265,5 +271,83 @@ class LedgerStateTest {
         assertFalse(shouldPromptInitialConnection(preset, online = true, demoChosen = false))
         assertFalse(shouldPromptInitialConnection(preset, online = false, demoChosen = true))
         assertFalse(shouldPromptInitialConnection("", online = false, demoChosen = false))
+    }
+
+    @Test fun settingsCategoriesOrderMatchesExpectedVerticalLayout() {
+        assertEquals(
+            listOf("显示与隐私", "登录与安全", "账本与账户", "家庭共享", "数据与导出", "系统状态"),
+            SettingsCategory.entries.map { it.title }
+        )
+    }
+
+    @Test fun settingsCapabilitiesRespectOwnershipAndDataSourceMode() {
+        val ownerRemote = settingsCapabilities(owner, remote = true)
+        assertTrue(ownerRemote.showRemoteSecurity)
+        assertTrue(ownerRemote.showLedgerMaintenance)
+        assertTrue(ownerRemote.showAccountTools)
+        assertTrue(ownerRemote.showInviteManagement)
+        assertTrue(ownerRemote.showPendingInvites)
+        assertTrue(ownerRemote.showExport)
+        assertTrue(ownerRemote.showLedgerEvents)
+        assertTrue(ownerRemote.showRemoteSystemStatus)
+
+        val ownerDemo = settingsCapabilities(owner, remote = false)
+        assertFalse(ownerDemo.showRemoteSecurity)
+        assertTrue(ownerDemo.showLedgerMaintenance)
+        assertFalse(ownerDemo.showAccountTools)
+        assertTrue(ownerDemo.showInviteManagement)
+        assertFalse(ownerDemo.showPendingInvites)
+        assertTrue(ownerDemo.showExport)
+        assertFalse(ownerDemo.showLedgerEvents)
+        assertFalse(ownerDemo.showRemoteSystemStatus)
+
+        for (readonlyContext in listOf(viewer, family)) {
+            val readonlyRemote = settingsCapabilities(readonlyContext, remote = true)
+            assertTrue(readonlyRemote.showRemoteSecurity)
+            assertFalse(readonlyRemote.showLedgerMaintenance)
+            assertFalse(readonlyRemote.showAccountTools)
+            assertFalse(readonlyRemote.showInviteManagement)
+            assertFalse(readonlyRemote.showPendingInvites)
+            assertFalse(readonlyRemote.showExport)
+            assertFalse(readonlyRemote.showLedgerEvents)
+            assertTrue(readonlyRemote.showRemoteSystemStatus)
+
+            val readonlyDemo = settingsCapabilities(readonlyContext, remote = false)
+            assertFalse(readonlyDemo.showRemoteSecurity)
+            assertFalse(readonlyDemo.showLedgerMaintenance)
+            assertFalse(readonlyDemo.showAccountTools)
+            assertFalse(readonlyDemo.showInviteManagement)
+            assertFalse(readonlyDemo.showPendingInvites)
+            assertFalse(readonlyDemo.showExport)
+            assertFalse(readonlyDemo.showLedgerEvents)
+            assertFalse(readonlyDemo.showRemoteSystemStatus)
+        }
+    }
+
+    @Test fun exportAccountStateDetectsMergedOrDeletedSelection() {
+        val accounts = DemoLedgerRepository("2026-12-12").accounts(owner)
+        val first = accounts.first()
+        val allState = resolveExportAccountState(null, accounts)
+        assertNull(allState.selectedAccountId)
+        assertFalse(allState.isStale)
+
+        val validState = resolveExportAccountState(first.id, accounts)
+        assertEquals(first.id, validState.selectedAccountId)
+        assertFalse(validState.isStale)
+
+        val staleState = resolveExportAccountState(first.id, accounts.filterNot { it.id == first.id })
+        assertNull(staleState.selectedAccountId)
+        assertTrue(staleState.isStale)
+    }
+
+    @Test fun statusRowsCollapseLongEventLogsAndKeepSystemServicesFull() {
+        val rows = (1..12).map { "row-$it" }
+        assertEquals(rows.take(STATUS_PREVIEW_LIMIT), visibleStatusRows(rows, StatusScope.AuthEvents, expanded = false))
+        assertEquals(rows, visibleStatusRows(rows, StatusScope.AuthEvents, expanded = true))
+        assertEquals(rows.take(STATUS_PREVIEW_LIMIT), visibleStatusRows(rows, StatusScope.LedgerEvents, expanded = false))
+        assertEquals(rows, visibleStatusRows(rows, StatusScope.LedgerEvents, expanded = true))
+        assertEquals(rows, visibleStatusRows(rows, StatusScope.SystemServices, expanded = false))
+        val shortRows = listOf("a", "b")
+        assertEquals(shortRows, visibleStatusRows(shortRows, StatusScope.AuthEvents, expanded = false))
     }
 }

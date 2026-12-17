@@ -8,9 +8,12 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class LedgerHttpTest {
     @Test
@@ -227,11 +230,197 @@ class LedgerHttpTest {
         fundsApi.manage(ledgerId, account.id, "archive")
         assertTrue(owner.accounts(context).single { it.id == account.id }.archived)
         fundsApi.manage(ledgerId, account.id, "restore")
+
+        // Real FastAPI end-to-end batch import: template -> preview -> commit -> idempotent retry
+        val realTemplate = fundsApi.importTemplate(ledgerId)
+        assertTrue(realTemplate.size > 4 && realTemplate[0] == 'P'.code.toByte() && realTemplate[1] == 'K'.code.toByte())
+        val importWorkbook = minimalImportXlsx(
+            listOf("长桥", "长期", "美股", "NASDAQ", "AAPL", "苹果", "USD", date, "买入", "3", "40", "", "1", "", "", "", "", "导入联调")
+        )
+        val realPreview = fundsApi.importPreview(ledgerId, "联调导入.xlsx", importWorkbook, skipDuplicates = false)
+        assertTrue(realPreview.canCommit)
+        assertNotNull(realPreview.previewId)
+        assertEquals(1, realPreview.summary.importableRows)
+        val firstCommit = fundsApi.importCommit(ledgerId, "联调导入.xlsx", importWorkbook, false, requireNotNull(realPreview.previewId))
+        assertEquals(ImportCommitResult(0, 0, 1, 0), firstCommit)
+        // Idempotent retry with the same preview_id, bytes, and option returns the exact same result without double-writing
+        assertEquals(firstCommit, fundsApi.importCommit(ledgerId, "联调导入.xlsx", importWorkbook, false, realPreview.previewId))
+
         owner.changePassword(password, "changed123")
         httpError(401) { owner.devices() }
         val afterPassword = remote(endpoint, api.login(username, "changed123"))
         afterPassword.endSessions(null)
         httpError(401) { afterPassword.ledgers() }
+    }
+
+    @Test
+    fun importMultipartPreviewCommitAndStructuredErrors() {
+        val samplePreviewJson = """{
+            "preview_id":"tok123",
+            "can_commit":true,
+            "skip_duplicates":true,
+            "summary":{"total_rows":2,"valid_rows":2,"importable_rows":1,"error_rows":0,"duplicate_rows":1,"warning_rows":1,"new_account_count":1,"new_product_count":1},
+            "new_accounts":[{"platform":"IBKR","name":"保证金"}],
+            "new_products":[{"kind":"us_stock","market":"NASDAQ","code":"AAPL","name":"苹果","currency":"USD"}],
+            "rows":[
+                {"row_number":2,"date":"2026-10-01","platform":"IBKR","account_name":"保证金","kind":"us_stock","product_code":"AAPL","product_name":"苹果","trade_kind":"buy","summary":"份额 1 · 单价 200","status":"ok","is_duplicate":false,"will_skip":false,"warnings":[],"errors":[]},
+                {"row_number":3,"date":"2026-10-01","platform":"IBKR","account_name":"保证金","kind":"us_stock","product_code":"AAPL","product_name":"苹果","trade_kind":"buy","summary":"份额 1 · 单价 200","status":"warning","is_duplicate":true,"will_skip":true,"warnings":["疑似与表格第 2 行重复"],"errors":[]}
+            ]
+        }"""
+        val invalidDetailJson = """{"detail":{
+            "can_commit":false,
+            "skip_duplicates":false,
+            "summary":{"total_rows":1,"valid_rows":0,"importable_rows":0,"error_rows":1,"duplicate_rows":0,"warning_rows":0,"new_account_count":0,"new_product_count":0},
+            "new_accounts":[],"new_products":[],
+            "rows":[{"row_number":2,"date":"2026-10-01","platform":"IBKR","account_name":"保证金","kind":"us_stock","product_code":"AAPL","product_name":"苹果","trade_kind":"sell","summary":"份额 99","status":"error","is_duplicate":false,"will_skip":false,"warnings":[],"errors":["卖出份额超过可用持仓"]}]
+        }}"""
+        val binaryPayload = byteArrayOf(
+            'P'.code.toByte(), 'K'.code.toByte(), 0x03, 0x04,
+            0x00, 0xFF.toByte(), 0x80.toByte(), 0x7F, 0x1A, 0x0D, 0x0A
+        )
+        val capturedCommitBodies = mutableListOf<ByteArray>()
+        var capturedBodyBytes: ByteArray? = null
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1") { exchange ->
+            exchange.use {
+                val rawBytes = exchange.requestBody.readBytes()
+                val payload = rawBytes.decodeToString()
+                when (exchange.requestURI.path) {
+                    "/api/v1/ledgers/3/import/template" -> {
+                        val bytes = "PK\u0003\u0004template".toByteArray(Charsets.UTF_8)
+                        exchange.sendResponseHeaders(200, bytes.size.toLong())
+                        exchange.responseBody.write(bytes)
+                    }
+                    "/api/v1/ledgers/3/import/preview" -> {
+                        capturedBodyBytes = rawBytes
+                        val ct = exchange.requestHeaders.getFirst("Content-Type")
+                        assertTrue(ct.startsWith("multipart/form-data; boundary="))
+                        assertTrue(payload.contains("name=\"skip_duplicates\""))
+                        assertTrue(payload.contains("true"))
+                        // Chinese filename with injected quotes/CRLF must be sanitized to safe UTF-8 filename
+                        assertTrue(payload.contains("filename=\"2026年流水_测试.xlsx\""))
+                        assertFalse(payload.contains("X-Injected"))
+                        response(exchange, 200, samplePreviewJson)
+                    }
+                    "/api/v1/ledgers/3/import/commit" -> {
+                        if (payload.contains("tok123")) {
+                            capturedCommitBodies.add(rawBytes)
+                            if (capturedCommitBodies.size == 1) {
+                                // Simulate transient 504 gateway timeout on first attempt
+                                response(exchange, 504, """{"detail":"Gateway Timeout"}""")
+                            } else {
+                                response(exchange, 200, """{"created_accounts":1,"created_products":1,"imported_trades":1,"skipped_duplicates":1}""")
+                            }
+                        } else if (payload.contains("expired")) {
+                            response(exchange, 409, """{"detail":"预览已过期或账本、文件、选项发生变化，请重新预览确认"}""")
+                        } else {
+                            response(exchange, 422, invalidDetailJson)
+                        }
+                    }
+                    else -> exchange.sendResponseHeaders(404, -1)
+                }
+            }
+        }
+        server.start()
+        try {
+            val address = "http://127.0.0.1:${server.address.port}"
+            val api = LedgerApi(HttpLedgerApiTransport(address, "test"))
+            val template = api.importTemplate(3)
+            assertTrue(template.decodeToString().startsWith("PK"))
+
+            val dirtyName = "2026年流水_\"测试\".xlsx\r\nX-Injected: 1"
+            val preview = api.importPreview(3, "2026年流水_\"测试\".xlsx", binaryPayload, skipDuplicates = true)
+            assertEquals("tok123", preview.previewId)
+            assertTrue(preview.canCommit)
+            assertTrue(preview.skipDuplicates)
+            assertEquals(1, preview.summary.importableRows)
+            assertEquals(1, preview.summary.duplicateRows)
+            assertEquals("保证金", preview.newAccounts.single().name)
+            assertEquals("AAPL", preview.newProducts.single().code)
+            assertEquals(2, preview.rows.size)
+            assertTrue(preview.rows[1].willSkip)
+            // Verify raw binary bytes survived multipart encoding intact
+            val captured = requireNotNull(capturedBodyBytes)
+            assertTrue(containsSubArray(captured, binaryPayload))
+
+            // Verify CRLF sanitization does not inject headers
+            api.importPreview(3, dirtyName, binaryPayload, skipDuplicates = true)
+
+            // First commit gets 504 -> manual retry reuses exact same preview_id, skip_duplicates, and binary bytes
+            httpError(504, "Gateway Timeout") {
+                api.importCommit(3, "2026年流水_\"测试\".xlsx", binaryPayload, true, "tok123")
+            }
+            val committed = api.importCommit(3, "2026年流水_\"测试\".xlsx", binaryPayload, true, "tok123")
+            assertEquals(ImportCommitResult(1, 1, 1, 1), committed)
+            assertEquals(2, capturedCommitBodies.size)
+            capturedCommitBodies.forEach { body ->
+                val text = body.decodeToString()
+                assertTrue(text.contains("name=\"preview_id\"\r\n\r\ntok123\r\n"))
+                assertTrue(text.contains("name=\"skip_duplicates\"\r\n\r\ntrue\r\n"))
+                assertTrue(containsSubArray(body, binaryPayload))
+            }
+
+            httpError(409, "预览已过期或账本、文件、选项发生变化，请重新预览确认") {
+                api.importCommit(3, "trades.xlsx", binaryPayload, true, "expired")
+            }
+
+            val rejected = assertThrows(LedgerHttpException::class.java) {
+                api.importCommit(3, "trades.xlsx", binaryPayload, false, "bad")
+            }
+            assertEquals(422, rejected.status)
+            val parsed = parseImportPreviewFromError(rejected.rawBody)
+            assertNotNull(parsed)
+            assertFalse(parsed!!.canCommit)
+            assertEquals(1, parsed.summary.errorRows)
+            assertEquals("卖出份额超过可用持仓", parsed.rows.single().errors.single())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    private fun minimalImportXlsx(row: List<String>): ByteArray {
+        val headers = listOf(
+            "平台*", "账户名称*", "资产类别*", "市场", "标的代码*", "标的名称", "币种", "业务日期*",
+            "交易类型*", "份额", "原币单价", "原币金额", "原币费用/税费", "拆股比例", "货基余额(CNY)",
+            "货基收益(CNY)", "收益口径", "备注"
+        )
+        fun xmlEscape(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        fun rowXml(num: Int, cells: List<String>) = buildString {
+            append("<row r=\"$num\">")
+            cells.forEachIndexed { idx, value ->
+                if (value.isNotEmpty()) {
+                    val col = ('A'.code + idx).toChar()
+                    append("<c r=\"$col$num\" t=\"inlineStr\"><is><t>${xmlEscape(value)}</t></is></c>")
+                }
+            }
+            append("</row>")
+        }
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXml(1, headers)}${rowXml(2, row)}</sheetData></worksheet>"""
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            fun entry(name: String, content: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            entry("[Content_Types].xml", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>""")
+            entry("_rels/.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>""")
+            entry("xl/workbook.xml", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="交易导入" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            entry("xl/_rels/workbook.xml.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            entry("xl/worksheets/sheet1.xml", sheetXml)
+        }
+        return out.toByteArray()
+    }
+
+    private fun containsSubArray(haystack: ByteArray, needle: ByteArray): Boolean {
+        outer@ for (i in 0..(haystack.size - needle.size)) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return true
+        }
+        return false
     }
 
     private fun remote(address: String, session: LedgerSession) =

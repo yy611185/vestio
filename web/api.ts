@@ -7,6 +7,26 @@ export interface Auth { access_token: string; username: string; user_id: number 
 export interface Grant { user_id: number; username: string; role: Role }
 export interface Invite { invite: string; expires: string }
 export type Amount = string | null
+export interface ProductChartEvent {
+  trade_id: number; kind: Exclude<TradeKind, 'money_update'> | 'transfer_in' | 'transfer_out'
+  account_id: number; account_name: string
+  quantity: Amount; price: Amount; amount: Amount; fee: Amount; ratio: Amount
+}
+export interface ProductChartPoint {
+  date: string; price: Amount; avg_cost: Amount; pnl_cny: Amount; gain_cny: Amount
+  pnl: Amount; quantity: string; stale: boolean; events: ProductChartEvent[]
+}
+export interface ProductChartAccount {
+  account_id: number; ledger_id: number; account_name: string; platform: string; closed: boolean
+}
+export interface ProductChartResponse {
+  product: Omit<Product, 'id'> & {
+    product_id: number; closed: boolean; first_trade_date: string | null; closed_date: string | null
+    last_quote_date: string | null; split_adjusted: boolean; post_close_tracking: boolean
+  }
+  accounts: ProductChartAccount[]
+  points: ProductChartPoint[]
+}
 export interface Quote {
   value: Amount; currency: string | null; source: string | null; as_of?: string | null
   business_date?: string | null; session?: string | null; fetched_at?: string | null

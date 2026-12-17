@@ -22,9 +22,18 @@ private val checkNames = linkedMapOf("cash" to "现金余额", "quantity" to "�
 @Composable
 internal fun FundsPage(repository: LedgerRepository, context: LedgerContext, accounts: List<Account>,
     products: List<Product>, hidden: Boolean, revision: Int, operation: LedgerOperation, ready: Boolean,
-    onError: (Exception, (String) -> Unit) -> Unit, notify: (String) -> Unit, changed: () -> Unit) {
+    onError: (Exception, (String) -> Unit) -> Unit, notify: (String) -> Unit, changed: () -> Unit,
+    onHistory: () -> Unit) {
+    @Composable
+    fun Message(message: String) {
+        LazyColumn(Modifier.fillMaxSize(), state = pageListState(), contentPadding = LocalPagePadding.current,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { ActivitySwitch(true, onHistory) }
+            item { Text(message) }
+        }
+    }
     if (repository !is RemoteLedgerRepository) {
-        Text("资金和对账功能需要连接在线账本。请在设置中切换数据源。", Modifier.padding(16.dp))
+        Message("资金和对账功能需要连接在线账本。请在设置中切换数据源。")
         return
     }
     val api = repository.api
@@ -42,15 +51,15 @@ internal fun FundsPage(repository: LedgerRepository, context: LedgerContext, acc
     }
     val data = report
     if (data == null) {
-        Text(error ?: "正在读取资金…", Modifier.padding(16.dp))
+        Message(error ?: "正在读取资金…")
         return
     }
     fun label(id: Int) = accounts.find { it.id == id }?.let { it.platform + " · " + it.name } ?: "#$id"
     val active = accounts.filterNot { it.archived }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = pageListState(), contentPadding = LocalPagePadding.current, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { ActivitySwitch(true, onHistory) }
         item {
             LedgerCard {
-                SectionTitle("资金与对账")
                 val totals = data.getJSONObject("totals")
                 ValueRow("现金合计", formatAmount(totals.optString("cash_cny"), hidden, "CNY"))
                 ValueRow("利息减费用及税费", formatAmount(totals.optString("cash_income_cny"), hidden, "CNY"))
@@ -141,7 +150,7 @@ internal fun FundsPage(repository: LedgerRepository, context: LedgerContext, acc
         }
     }
     cancel?.let { row ->
-        AlertDialog(onDismissRequest = { cancel = null }, title = { Text("撤销资金或转仓流水？") },
+        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(), onDismissRequest = { cancel = null }, title = { Text("撤销资金或转仓流水？") },
             text = { Text("撤销 ${row.getString("date")} 的「${movementNames[row.optString("kind")] ?: row.optString("kind")}」后，系统将重新计算余额和持仓。") },
             confirmButton = { LedgerTextButton(enabled = ready, onClick = {
                 cancel = null

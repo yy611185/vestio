@@ -65,6 +65,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
     val active = online && token != null
     if (!online || active) key(if (active) address to username else "demo") {
         LedgerApp(repository, if (active) "在线实连" else "离线演示",
+            sessionKey = if (active) "$address|$username" else "demo",
             onConnection = { showConnection = true },
             onExpired = {
                 prefs.edit().remove("token").remove("sealed_session").apply()
@@ -152,7 +153,7 @@ private fun ConnectionDialog(
         connectAfterPermission = false
     }
 
-    AlertDialog(
+    AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
         onDismissRequest = { if (!required && !operation.busy && !loggingOut) onDismiss() },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

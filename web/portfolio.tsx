@@ -1,3 +1,4 @@
+import { ProductChart } from './product-chart'
 import { CustomSelect } from './select'
 import { AnimatePresence, motion } from 'motion/react'
 import { valuationAlerts } from './valuation'
@@ -316,8 +317,9 @@ function Provenance({ title, quote, hidden, moneyCurrency, precision = 4, annual
     <Metrics items={items} />
   </section>
 }
-export function Detail({ client, version, positions, closedPositions, selected, select, hidden, record, ledgerNames, showLedger }: {
-  client: Client; version: number; positions: Position[]; closedPositions: Position[]; selected: number | null; select: (id: number) => void; hidden: boolean
+
+export function Detail({ scopePath, client, version, positions, closedPositions, selected, select, hidden, record, ledgerNames, showLedger }: {
+  scopePath: string; client: Client; version: number; positions: Position[]; closedPositions: Position[]; selected: number | null; select: (id: number) => void; hidden: boolean
   record?: (id: number, accountId?: number) => void; ledgerNames?: Record<number, string>; showLedger?: boolean
 }) {
   const all = [...positions, ...closedPositions]
@@ -361,6 +363,9 @@ export function Detail({ client, version, positions, closedPositions, selected, 
         <Metrics items={balanceItems(p)} />
         {closed && p !== closed && <><h3>已清仓账户</h3><Metrics items={balanceItems(closed)} /></>}
       </section>
+      {!hidden && p.kind !== 'money' && <ProductChart key={scopePath + ':' + p.product_id}
+        client={client} version={version} path={scopePath + '/products/' + p.product_id + '/chart'}
+        digits={priceDigits(p.kind)} ledgerNames={showLedger ? ledgerNames : undefined} />}
       <InvestmentHistory key={p.product_id} position={{ ...p, accounts }} client={client} version={version} hidden={hidden} ledgerNames={ledgerNames} showLedger={showLedger} />
       <h2>跨账户核对</h2>
       {accounts.map(a => <section className="panel" key={a.account_id}>
