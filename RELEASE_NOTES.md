@@ -5,5 +5,5 @@ min_supported_version: v1.0.0
 force_update: false
 ---
 -->
-- Android 登录后可检查云端更新、下载并校验安装包。
-- Web 和 Android 设置页可查看历史更新说明。
+- 每次云端发版自动同步创建 GitHub Release 并附带签名 APK 与 SHA-256 校验信息。
+- 验证 Android 端跟随云端升级至 v1.0.2 的全自动检测、下载校验与安装流程。

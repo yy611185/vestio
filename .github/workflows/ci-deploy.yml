@@ -279,6 +279,7 @@ jobs:
         with:
           name: signed-apk
       - name: Sync manifests and trigger remote release
+        id: release
         env:
           PLAN: ${{ toJSON(needs.plan-release.outputs) }}
           APP_VERSION: ${{ needs.plan-release.outputs.version }}
@@ -400,4 +401,39 @@ jobs:
           if [[ -z "$ROLLBACK_TAG" ]]; then
             git tag "$APP_VERSION" "$GITHUB_SHA"
             git push origin "refs/tags/$APP_VERSION"
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Publish GitHub Release
+        if: steps.release.outputs.tagged == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ needs.plan-release.outputs.version }}
+          NOTES_B64: ${{ needs.plan-release.outputs.notes_b64 }}
+          APK_SHA256: ${{ needs.build-android.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > .release-notes.md
+          import base64, os
+          notes = base64.b64decode(os.environ["NOTES_B64"]).decode("utf-8").strip()
+          print(notes)
+          sha = os.environ.get("APK_SHA256", "").strip()
+          ver = os.environ["APP_VERSION"]
+          if sha and os.path.isfile("vestio.apk"):
+              size = os.path.getsize("vestio.apk")
+              print()
+              print("---")
+              print("**Android APK 校验信息**")
+              print(f"- 文件名：`vestio-{ver}.apk`")
+              print(f"- 大小：{size} 字节")
+              print(f"- SHA-256：`{sha}`")
+          PY
+          ASSETS=()
+          if [[ -n "${APK_SHA256}" && -f vestio.apk ]]; then
+            cp vestio.apk "vestio-${APP_VERSION}.apk"
+            ASSETS+=("vestio-${APP_VERSION}.apk")
+          fi
+          gh release create "${APP_VERSION}" "${ASSETS[@]}" \
+            --title "${APP_VERSION}" \
+            --notes-file .release-notes.md \
+            --verify-tag

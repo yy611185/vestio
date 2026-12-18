@@ -182,6 +182,6 @@ Bash 配合已登录的 GitHub CLI 可直接写入 Secret。
 base64 < vestio.jks | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
 ```
 
-签名配置缺项会告警，仅发布服务与说明。配置齐全时验签失败会阻止上线。签名包经 SCP 暂存后由服务器复核 SHA-256，原子替换安装包与清单。备份时请包含 `releases/manifest.json`，历史永久保留，最近五个有包的版本可下载。Android 仅在远程登录时提示，暂无包时仅显示状态。首次安装需要手动取得签名 APK，Debug 签名通常无法直接覆盖正式版。
+签名配置缺项会告警，仅发布服务与说明。配置齐全时验签失败会阻止上线。签名包经 SCP 暂存后由服务器复核 SHA-256，原子替换安装包与清单；推送 `v*` 标签后同步创建 GitHub Release 并附带 `vestio-vX.Y.Z.apk` 与本次更新说明，方便首次装机与长期归档。备份时请包含 `releases/manifest.json`，历史永久保留，服务器侧保留最近五个有包的版本供客户端直连下载。Android 仅在远程登录时提示，暂无包时仅显示状态。首次安装可直接在 GitHub Releases 页面下载签名 APK，Debug 签名通常无法直接覆盖正式版。
 
 回滚时填写 `rollback_tag`（优先使用历史 SHA 标签），跳过升版、打包、写清单与推 Git 标签。回滚只切换服务镜像，不撤回已分发的 Android 包，修复客户端需再发布更高版本。
