@@ -16,11 +16,19 @@ type Report = {
   twr: Value; xirr: Value; benchmark: Value; excess: Value; drawdown: Value
   dividend_total: Value; fx_total: Value
 }
-const percent = (v: Value) => v == null ? '—' : new Exact(v).times(100).toFixed(2) + '%'
-const amount = (v: Value) => numberText(v, false, 2)
+const percent = (v: Value, signed = false) => {
+  if (v == null) return '—'
+  const scaled = new Exact(v).times(100)
+  return numberText(scaled.toFixed(), false, 2, '', signed) + '%'
+}
+const signedPercent = (v: Value) => {
+  const dir = sign(v, 4)
+  return <span className={dir > 0 ? 'gain' : dir < 0 ? 'loss' : ''}>{percent(v, true)}</span>
+}
+const amount = (v: Value) => money(v, false)
 const signedCell = (v: Value) => {
-  const dir = sign(v)
-  return <span className={dir > 0 ? 'gain' : dir < 0 ? 'loss' : ''}>{amount(v)}</span>
+  const dir = sign(v, 2)
+  return <span className={dir > 0 ? 'gain' : dir < 0 ? 'loss' : ''}>{money(v, false, 'CNY', true)}</span>
 }
 
 function plot(days: Day[], field: 'assets' | 'pnl') {
@@ -82,7 +90,7 @@ function Curve({ days, field, title }: { days: Day[]; field: 'assets' | 'pnl'; t
   return <div className="trend">
     <h2>{title}</h2>
     <div className="split">
-      <strong>{selected[field] == null ? '待估值' : money(selected[field], false)}</strong>
+      <strong>{selected[field] == null ? '待估值' : field === 'pnl' ? signedCell(selected[field]) : money(selected[field], false)}</strong>
       <small>{selected.date} {selected.stale && '· 沿用前值'}</small>
     </div>
     {!chart ? <p className="muted">暂无完整估值，请核对行情和汇率。</p>
@@ -239,8 +247,8 @@ export function Performance({ client, path, version }: { client: Client; path: s
         <Curve days={r.days} field="pnl" title="累计净盈亏" />
       </div>
       <Metrics items={[
-        ['时间加权收益率 (TWR)', <>{percent(r.twr)}<small>剔除出入金影响</small></>],
-        ['年化内部收益率 (XIRR)', <>{percent(r.xirr)}<small>综合资金进出时间</small></>],
+        ['时间加权收益率 (TWR)', <>{signedPercent(r.twr)}<small>剔除出入金影响</small></>],
+        ['年化内部收益率 (XIRR)', <>{signedPercent(r.xirr)}<small>综合资金进出时间</small></>],
         ['最大回撤', <>{percent(r.drawdown)}<small>高点至低点最大跌幅</small></>],
         ['累计净分红', money(r.dividend_total, false)],
         ['累计持仓汇兑', signedCell(r.fx_total)],
@@ -248,7 +256,7 @@ export function Performance({ client, path, version }: { client: Client; path: s
       <div className={'actions comparison' + (updating ? ' is-updating' : '')}>
         <CustomSelect label="年化基准" value={target} onChange={setTarget}
           options={[0, 3, 5, 8, 10].map(n => ({ value: String(n), label: n + '%' }))} />
-        <span>同期基准 {data ? percent(data.benchmark) : updating ? '计算中…' : '—'}</span><span>超额收益 {data ? percent(data.excess) : '—'}</span>
+        <span>同期基准 {data ? percent(data.benchmark) : updating ? '计算中…' : '—'}</span><span>超额收益 {data ? signedPercent(data.excess) : '—'}</span>
         <small>{r.days[0].date} — {r.days.at(-1)!.date}</small>
       </div>
       {error && <small className="error">{error} <button type="button" className="link" onClick={() => setRetry(n => n + 1)}>重试</button></small>}

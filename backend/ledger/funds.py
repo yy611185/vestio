@@ -233,7 +233,7 @@ def reconcile(db, ledger_id, data):
     def holding(product):
         state, _ = replay(db, product, trades_for(db, data.account_id, product.id), data.date,
                           live=data.date == today())
-        if state["market_value"] or state["quantity"] or product.kind == "money":
+        if state["market_value"] or state["quantity"]:
             source(product.market + " " + product.code, state["valuation"])
             if data.metric == "net_assets_cny" and state["market_value"]:
                 source(product.currency + "/CNY", state["fx"])
@@ -277,12 +277,16 @@ def reconcile(db, ledger_id, data):
 
 
 @funds_router.post("/ledgers/{ledger_id}/funds", status_code=201)
-def create_movement(ledger_id: int, request_id: UUID, data: MovementInput, uid=UID, db=DB):
+def create_movement(ledger_id: int, data: MovementInput, request_id: UUID | None = None, uid=UID, db=DB):
+    if request_id is None:
+        fail(428, "缺少请求编号，请更新客户端后重试")
     return record(db, ledger_id, uid, request_id, data, "movement", add_movement)
 
 
 @funds_router.post("/ledgers/{ledger_id}/checks", status_code=201)
-def check_balance(ledger_id: int, request_id: UUID, data: CheckInput, uid=UID, db=DB):
+def check_balance(ledger_id: int, data: CheckInput, request_id: UUID | None = None, uid=UID, db=DB):
+    if request_id is None:
+        fail(428, "缺少请求编号，请更新客户端后重试")
     return record(db, ledger_id, uid, request_id, data, "check", reconcile)
 
 
@@ -304,13 +308,19 @@ def record(db, ledger, uid, request_id, data, category, create):
 
 
 @funds_router.delete("/ledgers/{ledger_id}/funds/{entry_id}", status_code=204)
-def remove_movement(ledger_id: int, entry_id: int, revision: str, uid=UID, db=DB):
+def remove_movement(ledger_id: int, entry_id: int, revision: str | None = None, uid=UID, db=DB):
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
         row = db.get(Movement, entry_id)
         if not row:
             fail(404, "流水不存在")
-        account_in(db, ledger_id, row.account_id)
+        source_account = account_in(db, ledger_id, row.account_id)
+        if source_account.archived:
+            fail(409, "投资账户已归档，请先恢复后再操作")
+        if row.target_id and account_in(db, ledger_id, row.target_id).archived:
+            fail(409, "对方投资账户已归档，请先恢复后再操作")
+        if revision is None:
+            fail(428, "缺少记录版本，请更新客户端并刷新流水")
         if row.recorded_at.isoformat() != revision:
             fail(409, "记录已变更，请刷新")
         db.delete(row)
@@ -365,7 +375,9 @@ def manage_ledger(ledger_id: int, data: Manage, uid=UID, db=DB):
         if not row or row.archived == 2:
             fail(403, "仅所有者可以管理此账本")
         target = owned.get(data.target_id)
-        if data.action == "restore" and row.archived == 1:
+        if data.action == "restore":
+            if row.archived != 1:
+                fail(409, "该账本未归档")
             row.archived = 0
         elif row.archived:
             fail(409, "请先恢复该账本")
@@ -374,17 +386,35 @@ def manage_ledger(ledger_id: int, data: Manage, uid=UID, db=DB):
         elif data.action in ("archive", "merge", "delete"):
             if sum(not l.archived for l in owned.values()) < 2:
                 fail(409, "请至少保留一个可用账本")
-            if db.scalar(select(ValuationJob.id).where(ValuationJob.ledger_id == ledger_id,
-                         ValuationJob.status.in_(("running", "queued")))):
-                fail(409, "估值任务结束后才能操作")
-            if data.action == "delete" and db.scalar(select(Account.id).where(Account.ledger_id == ledger_id)):
-                fail(409, "只可删除空账本，有历史记录请归档")
+            checked_ledgers = [ledger_id]
             if data.action == "merge":
                 if not target or target == row or target.archived:
                     fail(422, "请选择本人的另一个可用账本")
+                checked_ledgers.append(target.id)
+            if db.scalar(select(ValuationJob.id).where(ValuationJob.ledger_id.in_(checked_ledgers),
+                         ValuationJob.status.in_(("running", "queued")))):
+                fail(409, "估值任务结束后才能操作")
+            if data.action == "delete" and db.scalar(select(Account.id).where(Account.ledger_id == ledger_id)):
+                fail(409, "请先删除该账本下的投资账户，或改为归档")
+            if data.action == "merge":
                 if db.scalar(select(Grant.user_id).where(Grant.ledger_id == target.id)) or db.scalar(
                         select(Invite.digest).where(Invite.ledger_id == target.id, Invite.expires > now())):
                     fail(409, "请先撤销目标账本的共享及有效邀请，避免意外共享")
+                source_accounts = list(db.scalars(select(Account).where(Account.ledger_id == ledger_id).order_by(Account.id)))
+                target_keys = {(a.platform.strip(), a.name.strip())
+                               for a in db.scalars(select(Account).where(Account.ledger_id == target.id))}
+                conflicts = []
+                seen = set(target_keys)
+                for acc in source_accounts:
+                    key = (acc.platform.strip(), acc.name.strip())
+                    if key in seen:
+                        label = f"{key[0]} · {key[1]}"
+                        if label not in conflicts:
+                            conflicts.append(label)
+                    else:
+                        seen.add(key)
+                if conflicts:
+                    fail(409, f"合并后将出现同平台同名账户（{'、'.join(conflicts[:3])}），请先改名后再合并")
                 db.execute(update(Account).where(Account.ledger_id == ledger_id).values(ledger_id=target.id))
                 audit(db, uid, "ledger.manage", target.id, operation="receive", source=ledger_id)
             db.execute(delete(Grant).where(Grant.ledger_id == ledger_id))
@@ -410,8 +440,11 @@ def manage_account(ledger_id: int, account_id: int, data: Manage, uid=UID, db=DB
                 if db.scalar(source) or db.scalar(select(Movement.id).where(related)) or db.scalar(
                         select(Reconciliation.id).where(Reconciliation.account_id == account_id)):
                     fail(409, "有历史数据的账户只能归档或合并")
+                db.execute(delete(Snapshot).where(Snapshot.account_id == account_id))
             else:
-                target = account_in(db, ledger_id, data.target_id or 0)
+                if not data.target_id:
+                    fail(422, "请选择不同的可用账户")
+                target = account_in(db, ledger_id, data.target_id)
                 if target.id == row.id or target.archived:
                     fail(422, "请选择不同的可用账户")
                 # Different cash anchors would change which historical trades are settled.

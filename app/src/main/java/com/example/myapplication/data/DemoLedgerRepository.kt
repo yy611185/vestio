@@ -13,7 +13,9 @@ import java.util.TimeZone
  * In-memory fixtures and replay for the offline demo. Production implementations use API results
  * for valuations, effective permissions, cash flows, and cost lots.
  */
-class DemoLedgerRepository(override val today: String = timestamp("yyyy-MM-dd")) : LedgerRepository {
+class DemoLedgerRepository(private val fixedToday: String? = null) : LedgerRepository {
+    override val today: String
+        get() = fixedToday ?: timestamp("yyyy-MM-dd")
     private val ledgerList = mutableListOf(Ledger(1, 1, "我的账本", "owner"), Ledger(2, 2, "配偶账本", "viewer"))
     private val accountList = mutableListOf(
         Account(1, 1, "长桥证券 · 美股", "长桥证券"),

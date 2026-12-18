@@ -23,17 +23,23 @@ type Preview = {
 }
 type Result = { created_accounts: number; created_products: number; imported_trades: number; skipped_duplicates: number }
 
-export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, setCommitting }: {
-  ledgerName?: string; onDirty: (dirty: boolean) => void; client: Client; path: string; hidden: boolean; done: (s: string) => void; setCommitting: (v: boolean) => void
+export type UncertainImport = { file: File; skip: boolean; preview: Preview; error: string }
+
+export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, setCommitting, uncertainBatch, onUncertainChange }: {
+  ledgerName?: string; onDirty: (dirty: boolean) => void; client: Client; path: string; hidden: boolean
+  done: (s: string) => void; setCommitting: (v: boolean) => void
+  uncertainBatch?: UncertainImport; onUncertainChange?: (batch: UncertainImport | null) => void
 }) {
-  const [file, setFile] = useState<File>()
-  const [preview, setPreview] = useState<Preview>()
-  const [skip, setSkip] = useState(false)
+  const [file, setFile] = useState<File | undefined>(() => uncertainBatch?.file)
+  const [preview, setPreview] = useState<Preview | undefined>(() => uncertainBatch?.preview)
+  const [skip, setSkip] = useState(() => uncertainBatch?.skip ?? false)
   const [issues, setIssues] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [busy, setBusy] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(() => uncertainBatch?.error ?? '')
+  const [commitUncertain, setCommitUncertain] = useState(() => Boolean(uncertainBatch))
   const base = path + '/import/'
+  const locked = !!busy || commitUncertain
 
   async function download() {
     setError('')
@@ -43,20 +49,33 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
       const link = document.createElement('a')
       link.href = URL.createObjectURL(blob)
       link.download = filename ?? '维序Vestio_批量导入模板.xlsx'
+      document.body.append(link)
       link.click()
+      link.remove()
       window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
     } catch (e) { setError(errorText(e)) }
     finally { setBusy('') }
   }
 
   async function upload(source: File, skipRows: boolean, commit = false) {
+    if (!commit && commitUncertain) return
     setError('')
+    if (!source.name.toLowerCase().endsWith('.xlsx')) {
+      if (!commit) { setFile(undefined); setPreview(undefined); onDirty(false) }
+      return setError('请选择 .xlsx 文件')
+    }
+    if (source.size > 5 * 1024 ** 2) {
+      if (!commit) { setFile(undefined); setPreview(undefined); onDirty(false) }
+      return setError('文件不能超过 5 MB')
+    }
     setFile(source)
     onDirty(true)
     setSkip(skipRows)
-    if (!commit) setPreview(undefined)
-    if (!source.name.toLowerCase().endsWith('.xlsx')) return setError('请选择 .xlsx 文件')
-    if (source.size > 5 * 1024 ** 2) return setError('文件不能超过 5 MB')
+    if (!commit) {
+      setPreview(undefined)
+      setCommitUncertain(false)
+      onUncertainChange?.(null)
+    }
     const body = new FormData()
     body.set('file', source)
     if (commit && preview?.preview_id) body.set('preview_id', preview.preview_id)
@@ -66,6 +85,8 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
     try {
       if (commit) {
         const result = await client.request<Result>(base + 'commit', 'POST', body)
+        setCommitUncertain(false)
+        onUncertainChange?.(null)
         done('已导入 ' + result.imported_trades + ' 笔交易，跳过 ' + result.skipped_duplicates +
           ' 行重复记录，新建 ' + result.created_accounts + ' 个账户、' + result.created_products + ' 个标的。')
       } else {
@@ -74,10 +95,27 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
     } catch (e) {
       if (e instanceof ApiError && e.detail && typeof e.detail === 'object' && 'rows' in e.detail) {
         setPreview(e.detail as Preview)
+        setCommitUncertain(false)
+        onUncertainChange?.(null)
         setError('校验结果已变化，整批未写入。请核对下方明细。')
+      } else if (commit) {
+        const definitiveReject = e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429
+        if (definitiveReject) {
+          setPreview(undefined)
+          setCommitUncertain(false)
+          onUncertainChange?.(null)
+          setError(errorText(e))
+        } else {
+          const msg = errorText(e) + '。结果未确认，已锁定原批次与选项，可在此重试同一批次；若放弃，请先核对交易流水避免重复入账。'
+          setCommitUncertain(true)
+          setError(msg)
+          if (preview) onUncertainChange?.({ file: source, skip: skipRows, preview, error: msg })
+        }
       } else {
-        if (!commit || (e instanceof ApiError && e.status < 500)) setPreview(undefined)
-        setError(errorText(e) + (commit ? '。网络中断可在此重试同一批次，若数据变化请重新预览。' : ''))
+        setPreview(undefined)
+        setCommitUncertain(false)
+        onUncertainChange?.(null)
+        setError(errorText(e))
       }
     } finally {
       setBusy('')
@@ -92,12 +130,12 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
     <small>将导入「{ledgerName}」。从「交易导入」第 2 行开始填写，同日交易按实际顺序排列。示例和账本字典见模板。</small>
     <div
       className={'split dropzone' + (dragging ? ' dragging' : '')}
-      onDragOver={e => { e.preventDefault(); if (!busy) setDragging(true) }}
-      onDragLeave={() => setDragging(false)}
+      onDragOver={e => { e.preventDefault(); if (!locked) setDragging(true) }}
+      onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false) }}
       onDrop={e => {
         e.preventDefault()
         setDragging(false)
-        if (busy) return
+        if (locked) return
         const source = e.dataTransfer.files?.[0]
         if (source) { setIssues(false); void upload(source, skip) }
       }}
@@ -105,7 +143,7 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
       <div><h3>2　选择或拖入文件</h3><small>{file?.name ?? '支持拖拽 .xlsx 至此处，最多 5 MB、2,000 行'}</small></div>
       <label className="import-file">
         {file ? '重新选择文件' : '选择 Excel 文件'}
-        <input type="file" accept=".xlsx" disabled={!!busy} onChange={e => {
+        <input type="file" accept=".xlsx" disabled={locked} onChange={e => {
           const source = e.target.files?.[0]
           e.target.value = ''
           if (source) { setIssues(false); void upload(source, skip) }
@@ -129,7 +167,10 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
       {error && <Banner key="import-error" tone="error" role="alert">{error}</Banner>}
     </AnimatePresence>
     {file && <div className="split"><h3>3　核对交易</h3>
-      <label><input type="checkbox" role="switch" checked={skip} disabled={!!busy} onChange={e => upload(file, e.target.checked)} />跳过疑似重复行</label>
+      <div className="actions">
+        {!preview && !busy && !commitUncertain && <button type="button" onClick={() => void upload(file, skip)}>重新预览当前文件</button>}
+        <label><input type="checkbox" role="switch" checked={skip} disabled={locked} onChange={e => upload(file, e.target.checked)} />跳过疑似重复行</label>
+      </div>
     </div>}
     {preview && s && rows && <motion.div
       key={preview.preview_id ?? 'preview'}
@@ -158,16 +199,19 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
             <td>{r.date}<small>{r.platform} · {r.account_name}</small></td>
             <td>{r.product_name} {r.product_code}<small>{Object.hasOwn(tradeLabels, r.trade_kind) ? tradeLabels[r.trade_kind as TradeKind] : r.trade_kind}　{hidden ? '****' : r.summary}</small></td>
             <td>{r.status === 'ok' && '通过'}{r.will_skip && <strong>将跳过</strong>}
-              {r.errors.map((msg, i) => <p key={i} className="error">{msg}</p>)}
-              {r.warnings.map((msg, i) => <p key={i} className="warn">{msg}</p>)}</td>
+              {r.errors.map((msg, i) => <p key={i} className="error">{hidden ? '存在校验错误（关闭隐私模式查看明细）' : msg}</p>)}
+              {r.warnings.map((msg, i) => <p key={i} className="warn">{hidden ? '存在提醒项（关闭隐私模式查看明细）' : msg}</p>)}</td>
           </tr>)}</tbody></table></div>}
     </motion.div>}
   </div>
   return <>
     {content}
     <footer className="dialog-footer">
-      <strong>{s?.error_rows ? '请修正错误后重新上传' : '待导入 ' + (s?.importable_rows ?? 0) + ' 笔'}</strong>
-      <button className="primary" disabled={!!busy || !preview?.can_commit} onClick={() => file && upload(file, skip, true)}>确认导入</button>
+      <strong>{commitUncertain ? '已锁定原批次，可安全重试同一编号' : s?.error_rows ? '请修正错误后重新上传' : '待导入 ' + (s?.importable_rows ?? 0) + ' 笔'}</strong>
+      <div className="actions">
+        {commitUncertain && <button type="button" disabled={!!busy} onClick={() => { setCommitUncertain(false); setPreview(undefined); onUncertainChange?.(null); onDirty(false); setError('已放弃原批次，请先核对交易历史后再决定是否重新导入。') }}>已核对，放弃原批次</button>}
+        <button className="primary" disabled={!!busy || !preview?.can_commit} onClick={() => file && upload(file, skip, true)}>{commitUncertain ? '确认导入（重试原批次）' : '确认导入'}</button>
+      </div>
     </footer>
   </>
 }

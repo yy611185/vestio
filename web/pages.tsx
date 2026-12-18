@@ -1,7 +1,7 @@
 import { CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade, type TradeKind } from './api'
+import { ApiError, ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade, type TradeKind } from './api'
 import { AccountSelect, field, Form, Input } from './forms'
 import { errorText, money, numberText, passwordChecks, sign, sourceLabel, tradeLabels } from './format'
 import { useTrades } from './use-trades'
@@ -9,20 +9,24 @@ import { AssetMonogram, AssetTag, Metrics, Pnl, priceDigits, Status } from './po
 import { AppIcon, BrandMark } from './icons'
 import { Banner, Collapsible, ConfirmDialog, EASE_EXIT, ExpandSection, IconSwap, Segmented, TRANSITION_ENTER, TRANSITION_EXIT, TRANSITION_MICRO, TRANSITION_SWITCH } from './motion-primitives'
 
-export function useResource<T>(client: Client, path: string | null, version = 0): { data?: T; error?: string } {
+export function useResource<T>(client: Client, path: string | null, version = 0): { data?: T; error?: string; loading?: boolean } {
   const [state, setState] = useState<{ path: string; version: number; data?: T; error?: string }>()
-  const current = state?.path === path && state.version === version ? state : undefined
+  const current = state?.path === path ? state : undefined
+  const loading = path !== null && (!current || current.version !== version)
   useEffect(() => {
     if (path === null) return
     const controller = new AbortController()
     client.request<T>(path, 'GET', undefined, controller.signal).then(data => {
       if (!controller.signal.aborted) setState({ path, version, data })
     }).catch(error => {
-      if (!controller.signal.aborted) setState({ path, version, error: errorText(error) })
+      if (!controller.signal.aborted) {
+        const lostAccess = error instanceof ApiError && (error.status === 403 || error.status === 404)
+        setState(prev => ({ path, version, data: !lostAccess && prev?.path === path ? prev.data : undefined, error: errorText(error) }))
+      }
     })
     return () => controller.abort()
   }, [client, path, version])
-  return current ?? {}
+  return { data: current?.data, error: current?.error, loading }
 }
 
 export function Authentication({ client, onAuth, notice }: { client: Client; onAuth: (auth: Auth) => void; notice: string }) {
@@ -50,7 +54,7 @@ export function Authentication({ client, onAuth, notice }: { client: Client; onA
             { value: true, label: '使用邀请码注册' },
           ]}
         />
-        <Form label={register ? '注册并登录' : '登录'} onSave={async data => {
+        <Form key={register ? 'register' : 'login'} label={register ? '注册并登录' : '登录'} onSave={async data => {
           const credentials = { username: field(data, 'username'), password: String(data.get('password')) }
           onAuth(await client.request<Auth>('/auth/' + (register ? 'register' : 'login'), 'POST',
             register ? { ...credentials, invite: field(data, 'invite') } : credentials))
@@ -196,10 +200,10 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
   )
 }
 
-export function Trades({ report, open, initialClosed = false, client, ledgers, accounts, products, owner, hidden, version, edit, remove, onRecord, onImport }: {
+export function Trades({ report, open, initialClosed = false, client, ledgers, accounts, products, owner, hidden, version, edit, remove, onRecord, onImport, onRefresh }: {
   report?: Portfolio; open: (id: number) => void; initialClosed?: boolean
   client: Client; ledgers: Ledger[]; accounts: Account[]; products: Product[]; owner: boolean; hidden: boolean; version: number
-  edit: (trade: Trade) => void; remove: (trade: Trade) => void; onRecord?: () => void; onImport?: () => void
+  edit: (trade: Trade) => void; remove: (trade: Trade) => void; onRecord?: () => void; onImport?: () => void; onRefresh?: () => void
 }) {
   const [account, setAccount] = useState('')
   const [kind, setKind] = useState('')
@@ -236,10 +240,12 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         {!showClosed && (
           <motion.div
             key="layout-switch"
+            className="actions"
             initial={{ opacity: 0, scale: 0.96 }}
             animate={{ opacity: 1, scale: 1, transition: TRANSITION_MICRO }}
             exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.09, ease: EASE_EXIT } }}
           >
+            {onRefresh && <button type="button" onClick={onRefresh}>刷新</button>}
             <Segmented
               ariaLabel="交易历史布局"
               value={compact}
@@ -332,14 +338,14 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
           const a = accounts.find(item => item.id === t.account_id)
           const p = products.find(item => item.id === t.product_id)
           return <tr key={t.id}><td className="date-cell">{t.date}</td>
-            <td>{a?.name ?? t.account_id} / {p?.name ?? t.product_id}<small>{p?.code}{!hidden && t.note ? ' ' + t.note : ''}</small></td>
-            <td>{tradeLabels[t.kind]}{t.quantity != null && <small>{numberText(t.quantity, hidden)} 份</small>}
+            <td>{a ? `${a.platform} · ${a.name}` : t.account_id} / {p?.name ?? t.product_id}<small>{p?.code}{!hidden && t.note ? ' · ' + t.note : ''}</small></td>
+            <td>{tradeLabels[t.kind]}{t.quantity != null && <small>{numberText(t.quantity, hidden)} {p?.kind.endsWith('_stock') ? '股' : '份'}{t.price != null ? ' @ ' + money(t.price, hidden, t.currency, false, priceDigits(p?.kind ?? 'fund')) : ''}</small>}
               {t.ratio != null && <small>拆股 {numberText(t.ratio, hidden)} 倍</small>}</td>
-            <td>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}
-              <small>费用 {money(t.fee, hidden, t.currency)}</small>
+            <td>{t.kind === 'split' ? '—' : <>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}</>}
+              {t.kind !== 'split' && t.kind !== 'money_update' && <small>费用 {money(t.fee, hidden, t.currency)}</small>}
               {t.kind === 'money_update' && <small>{t.income_mode === 'incremental' ? '新增收益' : '累计收益'} {money(t.income, hidden, t.currency)}</small>}</td>
-            <td>{numberText(t.fx_rate, hidden, 4)}<small>{t.business_fx.business_date ?? '—'} · {sourceLabel(t.business_fx)}</small><Status quote={t.business_fx} /></td>
-            <td>{money(t.cash_cny, hidden)}</td>
+            <td>{t.kind === 'split' ? '—' : <>{numberText(t.fx_rate, hidden, 4)}<small>{t.business_fx.business_date ?? '—'} · {sourceLabel(t.business_fx)}</small><Status quote={t.business_fx} /></>}</td>
+            <td>{t.kind === 'split' || t.kind === 'money_update' ? '—' : money(t.cash_cny, hidden)}</td>
             <td>{t.kind === 'sell' ? <Pnl value={t.realized_cny} hidden={hidden} /> : '—'}</td>
             {owner && <td><div className="actions"><button onClick={() => edit(t)}>更正</button><button className="danger-subtle" onClick={() => remove(t)}>删除</button></div></td>}
           </tr>
@@ -425,7 +431,19 @@ export function Family({ dataOnly, openImport, client, ledger, owner, accounts, 
           {invite && <Banner key={invite.invite} tone="info"><label>一次性邀请码<input value={invite.invite} readOnly onFocus={e => e.target.select()} /></label>
             <p>有效期至 {new Date(invite.expires).toLocaleString('zh-CN')}</p>
             <button type="button" className="icon-btn" disabled={busy} onClick={() => void action('copy', async () => {
-              await navigator.clipboard.writeText(invite.invite)
+              if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(invite.invite)
+              } else {
+                const area = document.createElement('textarea')
+                area.value = invite.invite
+                area.style.position = 'fixed'
+                area.style.opacity = '0'
+                document.body.append(area)
+                area.select()
+                const ok = document.execCommand('copy')
+                area.remove()
+                if (!ok) throw new Error('当前非 HTTPS 环境无法自动复制，请手动选中上方邀请码复制')
+              }
               setCopied(true)
               setStatus('邀请码已复制')
               window.setTimeout(() => setCopied(false), 1800)
@@ -445,7 +463,6 @@ export function Family({ dataOnly, openImport, client, ledger, owner, accounts, 
               label: '确认撤销',
               run: async () => {
                 await client.request(path + '/invites/' + item.id, 'DELETE')
-                setInvite(undefined)
                 setVersion(v => v + 1)
                 setStatus('邀请已撤销')
               },
@@ -494,12 +511,15 @@ export function Family({ dataOnly, openImport, client, ledger, owner, accounts, 
           <span>{busyKey === 'export-' + format ? '导出中…' : '导出 ' + (format === 'csv' ? 'CSV' : 'Excel')}</span>
         </button>)}</div>
         <button className="icon-btn" disabled={busy} onClick={() => void action('export-funds', async () => {
-          const { blob } = await client.download(path + '/funds.csv')
+          const { blob, filename } = await client.download(path + '/funds.csv')
+          const url = URL.createObjectURL(blob)
           const link = document.createElement('a')
-          link.href = URL.createObjectURL(blob)
-          link.download = '资金与对账.csv'
+          link.href = url
+          link.download = filename ?? '资金与对账.csv'
+          document.body.append(link)
           link.click()
-          window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+          link.remove()
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000)
           setStatus('下载已开始')
         })}>
           {busyKey === 'export-funds' && <AppIcon name="refresh" tier="xs" className="spin" />}

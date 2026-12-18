@@ -123,7 +123,7 @@ private fun PerformanceContent(
     api: LedgerApi, id: Int?, revision: Int,
     onError: (Exception, (String) -> Unit) -> Unit
 ) {
-    var target by rememberSaveable { mutableIntStateOf(5) }
+    var target by rememberSaveable { mutableIntStateOf(3) }
     var metricField by rememberSaveable { mutableStateOf("assets") }
     var range by rememberSaveable { mutableStateOf(AnalysisRange.All) }
     var detailPeriod by rememberSaveable { mutableStateOf("months") }
@@ -330,23 +330,27 @@ private fun PerformanceContent(
         )
         val entries = labelSpecs.mapNotNull { (key, label, dotColor) ->
             val a = allocation.optJSONObject(key) ?: return@mapNotNull null
-            val weight = a.optString("weight").toBigDecimalOrNull()?.toFloat() ?: 0f
+            val weight = a.optString("weight").takeIf { !a.isNull("weight") }?.toBigDecimalOrNull()?.toFloat()
             Triple(label to dotColor, a.optString("value"), a.display("weight", true) to weight)
-        }.sortedByDescending { it.third.second }
+        }.sortedByDescending { it.third.second ?: Float.NEGATIVE_INFINITY }
 
         if (entries.isEmpty()) {
             Meta("暂无持仓或现金余额")
         } else {
+            val validDonut = entries.all { (_, _, pair) -> pair.second != null && pair.second!! >= 0f && pair.second!! <= 1.0001f } &&
+                entries.sumOf { (it.third.second ?: 0f).toDouble() } > 0.0
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DonutChart(
-                    slices = entries.map { it.first.second to it.third.second },
-                    size = 88.dp,
-                    strokeWidth = 10.dp
-                )
+                if (validDonut) {
+                    DonutChart(
+                        slices = entries.map { it.first.second to (it.third.second ?: 0f) },
+                        size = 88.dp,
+                        strokeWidth = 10.dp
+                    )
+                }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     entries.forEach { (meta, amountRaw, weightPair) ->
                         val (label, dotColor) = meta
@@ -631,7 +635,7 @@ private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCo
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Meta(firstDate.takeLast(5))
-        if (days.size >= 3) Meta(days[days.size / 2].optString("date").takeLast(5))
+        if (days.size - start >= 3) Meta(days[(start + days.lastIndex) / 2].optString("date").takeLast(5))
         Text(
             days.last().optString("date").takeLast(5),
             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.SemiBold),

@@ -129,7 +129,7 @@ internal fun BatchImportPage(
                             var total = 0
                             while (true) {
                                 val read = input.read(buffer)
-                                if (read <= 0) break
+                                if (read < 0) break
                                 total += read
                                 if (total > MAX_IMPORT_BYTES) error("文件超过 5 MB 上限，请精简后重试")
                                 out.write(buffer, 0, read)

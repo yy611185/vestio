@@ -199,3 +199,14 @@ def test_boundary_and_skip_all(fx):
     assert check(send(fx, data, "commit", True))["skipped_duplicates"] == 1999
     assert send(fx, xlsx(buy), "commit", True).status_code == 422
     amounts(fx.report()["positions"][0], quantity=1)
+
+
+def test_single_digit_date_and_error_row_isolation(fx):
+    # Row 1 has an invalid negative price with wrong product name; Row 2 is valid with the real name and single-digit date
+    bad = ["IBKR", "IBKR", "美股", "NASDAQ", "MSFT", "错误名称", "USD", "2025-1-5", "buy", 1, -10]
+    good = ["IBKR", "IBKR", "美股", "NASDAQ", "MSFT", "微软", "USD", "2025-1-5", "buy", 1, 100]
+    preview = check(send(fx, xlsx(bad, good)))
+    assert preview["rows"][0]["status"] == "error"
+    assert preview["rows"][1]["status"] == "ok"
+    assert preview["rows"][1]["date"] == "2025-01-05"
+    assert preview["rows"][1]["product_name"] == "微软"

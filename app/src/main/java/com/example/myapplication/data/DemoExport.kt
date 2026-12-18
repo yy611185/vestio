@@ -4,6 +4,12 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+private fun safeSpreadsheetText(field: String?): String {
+    val raw = field.orEmpty()
+    val lead = raw.trimStart().trimStart('\uFEFF').trimStart().firstOrNull()
+    return if (lead in listOf('=', '+', '-', '@', '＝', '＋', '－', '＠') && exactDecimal(raw) == null) "'$raw" else raw
+}
+
 internal fun exportDemo(
     format: ExportFormat, positions: List<Position>, trades: List<Trade>
 ): ByteArray {
@@ -18,8 +24,7 @@ internal fun exportDemo(
     }
     if (format == ExportFormat.Csv) return transactions.joinToString("\r\n", prefix = "\uFEFF", postfix = "\r\n") { row ->
         row.joinToString(",") { field ->
-            val raw = field.orEmpty()
-            val safe = if (raw.trimStart().firstOrNull() in listOf('=', '+', '-', '@') && exactDecimal(raw) == null) "'$raw" else raw
+            val safe = safeSpreadsheetText(field)
             "\"" + safe.replace("\"", "\"\"") + "\""
         }
     }.toByteArray()
@@ -82,7 +87,7 @@ private fun xlsx(holdings: List<List<String?>>, transactions: List<List<String?>
                 rows.forEach { row ->
                     append("<row>")
                     row.forEach { value ->
-                        val escaped = value.orEmpty().filter { it >= ' ' || it in "\t\n\r" }
+                        val escaped = safeSpreadsheetText(value).filter { it >= ' ' || it in "\t\n\r" }
                             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                         append("<c t=\"inlineStr\"><is><t xml:space=\"preserve\">").append(escaped).append("</t></is></c>")
                     }

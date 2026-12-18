@@ -444,20 +444,42 @@ internal fun InputField(
         singleLine = true,
         textStyle = NumericTextStyles.Body,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        visualTransformation = if (obscure) PrivacyTransformation else VisualTransformation.None,
+        visualTransformation = if (obscure) androidx.compose.ui.text.input.PasswordVisualTransformation() else VisualTransformation.None,
         colors = ledgerFieldColors(),
         shape = MaterialTheme.shapes.small
     )
 }
 
-private val PrivacyTransformation = VisualTransformation { text ->
-    if (text.isEmpty()) TransformedText(text, OffsetMapping.Identity) else {
-        val offsets = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int = (offset.toLong() * 4 / text.length).toInt()
-            override fun transformedToOriginal(offset: Int): Int = (offset.toLong() * text.length / 4).toInt()
-        }
-        TransformedText(AnnotatedString("****"), offsets)
-    }
+@Composable
+internal fun PasswordField(label: String, value: String, onValue: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValue,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label, style = NumericTextStyles.Meta) },
+        singleLine = true,
+        textStyle = NumericTextStyles.Body,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        colors = ledgerFieldColors(),
+        shape = MaterialTheme.shapes.small
+    )
+}
+
+internal fun formatLocalTime(raw: String?): String {
+    if (raw.isNullOrBlank()) return "—"
+    if (raw.length == 10 && raw[4] == '-' && raw[7] == '-') return raw
+    return runCatching {
+        val cleaned = raw.trim()
+            .replace(Regex("(\\.\\d+)"), "")
+            .replace(Regex("Z$"), "+0000")
+            .replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2")
+        val parser = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", java.util.Locale.US)
+        val parsed = parser.parse(cleaned) ?: return@runCatching raw.take(16).replace('T', ' ')
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getDefault()
+        }.format(parsed)
+    }.getOrElse { raw.take(16).replace('T', ' ') }
 }
 
 @Composable

@@ -41,6 +41,41 @@ def exercise(browser, origin, root, invite):
     record("opening", "500")
     record("transfer", "30")
     expect(page.locator("main")).to_contain_text("¥470.00")
+    # Hold a response until the form's exit transition would have completed.
+    held = []
+    def intercept(route):
+        if route.request.method == "POST":
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/funds?request_id=*", intercept)
+    page.get_by_text("记录资金或转仓").click()
+    page.locator("[name=amount]").fill("123.45")
+    page.get_by_text("保存流水").click()
+    expect(page.get_by_text("记录资金或转仓")).to_be_disabled()
+    page.wait_for_timeout(500)
+    held.pop().fulfill(status=422, json={"detail": "请核对测试金额"})
+    expect(page.get_by_text("请核对测试金额")).to_be_visible()
+    expect(page.locator("[name=amount]")).to_have_value("123.45")
+    page.get_by_text("保存流水").click()
+    page.get_by_role("button", name="设置", exact=True).click()
+    page.get_by_role("button", name="资金与对账").click()
+    expect(page.get_by_text("记录资金或转仓")).to_be_disabled()
+    first = held.pop()
+    first.fulfill(status=408, json={"detail": "响应超时"})
+    expect(page.get_by_text("重试原请求", exact=True)).to_be_visible()
+    page.get_by_role("button", name="隐藏金额", exact=True).click()
+    expect(page.locator("main")).not_to_contain_text("123.45")
+    page.get_by_role("button", name="显示金额", exact=True).click()
+    page.get_by_text("重试原请求", exact=True).click()
+    expect(page.get_by_text("记录资金或转仓")).to_be_disabled()
+    expect(page.get_by_text("重试原请求", exact=True)).to_have_count(0)
+    second = held.pop()
+    assert second.request.url == first.request.url
+    assert second.request.post_data == first.request.post_data
+    second.fulfill(status=422, json={"detail": "测试请求未写入"})
+    expect(page.get_by_text("记录资金或转仓")).to_be_enabled()
+    page.unroute("**/funds?request_id=*", intercept)
     page.set_viewport_size({"width": 360, "height": 800})
     page.get_by_text("新建对账").click()
     page.locator("[name=actual]").fill("471")

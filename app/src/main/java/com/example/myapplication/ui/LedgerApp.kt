@@ -82,7 +82,7 @@ internal fun RefreshIcon(spinning: Boolean) {
 fun LedgerApp(
     repository: LedgerRepository, modeLabel: String = "离线演示",
     sessionKey: String = "default",
-    onConnection: () -> Unit = {}, onExpired: () -> Unit = {}
+    onConnection: () -> Unit = {}, onExpired: (String?) -> Unit = {}
 ) {
     val contextActivity = LocalContext.current as? ComponentActivity
     val flowStore = remember(contextActivity) {
@@ -94,13 +94,19 @@ fun LedgerApp(
     var redUp by rememberSaveable { mutableStateOf(settings.getBoolean("red_up", true)) }
     var hidden by rememberSaveable { mutableStateOf(settings.getBoolean("hidden", false)) }
     LedgerSystemBars(dark)
-    SideEffect {
+    LaunchedEffect(dark, redUp, hidden) {
         settings.edit().putBoolean("dark", dark).putBoolean("red_up", redUp).putBoolean("hidden", hidden).apply()
     }
     var page by rememberSaveable { mutableStateOf(Page.Assets) }
     var funds by rememberSaveable { mutableStateOf(false) }
     var historyClosed by rememberSaveable { mutableStateOf(false) }
-    var dismissedAlerts by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val alertsPrefKey = "dismissed_alerts_$sessionKey"
+    var dismissedAlerts by rememberSaveable(sessionKey) {
+        mutableStateOf(settings.getStringSet(alertsPrefKey, emptySet())?.toList().orEmpty())
+    }
+    LaunchedEffect(alertsPrefKey, dismissedAlerts) {
+        settings.edit().putStringSet(alertsPrefKey, dismissedAlerts.toSet()).apply()
+    }
     var switching by rememberSaveable { mutableStateOf(false) }
     var showQuickAdd by rememberSaveable { mutableStateOf(false) }
     var confirmLeaveUncertain by remember { mutableStateOf(false) }
@@ -132,7 +138,7 @@ fun LedgerApp(
             throw cancelled
         } catch (error: Exception) {
             if (error is LedgerHttpException && error.status in listOf(401, 403, 404)) snapshot = null
-            if (error is LedgerHttpException && error.status == 401) onExpired()
+            if (error is LedgerHttpException && error.status == 401) onExpired(null)
             else loadError = error.ledgerMessage()
         } finally {
             loading = false
@@ -160,7 +166,7 @@ fun LedgerApp(
     LaunchedEffect(flowStore.pendingExpired) {
         if (flowStore.pendingExpired) {
             flowStore.pendingExpired = false
-            onExpired()
+            onExpired(null)
         }
     }
     LaunchedEffect(canRecord) {
@@ -217,6 +223,15 @@ fun LedgerApp(
         data?.portfolio?.let { p ->
             p.positions.firstOrNull { it.product_id == pid }
                 ?: p.closed_positions.firstOrNull { it.product_id == pid }
+                ?: p.positions.firstOrNull()
+                ?: p.closed_positions.firstOrNull()
+        }
+    }
+    LaunchedEffect(inspecting, inspectedPosition?.product_id) {
+        if (inspecting && inspectedPosition != null && flowStore.selectedProduct != inspectedPosition.product_id) {
+            flowStore.selectedProduct = inspectedPosition.product_id
+        } else if (inspecting && data != null && inspectedPosition == null) {
+            flowStore.selectedProduct = null
         }
     }
 
@@ -235,7 +250,10 @@ fun LedgerApp(
             onAction = if (canRecord && ready && inspectedPosition != null) {
                 {
                     val kind = if (inspectedPosition.kind == AssetKind.money) TradeKind.money_update else TradeKind.buy
-                    editTrade(Editor(kind, inspectedPosition.product_id, inspectedPosition.accounts.firstOrNull()?.account_id))
+                    val activeIds = data?.accounts.orEmpty().filterNot { it.archived }.map { it.id }.toSet()
+                    val preferredAccountId = inspectedPosition.accounts.firstOrNull { it.account_id in activeIds }?.account_id
+                        ?: inspectedPosition.accounts.firstOrNull()?.account_id
+                    editTrade(Editor(kind, inspectedPosition.product_id, preferredAccountId))
                 }
             } else null
         )
@@ -274,6 +292,7 @@ fun LedgerApp(
         } else if (inspecting) {
             flowStore.selectedProduct = null
         } else {
+            historyClosed = false
             page = Page.Assets
         }
     }
@@ -286,7 +305,7 @@ fun LedgerApp(
         val compact = configuration.screenWidthDp < 384 * configuration.fontScale
         val refreshState = rememberPullToRefreshState()
         val colors = MaterialTheme.colorScheme
-        val updates = (repository as? RemoteLedgerRepository)?.let { key(it) { updateSession(it) } }
+        val updates = (repository as? RemoteLedgerRepository)?.let { key(it) { updateSession(it) { onExpired(null) } } }
         val mainPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp)
         val detailPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)
 
@@ -421,7 +440,7 @@ fun LedgerApp(
                                                     initialClosed = historyClosed,
                                                     onInspect = ::inspect,
                                                     onEdit = editTrade,
-                                                    onFunds = { funds = true }
+                                                    onFunds = { historyClosed = false; funds = true }
                                                 )
                                             }
                                             Page.Settings -> SettingsPage(
@@ -439,6 +458,15 @@ fun LedgerApp(
                                                 onSwitch = ::switchTo,
                                                 owner = owner,
                                                 onChange = { flowStore.revision++ },
+                                                onSelectLedgerId = { targetId ->
+                                                    if (targetId != null) {
+                                                        flowStore.selectedLedger = targetId
+                                                        flowStore.selectedExplicitly = true
+                                                    } else {
+                                                        flowStore.selectedLedger = null
+                                                        flowStore.selectedExplicitly = false
+                                                    }
+                                                },
                                                 notify = { flowStore.pendingNotice = it },
                                                 operation = operation,
                                                 ready = ready,
@@ -451,7 +479,7 @@ fun LedgerApp(
                                                     flowStore.pendingNotice = "提示已恢复"
                                                 },
                                                 onCreateLedger = {
-                                                    if (ready && canRecord) flowStore.openAddRoute(
+                                                    if (ready) flowStore.openAddRoute(
                                                         AddRoute.SetupForm(Setup.Ledger, fromHub = false), context.ledgerId
                                                     )
                                                 },
@@ -495,8 +523,27 @@ fun LedgerApp(
                                     )
                                 }
                             } else {
-                                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(mainPadding)) {
-                                    if (!loading) Meta("下拉重试")
+                                Column(
+                                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(mainPadding),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (!loading) {
+                                        BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
+                                            SectionTitle("未能加载账本数据")
+                                            Meta(loadError ?: "下拉刷新以重试连接，或修改服务器与数据源设置。")
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                PrimaryButton(
+                                                    onClick = { flowStore.revision++ },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("重试加载") }
+                                                BentoOutlinedButton(
+                                                    onClick = onConnection,
+                                                    modifier = Modifier.weight(1f),
+                                                    minHeight = 44.dp
+                                                ) { Text("切换数据源 / 登录", style = NumericTextStyles.Label) }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -178,3 +178,27 @@ def test_shared_ledger_controls(fx):
     check(fx.ledger_call("POST", "/manage", json={"action": "restore"}))
     assert fx.ledger_call("GET", "/funds", user=viewer).status_code == 403
     amounts(fx.report()["totals"], cash_cny=100)
+
+
+def test_ledger_merge_blocks_duplicate_account_names_and_archived_writes(fx):
+    other_ledger = check(fx.call("POST", "/ledgers", json={"name": "Second"}), 201)["id"]
+    check(fx.call("POST", f"/ledgers/{other_ledger}/accounts", json={"platform": "IBKR", "name": "IBKR"}), 201)
+    merge_res = fx.ledger_call("POST", "/manage", json={"action": "merge", "target_id": other_ledger})
+    assert merge_res.status_code == 409
+    assert "IBKR · IBKR" in merge_res.json()["detail"]
+
+    # Archived account blocks edit/delete of trades and removal of manual movements
+    p = fx.product("fund", "123456")
+    t = fx.add(p, "buy", 1, price="2", quantity="10")
+    m = post(fx, "deposit", amount="100", day=1)
+    check(fx.ledger_call("POST", f"/accounts/{fx.account}/manage", json={"action": "archive"}))
+    assert fx.ledger_call("PUT", f"/trades/{t['id']}", params={"revision": t["recorded_at"]},
+                          json=fx.payload(p, "buy", 1, quantity="5", price="2")).status_code == 409
+    assert fx.ledger_call("DELETE", f"/trades/{t['id']}", params={"revision": t["recorded_at"]}).status_code == 409
+    assert fx.ledger_call("DELETE", f"/funds/{m['id']}", params={"revision": m["recorded_at"]}).status_code == 409
+    check(fx.ledger_call("POST", f"/accounts/{fx.account}/manage", json={"action": "restore"}))
+
+    # Missing request_id / revision on funds/checks returns 428
+    assert fx.ledger_call("POST", "/funds", json=dict(
+        account_id=fx.account, currency="CNY", date=str(fx.days[1]), kind="deposit", amount="10")).status_code == 428
+    assert fx.ledger_call("DELETE", f"/funds/{m['id']}").status_code == 428

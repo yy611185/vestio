@@ -1,20 +1,40 @@
 import { CustomSelect, labelOptions } from './select'
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/react'
 import { Performance } from './performance'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ledgerPath, makeClient, type Account, type Auth, type Ledger, type Portfolio, type Product, type Trade } from './api'
+import { ApiError, ledgerPath, makeClient, type Account, type Auth, type Ledger, type Portfolio, type Product, type Trade } from './api'
 import { Form, Maintenance, TradeForm, type TradeSeed } from './forms'
 import { Authentication, Family, Trades, useResource } from './pages'
 import { runValuation } from './valuation'
 import { AlertCenter, useAlerts, Detail, Overview, Status } from './portfolio'
 import { errorText, money, numberText, tradeLabels } from './format'
-import { ImportTrades } from './import-trades'
+import { ImportTrades, type UncertainImport } from './import-trades'
 import { Security } from './security'
-import { MoneyDesk, MaintenanceTools } from './funds'
+import { MoneyDesk, MaintenanceTools, type PendingFundsEntry } from './funds'
 import { AppIcon, BrandMark, type IconName } from './icons'
 import { AnimatedDialog, Segmented, Banner, ConfirmDialog, EASE_EXIT, IconSwap, QuietSkeleton, SpinIcon, SPRING_SWITCH, TRANSITION_ENTER, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
 import './style.css'
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null }
+  static getDerivedStateFromError(error: Error) { return { error } }
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <main className="auth">
+        <section className="panel auth-card">
+          <BrandMark />
+          <h1>页面遇到异常</h1>
+          <p className="muted">{errorText(this.state.error)}</p>
+          <div className="actions">
+            <button type="button" className="primary" onClick={() => window.location.reload()}>刷新页面</button>
+          </div>
+        </section>
+      </main>
+    )
+  }
+}
 
 const tabs = [
   { title: '资产总览', short: '资产', icon: 'overview' },
@@ -165,6 +185,7 @@ function App() {
   const unauthorized = useCallback(() => {
     const currentToken = readAuth()?.access_token
     if (currentToken !== auth?.access_token) return
+    setConfirmLogout(false)
     authenticate(null)
     setNotice('登录已失效，请重新登录。')
   }, [auth?.access_token])
@@ -228,6 +249,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   const [drawer, setDrawer] = useState<Drawer | null>(null)
   const [version, setVersion] = useState(0)
   const [message, setMessage] = useState('')
+  const [messageTone, setMessageTone] = useState<'info' | 'error'>('info')
   const ledgers = useResource<Ledger[]>(client, '/ledgers', version)
   const products = useResource<Product[]>(client, '/products', version)
   const ledger = ledgers.data?.find(l => l.id === ledgerId) ?? ledgers.data?.find(l => l.role === 'owner') ?? ledgers.data?.[0]
@@ -237,12 +259,12 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   const scopedLedgers = family ? ledgers.data ?? [] : ledger ? [ledger] : []
   const accountKey = scopedLedgers.map(l => l.id).join(',')
   const [accountState, setAccountState] = useState<{ key: string; version: number; rows?: Account[]; error?: string }>()
-  const currentAccounts = accountState?.key === accountKey && accountState.version === version ? accountState : undefined
+  const currentAccounts = accountState?.key === accountKey ? accountState : undefined
   useEffect(() => {
     const controller = new AbortController()
     Promise.all(accountKey.split(',').filter(Boolean).map(id => client.request<Account[]>(ledgerPath(Number(id)) + '/accounts', 'GET', undefined, controller.signal))).then(groups => {
       if (!controller.signal.aborted) setAccountState({ key: accountKey, version, rows: groups.flat() })
-    }).catch(error => { if (!controller.signal.aborted) setAccountState({ key: accountKey, version, error: errorText(error) }) })
+    }).catch(error => { if (!controller.signal.aborted) setAccountState(prev => ({ key: accountKey, version, rows: prev?.key === accountKey ? prev.rows : undefined, error: errorText(error) })) })
     return () => controller.abort()
   }, [client, accountKey, version])
   const accounts = currentAccounts?.rows ?? []
@@ -271,10 +293,12 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
     try {
       const job = await runValuation(client, path, controller.signal)
       controller.signal.throwIfAborted()
+      setMessageTone(job.status === 'failed' ? 'error' : 'info')
       setMessage(job.message)
       if (job.status === 'completed') setValuationPending(true)
     } catch (error) {
       if (activeJob.current === controller) {
+        setMessageTone('error')
         setMessage(controller.signal.aborted ? '等待估值超时，可稍后再次点击查看进度' : errorText(error))
       }
     } finally {
@@ -296,12 +320,59 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   const [committing, setCommitting] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [pending, setPending] = useState<Creation | 'close' | null>(null)
+  const [uncertainImports, setUncertainImports] = useState<Record<string, UncertainImport>>({})
+  const [pendingFunds, setPendingFunds] = useState<Record<string, PendingFundsEntry>>({})
+  const currentPathRef = useRef(path)
+  currentPathRef.current = path
+  const currentUncertainImport = path ? uncertainImports[path] : undefined
+  async function submitFundsForPath(originPath: string, entry: PendingFundsEntry) {
+    setPendingFunds(prev => ({ ...prev, [originPath]: { ...entry, inFlight: true, error: '' } }))
+    try {
+      await client.request(originPath + (entry.mode === 'checks' ? '/checks' : '/funds') + '?request_id=' + entry.requestId, 'POST', entry.body)
+      setPendingFunds(prev => {
+        if (prev[originPath]?.requestId !== entry.requestId) return prev
+        const copy = { ...prev }
+        delete copy[originPath]
+        return copy
+      })
+      setVersion(v => v + 1)
+      if (currentPathRef.current === originPath) {
+        setMessageTone('info')
+        setMessage(entry.mode === 'checks' ? '对账结果已保存' : '资金流水已保存')
+      }
+    } catch (e) {
+      const definitive = e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429
+      if (definitive) {
+        setPendingFunds(prev => {
+          if (prev[originPath]?.requestId !== entry.requestId) return prev
+          const copy = { ...prev }
+          delete copy[originPath]
+          return copy
+        })
+        throw e
+      }
+      setPendingFunds(prev => {
+        if (prev[originPath]?.requestId !== entry.requestId) return prev
+        return {
+          ...prev,
+          [originPath]: {
+            ...entry,
+            inFlight: false,
+            error: errorText(e) + '。结果未确认，已锁定原请求编号与内容。请直接点击「重试原请求」；若放弃，请先核对下方流水避免重复入账。',
+          },
+        }
+      })
+    }
+  }
+  const lastActionDrawer = useRef<Drawer | null>(null)
+  if (drawer && drawer.type !== 'alerts') lastActionDrawer.current = drawer
   const openImport = () => changeAction('import')
   const forceClose = () => { setDirty(false); setPending(null); setDrawer(null) }
   function changeAction(next: Creation | 'close', discard = false) {
     if (committing || next === drawer?.type) return
     if (next !== 'close' && ((!owner && next !== 'ledger') || (next === 'trade' && !canRecord))) return
-    if (dirty && !discard) {
+    const leavingUncertainImport = drawer?.type === 'import' && Boolean(currentUncertainImport)
+    if ((dirty || leavingUncertainImport) && !discard) {
       setPending(next)
       return false
     }
@@ -311,14 +382,14 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
     setDrawer(next === 'trade' ? { type: next, seed: {} } : { type: next })
   }
   useEffect(() => {
-    if (!message) return
+    if (!message || messageTone === 'error') return
     const timer = window.setTimeout(() => setMessage(''), 6000)
     return () => window.clearTimeout(timer)
-  }, [message])
+  }, [message, messageTone])
   function selectLedger(id: number | 'family') {
-    setTransitionKind('ledger'); setLedgerId(id); setProductId(null); setMessage(''); forceClose(); window.scrollTo(0, 0)
+    setTransitionKind('ledger'); setLedgerId(id); setProductId(null); setMessage(''); setMessageTone('info'); forceClose(); window.scrollTo(0, 0)
   }
-  const done = (status: string) => { setValuationPending(false); forceClose(); setVersion(v => v + 1); setMessage(status) }
+  const done = (status: string) => { setValuationPending(false); forceClose(); setVersion(v => v + 1); setMessageTone('info'); setMessage(status) }
   const go = (next: View, closed = false) => {
     setTransitionKind('tab')
     setViewDir(tabs.findIndex(tab => tab.icon === next) >= current ? 1 : -1)
@@ -382,7 +453,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   const privacyButton = <button type="button" className="icon-btn" title={privacyTitle} aria-label={privacyTitle}
     aria-pressed={hidden} onClick={toggleHidden}>
     <IconSwap name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
-    <span>{isMobile ? privacyTitle : privacyTitle.slice(0, 2)}</span>
+    <span>{privacyTitle.slice(0, 2)}</span>
   </button>
   const alertButton = <button type="button" className="icon-btn" onClick={() => setDrawer({ type: 'alerts' })} title="提示中心">
     <AppIcon name="bell" tier="sm" />
@@ -464,7 +535,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
         </div>
         <AnimatePresence initial={false}>
           {readonly && <Banner key="readonly-banner" tone="info">{family ? '家庭总览 · 汇总本人及获授权的账本，当前为只读视角。' : '家人账本 · 你拥有只读查看权限。'}</Banner>}
-          {message && <Banner key="status-banner" tone="info" role="status" onDismiss={() => setMessage('')}>{message}</Banner>}
+          {message && <Banner key="status-banner" tone={messageTone} role={messageTone === 'error' ? 'alert' : 'status'} onDismiss={() => setMessage('')}>{message}</Banner>}
           {error && <Banner key="error-banner" tone="error" role="alert">{error} <button type="button" onClick={() => setVersion(v => v + 1)}>刷新</button></Banner>}
         </AnimatePresence>
         {!report.data && !error && <QuietSkeleton label="正在加载账本…" lines={2} />}
@@ -535,8 +606,22 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
           {view === 'history' && accountReady && ledgers.data && <Trades report={report.data} open={openProduct} initialClosed={historyClosed} key={context + ':' + String(historyClosed)} client={client} ledgers={scopedLedgers} accounts={accounts}
             products={products.data ?? []} owner={canRecord} hidden={hidden} version={version}
             onRecord={canRecord ? () => record() : undefined} onImport={owner ? openImport : undefined}
+            onRefresh={() => setVersion(v => v + 1)}
             edit={trade => { setDirty(false); setDrawer({ type: 'trade', seed: { trade } }) }} remove={trade => { setDirty(false); setDrawer({ type: 'delete', trade }) }} />}
-          {view === 'funds' && <MoneyDesk key={context} {...{ client, path, accounts, owner, hidden, version, done }} products={products.data ?? []} />}
+          {view === 'funds' && <MoneyDesk key={context} {...{ client, path, accounts, owner, hidden, version, done }}
+            products={products.data ?? []}
+            onRefresh={() => setVersion(v => v + 1)}
+            onRevoked={msg => { setVersion(v => v + 1); setMessageTone('info'); setMessage(msg) }}
+            pendingEntry={path ? pendingFunds[path] : undefined}
+            onSubmitPending={entry => submitFundsForPath(path, entry)}
+            onDiscardPending={() => {
+              if (!path) return
+              setPendingFunds(prev => {
+                const copy = { ...prev }
+                delete copy[path]
+                return copy
+              })
+            }} />}
           {view === 'settings' && <section className="preferences">
             <nav aria-label="设置分类">{groups.map(([title, description, icon], i) => {
               const active = group === i
@@ -593,13 +678,28 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
         onValuate={owner ? () => { forceClose(); void startValuation() } : undefined} valuing={busy} /> :
         <p>{report.error ?? '正在加载估值提示…'}</p>}
     </AnimatedDialog>
+    {(() => {
+      const renderedDrawer = drawer && drawer.type !== 'alerts' ? drawer : lastActionDrawer.current
+      const renderedHub = Boolean(renderedDrawer && ['import', 'account', 'product', 'ledger'].includes(renderedDrawer.type)) || Boolean(renderedDrawer?.type === 'trade' && !renderedDrawer.seed.trade)
+      const renderedTitle = renderedHub ? '新建中心' : renderedDrawer?.type === 'delete' ? '删除交易' : '更正交易'
+      return (
     <AnimatedDialog open={actionDrawerOpen} locked={committing} hubTabs={hubTabs}
-      title={hub ? '新建中心' : drawer?.type === 'delete' ? '删除交易' : '更正交易'} close={() => changeAction('close')}>
-      {drawer?.type === 'import' && <ImportTrades ledgerName={ledger?.name} onDirty={setDirty} client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting} />}
-      {drawer?.type === 'trade' && report.data && <TradeForm client={client} path={path} accounts={accounts.filter(a => !a.archived)} products={products.data ?? []} seed={drawer.seed} report={report.data} hidden={hidden}
-        onBusy={setCommitting} onDirty={setDirty} onDone={() => done(drawer.seed.trade ? '交易已更正' : '交易已保存')} />}
-      {drawer?.type === 'delete' && (() => {
-        const t = drawer.trade
+      title={renderedTitle} close={() => changeAction('close')}>
+      {renderedDrawer?.type === 'import' && <ImportTrades ledgerName={ledger?.name} onDirty={setDirty} client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting}
+        uncertainBatch={currentUncertainImport}
+        onUncertainChange={batch => {
+          if (!path) return
+          setUncertainImports(prev => {
+            const copy = { ...prev }
+            if (batch) copy[path] = batch
+            else delete copy[path]
+            return copy
+          })
+        }} />}
+      {renderedDrawer?.type === 'trade' && report.data && <TradeForm client={client} path={path} accounts={accounts.filter(a => !a.archived)} products={products.data ?? []} seed={renderedDrawer.seed} report={report.data} hidden={hidden}
+        onBusy={setCommitting} onDirty={setDirty} onDone={() => done(renderedDrawer.seed.trade ? '交易已更正' : '交易已保存')} />}
+      {renderedDrawer?.type === 'delete' && (() => {
+        const t = renderedDrawer.trade
         const p = products.data?.find(item => item.id === t.product_id)
         const a = accounts.find(item => item.id === t.account_id)
         return <Form onBusy={setCommitting} label="确认删除" variant="danger" onSave={async () => {
@@ -616,24 +716,30 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
           <p className="muted">删除后不可撤销，系统将从 {t.date} 起自动重算该账户此标的的成本批次、盈亏与每日快照。</p>
         </Form>
       })()}
-      {(drawer?.type === 'account' || drawer?.type === 'product' || drawer?.type === 'ledger') &&
-        <Maintenance key={drawer.type} client={client} path={path} mode={drawer.type} accounts={accounts}
-          products={drawer.type === 'product' ? ledgerProducts() : []} ledgers={ledgers.data ?? []}
+      {(renderedDrawer?.type === 'account' || renderedDrawer?.type === 'product' || renderedDrawer?.type === 'ledger') &&
+        <Maintenance key={renderedDrawer.type} client={client} path={path} mode={renderedDrawer.type} accounts={accounts}
+          products={renderedDrawer.type === 'product' ? ledgerProducts() : []} ledgers={ledgers.data ?? []}
           onRegistered={id => setRegistered(prev => ({ ...prev, [path]: [...(prev[path] ?? []), id] }))}
           onBusy={setCommitting} onDirty={setDirty} onDone={id => {
             if (id !== undefined) selectLedger(id)
-            done(drawer.type === 'ledger' ? '账本已创建' : drawer.type === 'account' ? '账户已创建' : '标的已登记')
+            done(renderedDrawer.type === 'ledger' ? '账本已创建' : renderedDrawer.type === 'account' ? '账户已创建' : '标的已登记')
           }} />}
     </AnimatedDialog>
+      )
+    })()}
     <ConfirmDialog
       open={pending !== null}
-      title="放弃未保存的编辑？"
-      message="当前表单中还有已填写但未保存的内容，放弃后将丢失。"
-      confirmLabel={pending === 'close' ? '放弃并关闭' : '放弃并切换'}
+      title={drawer?.type === 'import' && currentUncertainImport ? '暂离待确认导入批次？' : '放弃未保存的编辑？'}
+      message={drawer?.type === 'import' && currentUncertainImport
+        ? '当前批量导入尚未收到服务器确认。暂离后可先去核对交易历史，再次打开「批量导入」仍将保留原批次与选项供安全重试。'
+        : '当前表单中还有已填写但未保存的内容，放弃后将丢失。'}
+      confirmLabel={drawer?.type === 'import' && currentUncertainImport
+        ? (pending === 'close' ? '暂离并去核对' : '暂离并切换')
+        : (pending === 'close' ? '放弃并关闭' : '放弃并切换')}
       onCancel={() => setPending(null)}
       onConfirm={() => { if (pending) changeAction(pending, true) }}
     />
   </div>
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<ErrorBoundary><App /></ErrorBoundary>)

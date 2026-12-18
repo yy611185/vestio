@@ -6,12 +6,12 @@ import { useState, type ReactNode } from 'react'
 import { ledgerPath, query } from './api'
 import { useTrades } from './use-trades'
 import type { Account, AccountPosition, Amount, AssetKind, Client, Portfolio, Position, Quote, Trade } from './api'
-import { assetLabels, costLabels, Exact, money, numberText, sessionLabels, sign, sourceLabel, statusLabels, tradeLabels } from './format'
+import { assetLabels, costLabels, Exact, localTimestamp, money, numberText, sessionLabels, sign, sourceLabel, statusLabels, tradeLabels } from './format'
 import { AppIcon } from './icons'
 import { Banner, Collapsible, EASE_EXIT, IconSwap, MaskedValue, PillStrip, Segmented, SpinIcon, TRANSITION_ENTER, TRANSITION_SWITCH } from './motion-primitives'
 
 export function Pnl({ value, hidden, currency }: { value: Amount; hidden: boolean; currency?: string }) {
-  const direction = hidden ? 0 : sign(value)
+  const direction = hidden ? 0 : sign(value, 2)
   return <span className={direction > 0 ? 'gain' : direction < 0 ? 'loss' : ''}>{money(value, hidden, currency, true)}</span>
 }
 export function Metrics({ items }: { items: [string, ReactNode][] }) {
@@ -582,9 +582,12 @@ export function Overview({ report, hidden, toggleHidden, history, open, update, 
                   </div>
                   <div className="holding-card-badges">
                     {p.kind === 'money' && update ? (
-                      <button type="button" className="pill-action" onClick={e => { e.stopPropagation(); update(p.product_id, rows.length === 1 ? rows[0].account_id : undefined) }}>
-                        更新余额
-                      </button>
+                      <>
+                        {pending ? <Status quote={pending} /> : stale && <Status quote={stale} />}
+                        <button type="button" className="pill-action" onClick={e => { e.stopPropagation(); update(p.product_id, rows.length === 1 ? rows[0].account_id : undefined) }}>
+                          更新余额
+                        </button>
+                      </>
                     ) : (
                       <>
                         {pending ? <Status quote={pending} /> : stale && <Status quote={stale} />}
@@ -634,9 +637,9 @@ function Provenance({ title, quote, hidden, moneyCurrency, precision = 4, annual
     ['当前采用值', moneyCurrency ? money(quote.value, hidden, moneyCurrency, false, precision) : numberText(quote.value, hidden, precision)],
     ['来源', sourceLabel(quote)],
     ['业务日期', quote.business_date ?? '待更新'],
-    ...(quote.as_of ? [['行情时间', quote.as_of] as [string, ReactNode]] : []),
+    ...(quote.as_of ? [['行情时间', localTimestamp(quote.as_of)] as [string, ReactNode]] : []),
     ...(quote.session ? [['交易时段', sessionLabels[quote.session] ?? quote.session] as [string, ReactNode]] : []),
-    ['服务端获取时间', quote.fetched_at ?? '待获取'],
+    ['服务端获取时间', quote.fetched_at ? localTimestamp(quote.fetched_at) : '待获取'],
     ...(annualized ? [['七日年化', quote.annualized == null ? '—' : numberText(quote.annualized, hidden, 4) + '%'] as [string, ReactNode]] : []),
   ]
   return <section className="subpanel">
@@ -698,9 +701,13 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
         <Metrics items={balanceItems(p)} />
         {closed && p !== closed && <><h3>已清仓账户</h3><Metrics items={balanceItems(closed)} /></>}
       </section>
-      {!hidden && p.kind !== 'money' && <ProductChart key={scopePath + ':' + p.product_id}
-        client={client} version={version} path={scopePath + '/products/' + p.product_id + '/chart'}
-        digits={priceDigits(p.kind)} ledgerNames={showLedger ? ledgerNames : undefined} />}
+      {p.kind !== 'money' && (hidden ? (
+        <section className="panel"><p className="muted">隐私模式已隐藏标的走势图，关闭隐藏金额后可查看完整曲线。</p></section>
+      ) : (
+        <ProductChart key={scopePath + ':' + p.product_id}
+          client={client} version={version} path={scopePath + '/products/' + p.product_id + '/chart'}
+          digits={priceDigits(p.kind)} ledgerNames={showLedger ? ledgerNames : undefined} />
+      ))}
       <InvestmentHistory key={p.product_id} position={{ ...p, accounts }} client={client} version={version} hidden={hidden} ledgerNames={ledgerNames} showLedger={showLedger} />
       <h2>跨账户核对</h2>
       {accounts.map(a => <section className="panel" key={a.account_id}>
@@ -755,8 +762,8 @@ function tradeMetrics(t: Trade, hidden: boolean): [string, ReactNode][] {
     if (t.currency !== 'CNY') {
       fields.push([t.currency + '/CNY', <>{numberText(t.fx_rate, hidden, 4)} <Status quote={t.business_fx} /></>])
       fields.push(['人民币折算', money(t.cash_cny, hidden)])
-      if (t.kind === 'sell') fields.push(['人民币已实现盈亏', money(t.realized_cny, hidden, 'CNY', true)])
     }
+    if (t.kind === 'sell') fields.push(['人民币已实现盈亏', <Pnl value={t.realized_cny} hidden={hidden} />])
   }
   return fields
 }

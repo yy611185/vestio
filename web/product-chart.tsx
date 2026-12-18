@@ -829,10 +829,10 @@ function Series({ chart, points, digits, only }: { chart: Chart; points: Point[]
         </div>
 
         <div className="pc-legend">
-          <span><i className="pc-key buy">B</i>买入 / 期初 / 再投 / 转入</span>
-          <span><i className="pc-key sell">S</i>卖出 / 转出</span>
-          <span><i className="pc-key div">D</i>分红</span>
-          <span><i className="pc-key split">×</i>拆股</span>
+          <span><i className="pc-badge-sample buy">B</i>买入 / 期初 / 再投 / 转入</span>
+          <span><i className="pc-badge-sample sell">S</i>卖出 / 转出</span>
+          <span><i className="pc-badge-sample div">D</i>分红</span>
+          <span><i className="pc-badge-sample split">×</i>拆股</span>
         </div>
       </>}
 
@@ -840,8 +840,8 @@ function Series({ chart, points, digits, only }: { chart: Chart; points: Point[]
       {p.events.map(e => {
         const badge = eventBadgeKind(e.kind)
         const cls = badge === 'B' ? 'buy' : badge === 'S' ? 'sell' : badge === 'D' ? 'div' : 'split'
-        return <div className="pc-event" key={e.trade_id}>
-          <i className={'pc-key ' + cls}>{badge}</i>
+        return <div className="pc-event-chip" key={e.trade_id}>
+          <i className={'pc-badge-sample ' + cls}>{badge}</i>
           <span>
             {chart.accounts.length > 1 && <small>{e.account_name} · </small>}
             <strong>{labels[e.kind]}</strong>

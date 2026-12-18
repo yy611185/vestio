@@ -1,5 +1,5 @@
 import { AnimatePresence } from 'motion/react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { AppReleases, Client } from './api'
 import { Form, Input, field } from './forms'
 import { useResource } from './pages'
@@ -9,7 +9,10 @@ import { Banner, Collapsible, ConfirmDialog, SpinIcon } from './motion-primitive
 interface Device { id: string; device: string; created_at: string; current: boolean }
 interface Event { id: number; action: string; created_at: string; user_id: number; details: Record<string, string | number> }
 interface Health { schema_version: number; services: Record<string, { ok: boolean; last_success: string | null }> }
-const time = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false })
+const time = (s: string) => {
+  const value = new Date(s)
+  return Number.isNaN(value.getTime()) ? '—' : value.toLocaleString('zh-CN', { hour12: false })
+}
 const actions: Record<string, string> = {
   'ledger.manage': '账本维护', 'account.manage': '账户维护', 'movement.create': '记录资金变动',
   'movement.delete': '撤销资金变动', 'check.create': '完成对账', 'export.funds': '导出资金与对账',
@@ -42,6 +45,7 @@ export function Security({ group, client, path, signOut }: {
 }) {
   const [version, refresh] = useState(0)
   const [message, setMessage] = useState('')
+  const [messageTone, setMessageTone] = useState<'info' | 'error'>('info')
   const [busy, setBusy] = useState(false)
   const [newPass, setNewPass] = useState('')
   const [repeatPass, setRepeatPass] = useState('')
@@ -50,6 +54,8 @@ export function Security({ group, client, path, signOut }: {
   const releases = useResource<AppReleases>(client, group === 5 ? '/app/releases' : null, version)
   const health = useResource<Health>(client, group === 5 ? '/status' : null, version)
   const checks = passwordChecks(newPass)
+  const refreshing = Boolean(sessions.loading || releases.loading || health.loading)
+  useEffect(() => { setMessage('') }, [group])
 
   async function executeRemove(target: { url: string; all: boolean }) {
     if (busy) return
@@ -58,10 +64,12 @@ export function Security({ group, client, path, signOut }: {
       await client.request(target.url, 'DELETE')
       if (target.all) return signOut('已注销所有设备，请重新登录。')
       setConfirmRemove(null)
+      setMessageTone('info')
       setMessage('已注销该设备')
       refresh(v => v + 1)
     } catch (e) {
       setConfirmRemove(null)
+      setMessageTone('error')
       setMessage(errorText(e))
     } finally {
       setBusy(false)
@@ -70,13 +78,13 @@ export function Security({ group, client, path, signOut }: {
 
   return <section className="security">
     {group !== 4 && <div className="actions">
-      <button type="button" className="icon-btn" disabled={busy} onClick={() => { refresh(v => v + 1); setMessage('已刷新最新状态') }}>
-        <SpinIcon trigger={version} tier="sm" />
-        <span>刷新状态</span>
+      <button type="button" className="icon-btn" disabled={busy || refreshing} onClick={() => { setMessage(''); refresh(v => v + 1) }}>
+        <SpinIcon trigger={version} spinning={refreshing} tier="sm" />
+        <span>{refreshing ? '刷新中…' : '刷新状态'}</span>
       </button>
     </div>}
     <AnimatePresence initial={false}>
-      {message && <Banner key="sec-msg" tone="info" role="status" onDismiss={() => setMessage('')}>{message}</Banner>}
+      {message && <Banner key="sec-msg" tone={messageTone} role={messageTone === 'error' ? 'alert' : 'status'} onDismiss={() => setMessage('')}>{message}</Banner>}
     </AnimatePresence>
     {group === 1 && <><Collapsible title="修改密码">
       <Form label="修改密码并注销全部设备" onSave={async data => {
@@ -94,11 +102,11 @@ export function Security({ group, client, path, signOut }: {
           <span className={checks.digit ? 'ok' : ''}>{checks.digit ? '✓' : '·'} 含数字</span>
         </div>
         <Input label="确认新密码" type="password" name="repeat" required value={repeatPass} onChange={e => setRepeatPass(e.target.value)} autoComplete="new-password" />
-        {repeatPass && repeatPass !== newPass && <small className="error">两次输入的新密码不一致</small>}
+        {repeatPass && repeatPass.trim() !== newPass.trim() && <small className="error">两次输入的新密码不一致</small>}
       </Form>
     </Collapsible>
     <Collapsible title={`登录设备（${sessions.data?.length ?? '…'}）`}>
-      {sessions.error}
+      {sessions.error && <small className="error" role="alert">{sessions.error}</small>}
       {sessions.data?.map(d => <div key={d.id} className="activity">
         <strong>{d.current ? '当前设备' : '其他会话'} · {time(d.created_at)}</strong><small>{d.device}</small>
         {!d.current && <button type="button" disabled={busy} onClick={() => setConfirmRemove({
@@ -115,7 +123,7 @@ export function Security({ group, client, path, signOut }: {
       <Activity client={client} path={path} version={version} />
     </>}
     {group === 5 && <Collapsible defaultOpen title="服务运行状态">
-      {health.error || <small>数据库版本 {health.data?.schema_version} · 显示定时估值、备份与恢复演练的最近成功时间</small>}
+      {health.error ? <small className="error" role="alert">{health.error}</small> : <small>{health.data ? `数据库版本 ${health.data.schema_version} · ` : ''}显示定时估值、备份与恢复演练的最近成功时间</small>}
       {Object.entries(health.data?.services ?? {}).map(([key, status]) => <div className="activity" key={key}>
         <strong>{services[key]} · {status.ok ? '正常' : status.last_success ? '已超时' : '未收到记录'}</strong>
         {status.last_success && <small>{time(status.last_success)}</small>}
@@ -123,7 +131,7 @@ export function Security({ group, client, path, signOut }: {
     </Collapsible>}
     {group === 5 && <Collapsible title="版本与更新记录">
       <strong>当前 Web 版本 {import.meta.env.VITE_APP_VERSION || 'dev'}</strong>
-      {releases.error || (releases.data ? <>
+      {releases.error ? <small className="error" role="alert">{releases.error}</small> : (releases.data ? <>
         <small>服务端 {releases.data.server_version} · 云端最新版本 {releases.data.latest?.version ?? '暂无发布'}</small>
         {releases.data.history.map(item => <div className="activity" key={item.version}>
           <strong>{item.version} · {time(item.released_at)}</strong>

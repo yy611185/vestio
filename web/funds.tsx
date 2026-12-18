@@ -2,7 +2,7 @@ import { CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion, useReducedMotion, usePresenceData } from 'motion/react'
 import { useState } from 'react'
 import { type Account, type Client, type Ledger, type Product, type Quote, ledgerPath, query } from './api'
-import { Exact, money, normalizeDecimal, numberText, today, errorText, exactPattern } from './format'
+import { Exact, localTimestamp, money, newRequestId, normalizeDecimal, numberText, today, errorText, exactPattern } from './format'
 import { Input, Form, field } from './forms'
 import { useResource } from './pages'
 import { Status } from './portfolio'
@@ -25,11 +25,36 @@ const accountLabel = (a: Account) => a.platform + ' · ' + a.name + (a.archived 
 const accountOptions = (rows: Account[]) => rows.map(a => ({ value: String(a.id), label: accountLabel(a) }))
 const validDecimal = new RegExp('^' + exactPattern + '$')
 
-function EntryForm({ client, path, accounts, products, hidden: masked, done, check }: Props & {
-  path: string; products: Product[]; hidden: boolean; check: boolean
+function formatExchangeRate(fromCurrency: string, toCurrency: string | undefined, paidRaw: string, gotRaw: string | undefined, hidden: boolean) {
+  if (!toCurrency || !gotRaw) return null
+  if (hidden) return '****'
+  const paid = new Exact(paidRaw)
+  const got = new Exact(gotRaw)
+  if (!paid.gt(0) || !got.gt(0)) return null
+  return fromCurrency === 'CNY'
+    ? `1 ${toCurrency} ≈ ${paid.div(got).toFixed(4)} CNY`
+    : `1 ${fromCurrency} ≈ ${got.div(paid).toFixed(4)} ${toCurrency}`
+}
+
+export type PendingFundsEntry = {
+  mode: 'funds' | 'checks'
+  requestId: string
+  body: Record<string, unknown>
+  date: string
+  label: string
+  value: string
+  currency: string
+  isQuantity: boolean
+  isStock: boolean
+  inFlight: boolean
+  error: string
+}
+
+function EntryForm({ accounts, products, hidden: masked, check, requestId, onSubmitEntry }: {
+  accounts: Account[]; products: Product[]; hidden: boolean; check: boolean; requestId: string
+  onSubmitEntry: (entry: PendingFundsEntry) => Promise<void>
 }) {
   const hidden = Boolean(usePresenceData()) || masked
-  const [id] = useState(() => crypto.randomUUID())
   const [kind, setKind] = useState(check ? 'cash' : 'opening')
   const [account, choose] = useState(String(accounts[0]?.id ?? ''))
   const effectiveAccount = accounts.some(a => String(a.id) === account) ? account : ''
@@ -41,20 +66,14 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
   const custody = kind === 'stock_transfer'
   const needsProduct = custody || (check && !['cash', 'net_assets_cny'].includes(kind))
   const paired = custody || kind === 'transfer'
-  const product = products.find(p => String(p.id) === instrument)
+  const productOptions = products.filter(p => (custody ? p.kind.endsWith('_stock') : !(check && kind === 'quantity' && p.kind === 'money')))
+  const product = productOptions.find(p => String(p.id) === instrument)
   const ccy = needsProduct ? product?.currency : kind === 'net_assets_cny' ? 'CNY' : currency
   const effectiveTargetCurrency = targetCurrency === currency ? currencies.find(c => c !== currency)! : targetCurrency
   const cleanPaid = normalizeDecimal(amountInput)
   const cleanReceived = normalizeDecimal(receivedInput)
-  const exchangeRateText = (() => {
-    if (kind !== 'exchange' || !validDecimal.test(cleanPaid) || !validDecimal.test(cleanReceived)) return null
-    const paid = new Exact(cleanPaid)
-    const got = new Exact(cleanReceived)
-    if (!paid.gt(0) || !got.gt(0)) return null
-    return currency === 'CNY'
-      ? `1 ${effectiveTargetCurrency} ≈ ${paid.div(got).toFixed(4)} CNY`
-      : `1 ${currency} ≈ ${got.div(paid).toFixed(4)} ${effectiveTargetCurrency}`
-  })()
+  const exchangeRateText = kind === 'exchange' && validDecimal.test(cleanPaid) && validDecimal.test(cleanReceived)
+    ? formatExchangeRate(currency, effectiveTargetCurrency, cleanPaid, cleanReceived, false) : null
   const amountField = (name: string, label: string, value: string, onChange: (v: string) => void) => <Input key={kind + name} name={name} label={label}
     type={hidden ? 'password' : 'text'} required inputMode="decimal" placeholder="支持粘贴含逗号数字"
     value={value} onChange={e => onChange(e.target.value)} />
@@ -62,7 +81,7 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
   const needsTwoAccounts = paired && accounts.length < 2
   return <Form label={check ? '计算差额并保存' : '保存流水'} onSave={async data => {
     if (needsTwoAccounts) throw new Error(`至少需要两个未归档的投资账户，才能执行${kinds[kind]}`)
-    if (!effectiveAccount) throw new Error('请选择未归档的投资账户')
+    if (!effectiveAccount) throw new Error('请选择投资账户')
     const body: Record<string, unknown> = { date: field(data,'date'), account_id: Number(effectiveAccount), currency: ccy, note: field(data,'note') }
     body[check ? 'metric' : 'kind'] = kind
     if (needsProduct) body.product_id = Number(instrument)
@@ -75,8 +94,19 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
       }
     }
     if (data.has('target_currency')) body.target_currency = field(data, 'target_currency')
-    await client.request(path + (check ? '/checks' : '/funds') + '?request_id=' + id, 'POST', body)
-    done(check ? '对账结果已保存' : '资金流水已保存')
+    await onSubmitEntry({
+      mode: check ? 'checks' : 'funds',
+      requestId,
+      body,
+      date: String(body.date),
+      label: check ? metrics[kind] : kinds[kind],
+      value: String(body.actual ?? body.quantity ?? body.amount ?? ''),
+      currency: ccy ?? 'CNY',
+      isQuantity: custody || (check && kind === 'quantity'),
+      isStock: custody || Boolean(product?.kind.endsWith('_stock')),
+      inFlight: true,
+      error: '',
+    })
   }}>
     <div className="entry-grid">
       <CustomSelect label={check ? '核对项目' : '变动类型'} value={kind} options={labelOptions(check ? metrics : kinds)}
@@ -87,7 +117,7 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
         {paired && <CustomSelect key={effectiveAccount} label="转入账户" name="target" required
           options={[{ value: '', label: '请选择账户' }, ...accountOptions(accounts.filter(a => String(a.id) !== effectiveAccount))]} />}
         {needsProduct ? <CustomSelect label="标的" value={instrument} onChange={pick} required
-          options={[{ value: '', label: '请选择标的' }, ...products.filter(p => !custody || p.kind.endsWith('_stock'))
+          options={[{ value: '', label: '请选择标的' }, ...productOptions
             .map(p => ({ value: String(p.id), label: p.code + ' · ' + p.name }))]} /> :
           kind !== 'net_assets_cny' && <CustomSelect label={kind === 'exchange' ? '付出币种' : '币种'} value={currency}
             onChange={setCurrency} options={currencyOptions} />}
@@ -109,39 +139,82 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
   </Form>
 }
 
-export function MoneyDesk(props: Props & { path: string; products: Product[]; hidden: boolean }) {
+export function MoneyDesk(props: Props & {
+  path: string; products: Product[]; hidden: boolean; onRefresh?: () => void
+  pendingEntry?: PendingFundsEntry
+  onSubmitPending: (entry: PendingFundsEntry) => Promise<void>
+  onDiscardPending: () => void
+  onRevoked?: (msg: string) => void
+}) {
   const reduced = useReducedMotion()
-  const { client, path, accounts, owner, version, hidden, products, done } = props
+  const { client, path, accounts, owner, version, hidden, products, done, onRefresh, pendingEntry, onSubmitPending, onDiscardPending, onRevoked } = props
   const { data, error } = useResource<Report>(client, path ? path + '/funds' : null, version)
   const [mode, setMode] = useState<'none'|'funds'|'checks'>('none')
+  const [draftIds, setDraftIds] = useState(() => ({ funds: newRequestId(), checks: newRequestId() }))
   const [notice, notify] = useState('')
   const [revoking, setRevoking] = useState<Entry | null>(null)
   const [busy, setBusy] = useState(false)
   const account = (id: number) => { const a = accounts.find(a => a.id === id); return a ? accountLabel(a) : '账户 #' + id }
-  const product = (id?: number) => products.find(p => p.id === id)?.code
-  const finish = (s: string) => { setMode('none'); notify(''); done(s) }
-  if (!data) return error ? <Banner tone="error" role="alert">{error}</Banner> : <QuietSkeleton label="正在读取资金记录…" lines={2} />
+  const productObj = (id?: number) => products.find(p => p.id === id)
+  const product = (id?: number) => productObj(id)?.code
+  const actionsLocked = Boolean(pendingEntry)
+  const toggleMode = (next: 'none'|'funds'|'checks') => {
+    if (actionsLocked) return
+    setMode(m => m === next ? 'none' : next)
+  }
+  const pendingValueText = pendingEntry
+    ? (pendingEntry.isQuantity
+        ? numberText(pendingEntry.value, hidden) + (hidden ? '' : (pendingEntry.isStock ? ' 股' : ' 份'))
+        : money(pendingEntry.value, hidden, pendingEntry.currency))
+    : ''
+  if (!path) return null
+  if (!data) return error ? <Banner tone="error" role="alert">{error} {onRefresh && <button type="button" onClick={onRefresh}>重试</button>}</Banner> : <QuietSkeleton label="正在读取资金记录…" lines={2} />
   return <>
+    {error && <Banner tone="error" role="alert">刷新失败，当前显示为上次加载结果：{error} {onRefresh && <button type="button" onClick={onRefresh}>重试</button>}</Banner>}
     <section className="panel">
       <div className="fund-kpi-grid">
-        <div className="fund-kpi-card"><small>现金合计 · 人民币</small><h2 className="tnum">{money(data.totals.cash_cny, hidden)}</h2></div>
-        <div className="fund-kpi-card"><small>利息减独立费用及税费</small><h2 className="tnum">{money(data.totals.cash_income_cny, hidden)}</h2></div>
+        <div className="fund-kpi-card"><small>现金合计 · 人民币</small><h2 className="tnum">{data.totals.cash_cny == null ? '待估值' : money(data.totals.cash_cny, hidden)}</h2></div>
+        <div className="fund-kpi-card"><small>利息减独立费用及税费</small><h2 className="tnum">{data.totals.cash_income_cny == null ? '待估值' : money(data.totals.cash_income_cny, hidden)}</h2></div>
       </div>
       {data.balances.map(b => <div className="fund-line" key={b.account_id+b.currency}>
         <div>{account(b.account_id)}<small>自 {b.start} 起 · {b.currency} <Status quote={b.fx} /></small></div>
-        <div>{money(b.amount,hidden,b.currency)}<small>折合 {money(b.amount_cny,hidden)}</small></div>
+        <div>{money(b.amount,hidden,b.currency)}<small>折合 {b.amount_cny == null ? '待估值' : money(b.amount_cny,hidden)}</small></div>
       </div>)}
       {!!data.balances.length && <small>总盈亏包含利息并扣除独立费用和税费，未计入现金汇兑损益。</small>}
       {!data.balances.length && <p className="muted">尚未启用现金统计。按账户和币种录入期初现金或首笔资金变动后，系统会自动结算当日及之后的买卖与现金分红。</p>}
-      {owner && <div className="actions">
-        <button type="button" className={mode === 'funds' ? undefined : 'primary'} aria-pressed={mode === 'funds'}
-          onClick={() => setMode(m => m === 'funds' ? 'none' : 'funds')}>记录资金或转仓</button>
-        <button type="button" aria-pressed={mode === 'checks'}
-          onClick={() => setMode(m => m === 'checks' ? 'none' : 'checks')}>新建对账</button>
-        {mode !== 'none' && <button type="button" onClick={() => setMode('none')}>收起</button>}
-      </div>}
+      <div className="actions">
+        {owner && <>
+          <button type="button" className={mode === 'funds' ? undefined : 'primary'} aria-pressed={mode === 'funds'}
+            disabled={actionsLocked} onClick={() => toggleMode('funds')}>记录资金或转仓</button>
+          <button type="button" aria-pressed={mode === 'checks'}
+            disabled={actionsLocked} onClick={() => toggleMode('checks')}>新建对账</button>
+          {mode !== 'none' && !pendingEntry && <button type="button" onClick={() => toggleMode('none')}>收起</button>}
+        </>}
+        {onRefresh && <button type="button" disabled={busy || Boolean(pendingEntry?.inFlight)} onClick={onRefresh}>刷新</button>}
+      </div>
+      {owner && pendingEntry && (
+        <section className="subpanel" style={{ display: 'grid', gap: 10 }}>
+          {pendingEntry.inFlight ? (
+            <Banner tone="info" role="status">正在提交原请求，请稍候…</Banner>
+          ) : (
+            <Banner tone="warn" role="alert">{pendingEntry.error}</Banner>
+          )}
+          <small>待确认请求：{pendingEntry.date} · {pendingEntry.label} · {pendingValueText}</small>
+          {!pendingEntry.inFlight && <div className="actions">
+            <button type="button" className="primary" onClick={() => { void onSubmitPending(pendingEntry).catch(e => notify(errorText(e))) }}>重试原请求</button>
+            <button type="button" onClick={() => {
+              const modeKey = pendingEntry.mode
+              onDiscardPending()
+              setMode('none')
+              setDraftIds(prev => ({ ...prev, [modeKey]: newRequestId() }))
+              notify('已放弃原待确认请求，请先核对下方流水后再决定是否重新录入。')
+            }}>已核对流水，放弃原请求</button>
+          </div>}
+        </section>
+      )}
       <AnimatePresence custom={hidden} mode="wait" initial={false}>
-        {owner && mode !== 'none' && (
+        {/* Keep the submitting form mounted so a delayed rejection preserves fields and feedback. */}
+        {owner && mode !== 'none' && (!pendingEntry || (pendingEntry.inFlight && pendingEntry.requestId === draftIds[mode])) && (
           <motion.div
             key={mode}
             initial={reduced ? false : { height: 0, opacity: 0 }}
@@ -149,7 +222,20 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
             exit={reduced ? { opacity: 0, transition: { duration: 0 } } : { height: 0, opacity: 0, transition: TRANSITION_EXIT }}
             style={{ overflow: 'hidden' }}
           >
-            <EntryForm {...props} accounts={accounts.filter(a => !a.archived)} check={mode === 'checks'} done={finish} />
+            <EntryForm
+              accounts={mode === 'checks' ? accounts : accounts.filter(a => !a.archived)}
+              products={products}
+              hidden={hidden}
+              check={mode === 'checks'}
+              requestId={draftIds[mode]}
+              onSubmitEntry={async entry => {
+                const modeKey = entry.mode
+                await onSubmitPending(entry)
+                setMode('none')
+                setDraftIds(prev => ({ ...prev, [modeKey]: newRequestId() }))
+                notify('')
+              }}
+            />
           </motion.div>
         )}
       </AnimatePresence>
@@ -161,30 +247,37 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
       <small>对账结果保留核对当时的日末数值。补录或更正流水后，请重新对账。</small>
       {data.checks.length === 0 && <small>暂无对账记录</small>}
       {data.checks.map(r => {
-        const fmt = (v: string) => r.metric === 'quantity' ? numberText(v, hidden) : money(v,hidden,r.currency)
+        const prod = productObj(r.product_id)
+        const unit = prod?.kind.endsWith('_stock') ? ' 股' : ' 份'
+        const fmt = (v: string, signed = false) => r.metric === 'quantity' ? numberText(v, hidden, undefined, '', signed) + (hidden ? '' : unit) : money(v, hidden, r.currency, signed)
         const matched = !hidden && /^-?0(\.0+)?$/.test(r.difference)
-        return <div className="fund-line" key={r.id}><div>{account(r.account_id)}{product(r.product_id) ? ' · ' + product(r.product_id) : ''} · {metrics[r.metric]}
+        return <div className="fund-line" key={r.id}><div>{account(r.account_id)}{prod ? ' · ' + prod.code : ''} · {metrics[r.metric]}
           <small>{r.date} · 系统 {fmt(r.expected)} · 对账单 {fmt(r.actual)} {!hidden && r.note}</small>
           {!!r.sources?.length && (
             <Collapsible title={`估值依据 · ${r.sources.some(q => q.status === 'stale_fallback') ? '含沿用数据' : '当日数据'}`}>
-              {r.sources.map(q => <small key={q.label}>{q.label} · {q.source} · {numberText(q.value,hidden,6)} <Status quote={q} />
-                <br/>所属 {q.as_of ?? q.business_date} · 获取 {q.fetched_at}</small>)}
+              {r.sources.map(q => <small key={q.label}>{q.label} · {q.source || '—'} · {numberText(q.value,hidden,6)} <Status quote={q} />
+                <br/>所属 {localTimestamp(q.as_of ?? q.business_date)} · 获取 {localTimestamp(q.fetched_at)}</small>)}
             </Collapsible>
           )}</div>
           {matched ? <span className="badge info">一致</span>
-            : <strong className={hidden ? '' : 'diff-warn'}>{'差额 ' + (hidden ? '****' : r.difference + (r.metric === 'quantity' ? ' 份' : ' '+r.currency))}</strong>}</div>
+            : <strong className={hidden ? '' : 'diff-warn'}>{'差额 ' + (hidden ? '****' : r.difference + (r.metric === 'quantity' ? unit : ' ' + r.currency))}</strong>}</div>
       })}
     </section>
     <section className="panel"><h2>资金与转仓记录</h2>
       {!data.entries.length && <small>暂无流水</small>}
-      {data.entries.map(r => <div className="fund-line" key={r.origin+r.id}>
-        <div>{kinds[r.kind] ?? auto[r.kind]} · {account(r.account_id)}{r.target_id && ' → ' + account(r.target_id)}
-          <small>{r.date}{product(r.product_id) ? ' · ' + product(r.product_id) : ''} · {r.origin === 'trade' ? '交易联动' : '手工记录'} {!hidden && r.note}</small></div>
-        <div>{r.kind === 'stock_transfer' ? numberText(r.quantity,hidden)+' 股' : money(r.amount,hidden,r.currency)}
-          {r.received && <small>到账 {money(r.received,hidden,r.target_currency)} · 汇率 {numberText(r.rate,hidden,6)}</small>}
-          {owner && r.origin === 'manual' && <button type="button" className="link danger" onClick={() => setRevoking(r)}>撤销</button>}
+      {data.entries.map(r => {
+        const exchText = r.kind === 'exchange' ? formatExchangeRate(r.currency, r.target_currency, r.amount, r.received, hidden) : null
+        const outflowKind = ['withdrawal', 'fee', 'tax'].includes(r.kind)
+        const displayAmount = outflowKind && !r.amount.startsWith('-') ? '-' + r.amount : r.amount
+        return <div className="fund-line" key={r.origin+r.id}>
+          <div>{kinds[r.kind] ?? auto[r.kind]} · {account(r.account_id)}{r.target_id && ' → ' + account(r.target_id)}
+            <small>{r.date}{product(r.product_id) ? ' · ' + product(r.product_id) : ''} · {r.origin === 'trade' ? '交易联动' : '手工记录'} {!hidden && r.note}</small></div>
+          <div>{r.kind === 'stock_transfer' ? numberText(r.quantity,hidden)+' 股' : money(displayAmount,hidden,r.currency)}
+            {r.received && <small>到账 {money(r.received,hidden,r.target_currency)}{exchText ? ' · ' + exchText : ''}</small>}
+            {owner && r.origin === 'manual' && <button type="button" className="link danger" disabled={actionsLocked || busy} onClick={() => setRevoking(r)}>撤销</button>}
+          </div>
         </div>
-      </div>)}
+      })}
     </section>
     <ConfirmDialog
       open={Boolean(revoking)}
@@ -199,7 +292,9 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
         try {
           await client.request(path + '/funds/' + revoking.id + query({ revision: revoking.recorded_at }), 'DELETE')
           setRevoking(null)
-          finish('已撤销流水')
+          notify('')
+          if (onRevoked) onRevoked('已撤销流水')
+          else done('已撤销流水')
         } catch (e) {
           setRevoking(null)
           notify(errorText(e))
@@ -231,7 +326,10 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
     try {
       await client.request(ledgerPath(id)+(book || id !== ledger?.id ? '' : '/accounts/'+source)+'/manage','POST',
         { action, name, target_id: action === 'merge' ? Number(target) : undefined })
-      if (book && ['archive','delete','merge'].includes(action)) selectLedger(action === 'merge' ? Number(target) : others[0].id)
+      if (book && ['archive','delete','merge'].includes(action)) {
+        const nextId = action === 'merge' ? Number(target) : others[0]?.id
+        if (nextId != null) selectLedger(nextId)
+      }
       setSource(''); setTarget(''); notify(''); setPendingAction(null); done('账本与账户已更新')
     } catch(e) { setPendingAction(null); notify(errorText(e)) } finally { lock(false) }
   }

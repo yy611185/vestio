@@ -153,3 +153,23 @@ def test_invalid_products(fx):
         assert fx.call("GET", path + "/products/99999/chart").status_code == 404
         error = check(fx.call("GET", path + f"/products/{p}/chart"), 422)
         assert error["detail"] == "货币基金无净值走势，不支持走势图"
+
+
+def test_split_inherited_after_stock_transfer_single_account_chart(fx):
+    from test_funds import post
+
+    stock = fx.product("us_stock", "AAPL")
+    b = fx.add_account("B")
+    c = fx.add_account("C")
+    fx.quote("US", "AAPL", "price", 0, "100")
+    fx.quote("FX", "USD", "fx", 0, "7")
+    fx.add(stock, "buy", 0, quantity="5", price="100")
+    fx.add(stock, "split", 1, ratio="2")
+    post(fx, "stock_transfer", day=2, product_id=stock, currency="USD", target_id=b, quantity="10")
+    post(fx, "stock_transfer", day=3, product_id=stock, currency="USD", account=b, target_id=c, quantity="4")
+
+    for target_acc in (b, c):
+        chart = check(fx.ledger_call("GET", f"/products/{stock}/chart", params={"account_id": target_acc}))
+        assert chart["product"]["split_adjusted"] is True
+        latest_point = chart["points"][-1]
+        amounts(latest_point, price=50, avg_cost=50, pnl=0)

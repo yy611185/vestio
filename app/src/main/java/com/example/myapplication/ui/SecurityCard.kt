@@ -12,7 +12,7 @@ import kotlinx.coroutines.CancellationException
 internal fun SecurityCard(
     repository: RemoteLedgerRepository,
     operation: LedgerOperation, ready: Boolean, notify: (String) -> Unit,
-    onError: (Exception, (String) -> Unit) -> Unit, onExpired: () -> Unit
+    onError: (Exception, (String) -> Unit) -> Unit, onExpired: (String?) -> Unit
 ) {
     var devices by remember { mutableStateOf<List<LoginDevice>?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -38,7 +38,7 @@ internal fun SecurityCard(
         devices?.let { rows ->
             rows.forEach { d ->
                 Meta((if (d.current) "当前设备" else "其他设备") + " · " +
-                    d.createdAt.take(16).replace('T', ' ') + " UTC · " + d.device)
+                    formatLocalTime(d.createdAt) + " · " + d.device)
                 if (!d.current) LedgerTextButton(enabled = ready, onClick = { confirmDevice = d }) {
                     Text("注销该设备", color = MaterialTheme.colorScheme.error)
                 }
@@ -55,18 +55,19 @@ internal fun SecurityCard(
             var old by remember { mutableStateOf("") }
             var next by remember { mutableStateOf("") }
             var repeat by remember { mutableStateOf("") }
-            val hasLen = next.length in 8..128
-            val hasLower = next.any { it in 'a'..'z' }
-            val hasDigit = next.any { it in '0'..'9' }
-            InputField("当前密码", old, { old = it }, KeyboardType.Password, true)
-            InputField("新密码（8–128 位，含小写字母和数字）", next, { next = it }, KeyboardType.Password, true)
+            val trimmedNext = next.trim()
+            val hasLen = trimmedNext.length in 8..128
+            val hasLower = trimmedNext.any { it in 'a'..'z' }
+            val hasDigit = trimmedNext.any { it in '0'..'9' }
+            PasswordField("当前密码", old, { old = it })
+            PasswordField("新密码（8–128 位，含小写字母和数字）", next, { next = it })
             Meta("${if (hasLen) "✓" else "·"} 至少 8 位   ${if (hasLower) "✓" else "·"} 含小写字母   ${if (hasDigit) "✓" else "·"} 含数字")
-            InputField("确认新密码", repeat, { repeat = it }, KeyboardType.Password, true)
-            if (repeat.isNotEmpty() && repeat != next) Meta("两次输入的新密码不一致", MaterialTheme.colorScheme.error)
-            PrimaryButton(enabled = ready && old.isNotEmpty() && hasLen && hasLower && hasDigit && repeat == next, onClick = {
-                val previous = old
-                val replacement = next
-                operation.run({ repository.changePassword(previous, replacement) }, { onExpired() }, failure)
+            PasswordField("确认新密码", repeat, { repeat = it })
+            if (repeat.isNotEmpty() && repeat.trim() != trimmedNext) Meta("两次输入的新密码不一致", MaterialTheme.colorScheme.error)
+            PrimaryButton(enabled = ready && old.trim().isNotEmpty() && hasLen && hasLower && hasDigit && repeat.trim() == trimmedNext, onClick = {
+                val previous = old.trim()
+                val replacement = trimmedNext
+                operation.run({ repository.changePassword(previous, replacement) }, { onExpired("密码已更新，请使用新密码登录。") }, failure)
             }) { Text("修改密码并注销全部设备") }
         }
     }
@@ -92,7 +93,7 @@ internal fun SecurityCard(
         confirmButton = {
             LedgerTextButton(enabled = ready, onClick = {
                 confirmAll = false
-                operation.run({ repository.endSessions(null) }, { onExpired() }, failure)
+                operation.run({ repository.endSessions(null) }, { onExpired("已注销所有设备，请重新登录。") }, failure)
             }) { Text("确定注销", color = MaterialTheme.colorScheme.error) }
         }, dismissButton = { LedgerTextButton(onClick = { confirmAll = false }) { Text("取消") } }
     )
@@ -100,13 +101,13 @@ internal fun SecurityCard(
 
 @Composable
 internal fun InviteTools(repository: RemoteLedgerRepository, context: LedgerContext, operation: LedgerOperation,
-    ready: Boolean, notify: (String) -> Unit, onError: (Exception, (String) -> Unit) -> Unit) {
+    ready: Boolean, notify: (String) -> Unit, onError: (Exception, (String) -> Unit) -> Unit, refreshTrigger: Int = 0) {
     var invites by remember { mutableStateOf<List<PendingInvite>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var cancelling by remember { mutableStateOf<PendingInvite?>(null) }
     val failure: (Exception) -> Unit = { onError(it, notify) }
-    LaunchedEffect(repository, context.ledgerId, refreshTick) {
+    LaunchedEffect(repository, context.ledgerId, refreshTick, refreshTrigger) {
         loadError = null
         invites = null
         try { invites = ledgerIo { repository.pendingInvites(context) } }
@@ -120,7 +121,7 @@ internal fun InviteTools(repository: RemoteLedgerRepository, context: LedgerCont
         invites?.let { entries ->
             if (entries.isEmpty()) Meta("暂无有效邀请")
             entries.forEach { item ->
-                Meta(item.expires.take(16).replace('T', ' ') + " UTC 到期")
+                Meta(formatLocalTime(item.expires) + " 到期")
                 LedgerTextButton(enabled = ready, onClick = { cancelling = item }) {
                     Text("撤销邀请", color = MaterialTheme.colorScheme.error)
                 }

@@ -120,7 +120,7 @@ def replay(db, product, trades, day, live=False, *, rates=None, on_oversell=None
         return next(calculate(db, product, trades, [day], live, rates, on_oversell))
 
 
-def calculate(db, product, trades, days, live, rates, on_oversell, prices=None):
+def calculate(db, product, trades, days, live, rates, on_oversell, prices=None, splits_out=None):
     lots = []
     realized = realized_cny = dividends = dividends_cny = balance = income = ZERO
     last_money = None
@@ -224,6 +224,8 @@ def calculate(db, product, trades, days, live, rates, on_oversell, prices=None):
         value_cny = convert(value, rate["value"]) if value is not None else None
         unrealized = value - cost if value is not None else None
         unrealized_cny = value_cny - cost_cny if value_cny is not None and cost_cny is not None else None
+        if splits_out is not None:
+            splits_out[:] = splits
         yield dict(quantity=quantity, cost=cost, cost_cny=cost_cny, market_value=value,
                     market_value_cny=value_cny, realized=realized, realized_cny=realized_cny,
                     unrealized=unrealized, unrealized_cny=unrealized_cny, dividends=dividends,

@@ -10,7 +10,8 @@ import kotlinx.coroutines.CancellationException
 @Composable
 internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List<LedgerContext>,
     accounts: List<Account>, operation: LedgerOperation, ready: Boolean, notify: (String) -> Unit,
-    onError: (Exception, (String) -> Unit) -> Unit, changed: () -> Unit) {
+    onError: (Exception, (String) -> Unit) -> Unit, changed: () -> Unit,
+    onSelectLedger: (Int?) -> Unit = {}) {
     val failure: (Exception) -> Unit = { onError(it, notify) }
     var archived by remember { mutableStateOf<List<LedgerContext>?>(null) }
     var archivedError by remember { mutableStateOf<String?>(null) }
@@ -50,7 +51,16 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
                     if (source != null && action == "rename") api.updateAccount(book, source.id, nextName, nextPlatform)
                     else api.manage(book, source?.id, action, to, nextName.takeIf { action == "rename" })
                     Unit
-                }, { selected = null; refreshTick++; changed(); notify("已更新" + subject) }, failure)
+                }, {
+                    if (source == null && action in listOf("archive", "merge", "delete")) {
+                        val nextLedgerId = if (action == "merge") to else other.keys.firstOrNull()
+                        onSelectLedger(nextLedgerId)
+                    }
+                    selected = null
+                    refreshTick++
+                    changed()
+                    notify("已更新" + subject)
+                }, failure)
             }
             PrimaryButton(enabled = ready, onClick = { run("rename") }) { Text("保存" + subject) }
             if (other.isNotEmpty()) {
@@ -123,7 +133,7 @@ internal fun StatusTools(
                         mapOf("market" to "定时估值", "backup" to "数据库备份", "offsite" to "异地加密备份", "drill" to "恢复演练").map { (k, v) ->
                             val service = data.getJSONObject(k)
                             v + " · " + if (service.isNull("last_success")) "暂无记录"
-                            else (if (service.getBoolean("ok")) "正常 " else "超时 ") + service.getString("last_success").take(16) + " UTC"
+                            else (if (service.getBoolean("ok")) "正常 " else "超时 ") + formatLocalTime(service.getString("last_success"))
                         }
                     }
                 }

@@ -26,8 +26,13 @@ class HttpLedgerApiTransport(address: String, private val token: String? = null)
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 15000
             connection.readTimeout = 300000
+            connection.setRequestProperty("User-Agent", USER_AGENT)
             connection.setRequestProperty("Authorization", "Bearer ${requireNotNull(token)}")
-            if (connection.responseCode != 200) throw IOException("安装包下载失败，请检查登录状态或重新检查更新")
+            val status = connection.responseCode
+            if (status != 200) {
+                val response = connection.errorStream?.use { it.readBytes().decodeToString() }
+                throw LedgerHttpException(status, errorDetail(response) ?: "安装包下载失败（HTTP $status）", response)
+            }
             connection.inputStream.use {
                 saveVerified(it, targetFile, expectedSha256, connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1, onProgress)
             }
@@ -75,6 +80,7 @@ class HttpLedgerApiTransport(address: String, private val token: String? = null)
             connection.connectTimeout = 8_000
             connection.readTimeout = 90_000
             connection.instanceFollowRedirects = false
+            connection.setRequestProperty("User-Agent", USER_AGENT)
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
             if (bodyBytes != null) {
                 connection.doOutput = true
@@ -112,6 +118,7 @@ class HttpLedgerApiTransport(address: String, private val token: String? = null)
 
     companion object {
         const val EMULATOR_ADDRESS = "http://10.0.2.2:8000"
+        private val USER_AGENT = "Vestio-Android/${BuildConfig.VERSION_NAME} (Android ${android.os.Build.VERSION.RELEASE})"
 
         fun serverAddress(input: String): String {
             val address = input.trim().trimEnd('/')

@@ -133,6 +133,8 @@ docker compose exec -T db psql -U ledger -d "$DRILL" -c 'SELECT count(*),max(dat
 
 演练库核验后按数据保留制度清理。灾难恢复切换前停止 api、market、backup，确认恢复目标，清除恢复库的 login_sessions 与 invites，防止恢复已注销会话或已消费邀请码。统一修改 Compose 中业务连接 POSTGRES_DB 和 POSTGRES_BACKUP_DSN 指向已核对的恢复库，确认 ledger_app 可建表，再启动并复查健康、权限和备份。
 
+自动发布脚本只支持 Compose 内的 db:5432。建议让 POSTGRES_DB 和 POSTGRES_BACKUP_DSN 使用相同的裸库名（字母、数字、下划线），保留 POSTGRES_HOST=db 和 PGHOST=db。脚本拒绝空目标、带查询参数或片段的连接 URI、PGHOSTADDR、PGSERVICE、PGDATABASE 等覆盖设置。备份的键值连接串仅支持无引号、无转义、键不重复的简单写法，凭据可通过 Compose 中的 PGPASSWORD 提供。目标无法确认时会在停服前退出。
+
 ## 故障处理及验收
 
 - 502 或健康异常时检查 docker compose logs --tail=100 db init api web，确认数据库角色、应用密码和初始化结果。证书失败查看 caddy 日志、DNS 和端口。备份失败检查 UID、磁盘、密码及归档目录。

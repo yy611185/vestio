@@ -36,3 +36,28 @@ def test_daily_retention_requires_restorable_dump(tmp_path, monkeypatch):
     assert completed[-3:] == ["backup", "drill", "offsite"]
     assert not old.exists() and not checksum.exists()
     assert len(list(tmp_path.glob("*.dump"))) == 2
+
+
+def test_sqlite_retention_ignores_sibling_prefix_files(tmp_path):
+    import sqlite3
+
+    src = tmp_path / "ledger.sqlite3"
+    conn = sqlite3.connect(str(src))
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+
+    out = tmp_path / "backups"
+    out.mkdir()
+    expired_backup = out / "ledger_20220101T000000Z.sqlite3"
+    sibling_archive = out / "ledger_archive.sqlite3"
+    sibling_other = out / "ledger_test_20220101T000000Z.sqlite3"
+    for p in (expired_backup, sibling_archive, sibling_other):
+        p.write_bytes(b"placeholder")
+        os.utime(p, (1, 1))
+
+    result = backup.backup_sqlite(src, out, keep_days=1)
+    assert str(expired_backup) in result["pruned"]
+    assert not expired_backup.exists()
+    assert sibling_archive.exists()
+    assert sibling_other.exists()

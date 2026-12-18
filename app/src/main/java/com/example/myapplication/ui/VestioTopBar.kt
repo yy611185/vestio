@@ -202,7 +202,7 @@ internal fun VestioTopBar(
                                     .padding(top = 3.dp, end = 2.dp)
                                     .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
                                     .clip(CircleShape)
-                                    .background(extended.pnlPositive)
+                                    .background(extended.danger)
                                     .padding(horizontal = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {

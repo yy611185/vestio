@@ -64,8 +64,9 @@ def backup_sqlite(db_path: Path, out_dir: Path, keep_days: int) -> dict:
     pruned: list[str] = []
     if keep_days > 0:
         cutoff = datetime.now(timezone.utc) - timedelta(days=keep_days)
+        pattern = re.compile(re.escape(db_path.stem) + r"_\d{8}T\d{6}(?:\d{6})?Z\.sqlite3")
         for item in sorted(out_dir.glob(f"{db_path.stem}_*.sqlite3")):
-            if item == backup_path:
+            if item == backup_path or item.is_symlink() or not item.is_file() or not pattern.fullmatch(item.name):
                 continue
             mtime = datetime.fromtimestamp(item.stat().st_mtime, tz=timezone.utc)
             if mtime < cutoff:
@@ -266,9 +267,16 @@ def main() -> None:
     if args.cmd == "daily":
         if not args.pg_dsn or args.keep_days < 1:
             parser.error("daily needs a PostgreSQL DSN and positive retention")
+        backoff = 300
         while True:
-            daily_tasks(args)
-            time.sleep(86400)
+            try:
+                daily_tasks(args)
+                backoff = 300
+                time.sleep(86400)
+            except Exception:
+                logging.exception("daily backup cycle failed; retrying in %ds", backoff)
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 3600)
     if args.cmd == "backup":
         result = backup_postgres(args.pg_dsn, Path(args.out_dir), args.keep_days) if args.pg_dsn else backup_sqlite(
             Path(args.db), Path(args.out_dir), args.keep_days

@@ -82,8 +82,9 @@ def alpaca(client, code):
 
 
 def yahoo(client, code):
+    symbol = code.replace(".", "-")
     chart = decimal_json(client.get(
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{code}",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
         params={"range": "5d", "interval": "5m", "includePrePost": "true"},
     ))["chart"]["result"][0]
     closes = chart["indicators"]["quote"][0]["close"]
@@ -156,10 +157,10 @@ def pingzhongdata(client, code, kind):
     return number(row["y"]), None, t, t.date(), kind, "Eastmoney fund public series"
 
 
-def hong_kong(client, code):
+def hong_kong(client, code, host="query1"):
     symbol = f"{int(code):04d}.HK"
     meta = decimal_json(client.get(
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+        f"https://{host}.finance.yahoo.com/v8/finance/chart/{symbol}",
         params={"range": "1d", "interval": "1d"},
     ))["chart"]["result"][0]["meta"]
     if meta["currency"] != "HKD" or meta["symbol"] != symbol:
@@ -328,7 +329,7 @@ HK = ZoneInfo("Asia/Hong_Kong")
 
 def split_chart(client, target, start, host="query1"):
     market, code, _, currency = target
-    symbol, zone = (f"{int(code):04d}.HK", HK) if market == "HK" else (code, US)
+    symbol, zone = (f"{int(code):04d}.HK", HK) if market == "HK" else (code.replace(".", "-"), US)
     # Include splits after disposal to undo Yahoo's adjustment for closed positions.
     until = now()
     chart = decimal_json(client.get(

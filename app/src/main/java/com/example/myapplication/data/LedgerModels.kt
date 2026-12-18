@@ -176,14 +176,15 @@ fun formatAmount(
 ): String {
     val amount = value?.toBigDecimalOrNull() ?: return "待估值"
     if (hidden) return "****"
+    val rounded = amount.setScale(digits, RoundingMode.HALF_UP)
     val format = DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.US)).apply {
         minimumFractionDigits = digits
         maximumFractionDigits = digits
         roundingMode = RoundingMode.HALF_UP
     }
     val prefix = when {
-        amount.signum() < 0 -> "-"
-        signed && amount.signum() > 0 -> "+"
+        rounded.signum() < 0 -> "-"
+        signed && rounded.signum() > 0 -> "+"
         else -> ""
     }
     val symbol = when (currency) {
@@ -192,7 +193,7 @@ fun formatAmount(
         "CNY" -> "¥"
         else -> ""
     }
-    return prefix + symbol + format.format(amount.abs())
+    return prefix + symbol + format.format(rounded.abs())
 }
 
 fun formatQuantity(value: String, hidden: Boolean) = if (hidden) "****" else value
@@ -246,7 +247,7 @@ fun TradeInput.validationError(today: String): String? {
 
 private val datePattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
 fun validBusinessDate(value: String): Boolean {
-    if (!datePattern.matches(value) || value.startsWith("0000")) return false
+    if (!datePattern.matches(value) || value < "1900-01-01") return false
     return runCatching {
         java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { isLenient = false }.parse(value)
     }.getOrNull() != null

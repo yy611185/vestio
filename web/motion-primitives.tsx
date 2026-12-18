@@ -479,7 +479,11 @@ function ConfirmDialogSurface({
       animate={{ opacity: 1, scale: 1, y: 0, transition: TRANSITION_SWITCH }}
       exit={reduced ? { opacity: 0, transition: { duration: 0.08 } } : { opacity: 0, scale: 0.96, y: 4, transition: { duration: 0.12, ease: EASE_EXIT } }}
       onClick={e => {
-        if (e.target === ref.current && !busy) requestCancel()
+        if (busy) return
+        const rect = ref.current?.getBoundingClientRect()
+        if (!rect) return
+        const outside = e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom
+        if (outside) requestCancel()
       }}
       onCancel={e => {
         e.preventDefault()

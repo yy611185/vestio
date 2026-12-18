@@ -21,6 +21,7 @@ import com.example.myapplication.data.*
 import com.example.myapplication.ui.theme.MyApplicationTheme
 import java.net.URI
 import com.example.myapplication.BuildConfig
+import kotlinx.coroutines.launch
 
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 
@@ -54,9 +55,10 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
             BuildConfig.DEFAULT_SERVER_URL, initialOnline, prefs.getBoolean("demo_chosen", false)
         ))
     }
-    var expired by rememberSaveable { mutableStateOf(false) }
+    var sessionNotice by rememberSaveable { mutableStateOf<String?>(null) }
 
     val logout = rememberLedgerOperation()
+    val scope = rememberCoroutineScope()
     var logoutError by remember { mutableStateOf<String?>(null) }
     val repository = remember(online, address, token, demo) {
         val session = token
@@ -66,19 +68,19 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
     if (!online || active) key(if (active) address to username else "demo") {
         LedgerApp(repository, if (active) "在线实连" else "离线演示",
             sessionKey = if (active) "$address|$username" else "demo",
-            onConnection = { showConnection = true },
-            onExpired = {
+            onConnection = { logoutError = null; showConnection = true },
+            onExpired = { notice ->
                 prefs.edit().remove("token").remove("sealed_session").apply()
                 token = null
-                expired = true
+                sessionNotice = notice ?: "登录已失效，请重新登录。"
                 showConnection = true
             })
     }
     if (showConnection || (online && !active)) {
         val dark = LocalContext.current.getSharedPreferences("ledger_display", 0).getBoolean("dark", false)
         MyApplicationTheme(darkTheme = dark) {
-            ConnectionDialog(address, username, active, online && !active, expired,
-                onDismiss = { showConnection = false },
+            ConnectionDialog(address, username, active, online && !active, sessionNotice,
+                onDismiss = { logoutError = null; showConnection = false },
                 loggingOut = logout.busy, logoutError = logoutError,
                 onDemo = {
                     val current = token
@@ -88,7 +90,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
                         prefs.edit().putBoolean("online", false).putBoolean("demo_chosen", true).remove("token").remove("sealed_session").apply()
                         online = false
                         token = null
-                        expired = false
+                        sessionNotice = null
                         showConnection = false
                     }
                     if (current == null || logoutError != null) clearSession()
@@ -99,6 +101,13 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
                         })
                 },
                 onConnected = { server, session ->
+                    val prevToken = token
+                    val prevAddress = address
+                    if (prevToken != null && (prevAddress != server || username != session.username)) {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { LedgerApi(HttpLedgerApiTransport(prevAddress, prevToken)).logout() }
+                        }
+                    }
                     val sealed = SessionVault.seal(session.token, server)
                     prefs.edit().putString("address", server).putString("username", session.username)
                         .remove("token").putString("sealed_session", sealed).putBoolean("online", true)
@@ -108,7 +117,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
                     username = session.username
                     token = session.token
                     online = true
-                    expired = false
+                    sessionNotice = null
                     showConnection = false
                 })
         }
@@ -117,7 +126,7 @@ fun ConnectedLedgerApp(demo: DemoLedgerRepository) {
 
 @Composable
 private fun ConnectionDialog(
-    address: String, username: String, active: Boolean, required: Boolean, expired: Boolean,
+    address: String, username: String, active: Boolean, required: Boolean, sessionNotice: String?,
     loggingOut: Boolean, logoutError: String?,
     onDismiss: () -> Unit, onDemo: () -> Unit, onConnected: (String, LedgerSession) -> Unit
 ) {
@@ -164,7 +173,7 @@ private fun ConnectionDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("个人投资与资产管理平台")
-                if (expired) StatusBanner("登录已失效，请重新登录。", warn = true)
+                sessionNotice?.let { StatusBanner(it, warn = it.contains("失效")) }
                 Chips(listOf(false, true), register, { if (it) "邀请注册" else "登录" }, { register = it })
                 InputField("服务器地址", server, { server = it }, keyboard = KeyboardType.Uri)
                 Meta(when {
@@ -204,7 +213,7 @@ private fun ConnectionDialog(
         confirmButton = {
             PrimaryButton(enabled = !operation.busy && !loggingOut, onClick = {
                 val host = runCatching { URI(server.trim()).host }.getOrNull()
-                if (BuildConfig.DEBUG && host == "10.0.2.2" && !hasLocalPermission) {
+                if (BuildConfig.DEBUG && host in setOf("10.0.2.2", "127.0.0.1", "localhost") && !hasLocalPermission) {
                     connectAfterPermission = true
                     localPermission.launch(LOCAL_NETWORK_PERMISSION)
                 } else connect()

@@ -95,21 +95,24 @@ def build_chart(db, ledger_ids, product, account_id):
     events = defaultdict(list)
     product_splits = Counter()
     for account, trades in selected.items():
-        splits = [(t.date, t.ratio) for t in trades if t.kind == "split"]
-        # Counter union keeps repetitions within an account without counting shared splits twice.
-        product_splits |= Counter(splits)
-        for trade in trades:
-            if trade.id not in internal:
-                events[trade.date].append(event(trade, account, splits))
-
+        splits = []
         span = days[(trades[0].date - start).days:]
-        history = calc.calculate(db, product, trades, span, False, rates, None, prices)
-        for day, (result, _) in zip(span, history):
+        quantities = []
+        last_quantity = calc.ZERO
+        for day, (result, _) in zip(span, calc.calculate(db, product, trades, span, False, rates, None, prices, splits_out=splits)):
             total = totals[day]
             for key in ("quantity", "cost", "total_pnl", "total_pnl_cny"):
                 total[key] = calc.add(total[key], result[key])
-            total["adjusted"] += result["quantity"] * factor(splits, day)
-        accounts[account.id]["closed"] = result["quantity"] == 0
+            last_quantity = result["quantity"]
+            quantities.append((day, last_quantity))
+        # Counter union keeps repetitions within an account without counting shared splits twice.
+        product_splits |= Counter(splits)
+        for day, qty in quantities:
+            totals[day]["adjusted"] += qty * factor(splits, day)
+        for trade in trades:
+            if trade.id not in internal:
+                events[trade.date].append(event(trade, account, splits))
+        accounts[account.id]["closed"] = last_quantity == 0
 
     closed = totals[end]["quantity"] == 0
     closed_date = None

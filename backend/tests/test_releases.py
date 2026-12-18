@@ -99,6 +99,22 @@ def test_releases(tmp_path, monkeypatch, fx):
     monkeypatch.setenv("APP_VERSION", "dev-test")
     assert get().json()["server_version"] == "dev-test"
 
+    # Malformed manifest items (missing version, non-string sha256/notes) must never 500
+    (root / "manifest.json").write_text(json.dumps({
+        "latest": {"version": "v1.0.9", "version_code": 10009, "notes": {"bad": 1}, "apk_available": True, "apk_filename": "x.apk", "apk_sha256": 123},
+        "history": [{"version_code": 1}, {"version": "v1.0.9", "version_code": True},
+                    {"version": "broken", "version_code": 10009},
+                    {"version": "v1.0.9", "version_code": 10010},
+                    {"version": "v1.0.9", "version_code": 10009, "min_supported_version_code": {}}],
+    }))
+    bad_resp = get()
+    assert bad_resp.status_code == 200
+    assert bad_resp.json()["latest"]["apk_available"] is False
+    assert bad_resp.json()["latest"]["notes"] == ""
+    assert bad_resp.json()["latest"]["released_at"] == ""
+    assert bad_resp.json()["history"] == []
+    assert get("/v1.0.0/apk").status_code == 404
+
 
 def test_git_range(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

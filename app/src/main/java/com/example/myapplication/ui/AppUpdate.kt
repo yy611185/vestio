@@ -37,7 +37,7 @@ internal val LocalUpdates = compositionLocalOf<Updates?> { null }
 private val current = BuildConfig.VERSION_CODE
 
 @Composable
-internal fun updateSession(repo: RemoteLedgerRepository): Updates {
+internal fun updateSession(repo: RemoteLedgerRepository, onExpired: () -> Unit = {}): Updates {
     val state = remember { Updates() }
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -71,6 +71,13 @@ internal fun updateSession(repo: RemoteLedgerRepository): Updates {
                         }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: LedgerHttpException) {
+                        if (e.status == 401) {
+                            state.prompt = null
+                            onExpired()
+                        } else {
+                            state.status = "检查更新失败，请稍后重试"
+                        }
                     } catch (_: Exception) {
                         state.status = "检查更新失败，请稍后重试"
                     } finally {
@@ -86,7 +93,10 @@ internal fun updateSession(repo: RemoteLedgerRepository): Updates {
         onDispose { lifecycle.removeObserver(observer) }
     }
     state.prompt?.let { release ->
-        UpdateDialog(repo, dir, release) {
+        UpdateDialog(repo, dir, release, onExpired = {
+            state.prompt = null
+            onExpired()
+        }) {
             state.dismissed = release.versionCode
             state.prompt = null
         }
@@ -122,7 +132,10 @@ internal fun UpdateCard(state: Updates) {
 private fun mb(bytes: Long) = "%.1f MB".format(bytes / 1048576.0)
 
 @Composable
-private fun UpdateDialog(repo: RemoteLedgerRepository, dir: File, release: AppReleaseInfo, close: () -> Unit) {
+private fun UpdateDialog(
+    repo: RemoteLedgerRepository, dir: File, release: AppReleaseInfo,
+    onExpired: () -> Unit, close: () -> Unit
+) {
     val context = LocalContext.current
     val required = release.required(current)
     val scope = rememberCoroutineScope()
@@ -169,13 +182,20 @@ private fun UpdateDialog(repo: RemoteLedgerRepository, dir: File, release: AppRe
             try {
                 val file = withContext(Dispatchers.IO) {
                     dir.mkdirs()
+                    dir.listFiles()?.filter { it.extension == "apk" && it.name.startsWith("${release.versionCode}-") }?.forEach { it.delete() }
                     val target = File.createTempFile("${release.versionCode}-", ".apk", dir)
                     try {
                         val job = coroutineContext.job
+                        var lastUiUpdate = 0L
                         repo.downloadApk(release.version, target, release.apkSha256) { bytes, _ ->
                             job.ensureActive()
-                            progress = bytes
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (nowMs - lastUiUpdate >= 100L) {
+                                lastUiUpdate = nowMs
+                                scope.launch(Dispatchers.Main.immediate) { progress = bytes }
+                            }
                         }
+                        scope.launch(Dispatchers.Main.immediate) { progress = target.length() }
                         target
                     } catch (e: Throwable) {
                         target.delete()
@@ -186,6 +206,12 @@ private fun UpdateDialog(repo: RemoteLedgerRepository, dir: File, release: AppRe
                 install(file)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: LedgerHttpException) {
+                if (e.status == 401) {
+                    onExpired()
+                } else {
+                    error = e.message.orEmpty().ifBlank { "下载失败，请检查网络和存储空间后重试" }
+                }
             } catch (e: Exception) {
                 error = if (e is IllegalStateException) e.message.orEmpty() else "下载失败，请检查网络和存储空间后重试"
             } finally {
@@ -194,6 +220,8 @@ private fun UpdateDialog(repo: RemoteLedgerRepository, dir: File, release: AppRe
         }
     }
     AlertDialog(
+        modifier = bentoDialogRim(),
+        containerColor = bentoDialogSurface(),
         properties = DialogProperties(dismissOnBackPress = !required, dismissOnClickOutside = !required),
         onDismissRequest = { if (!required) close() },
         title = { Text("更新至 ${release.version}") },
@@ -203,9 +231,14 @@ private fun UpdateDialog(repo: RemoteLedgerRepository, dir: File, release: AppRe
                 if (required) Text("此版本需要升级后才能继续使用。")
                 Text(release.notes, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()))
                 if (downloading) {
-                    val fraction = (progress.toFloat() / release.apkSize.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    LinearProgressIndicator(progress = { fraction })
-                    Meta("${(fraction * 100).toInt()}% · ${mb(progress)}")
+                    if (release.apkSize > 0) {
+                        val fraction = (progress.toFloat() / release.apkSize).coerceIn(0f, 1f)
+                        LinearProgressIndicator(progress = { fraction })
+                        Meta("${(fraction * 100).toInt()}% · ${mb(progress)}")
+                    } else {
+                        LinearProgressIndicator()
+                        Meta("已下载 ${mb(progress)}")
+                    }
                 }
                 if (permission) Text("请在系统“安装未知应用”设置中允许维序安装应用，返回后将继续安装。")
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)

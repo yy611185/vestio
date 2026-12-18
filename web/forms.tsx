@@ -3,7 +3,7 @@ import { ComboboxInput, CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { query, type Account, type Client, type DecimalField, type Ledger, type Portfolio, type Product, type Trade, type TradeInput, type TradeKind } from './api'
-import { assetLabels, errorText, Exact, exactPattern, money, normalizeDecimal, numberText, today, tradeLabels } from './format'
+import { assetLabels, errorText, Exact, exactPattern, money, newRequestId, normalizeDecimal, numberText, today, tradeLabels } from './format'
 import { AppIcon } from './icons'
 import { Banner, ExpandSection, PillStrip, TRANSITION_SWITCH } from './motion-primitives'
 
@@ -166,7 +166,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   report: Portfolio; hidden: boolean; onBusy?: (busy: boolean) => void; onDirty?: (dirty: boolean) => void; onDone: () => void
 }) {
   const { trade } = seed
-  const [requestId] = useState(() => crypto.randomUUID())
+  const [requestId] = useState(() => newRequestId())
   const initialAccount = trade?.account_id ?? seed.accountId
   const unavailable = initialAccount != null && !accounts.some(a => a.id === initialAccount)
   const initialProduct = trade?.product_id ?? seed.productId ?? (products.length === 1 ? products[0].id : undefined)
@@ -229,7 +229,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   const handleProductChange = (nextProductId: string) => {
     setProductId(nextProductId)
     onDirty?.(true)
-    if (!unavailable && (!accountId || ['sell', 'dividend', 'reinvest', 'split', 'money_update'].includes(kind))) {
+    if (!trade && !unavailable && !accountId) {
       const matched = findOnlyHoldingAccount(nextProductId)
       if (matched) setAccountId(matched)
     }
@@ -287,7 +287,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
         options={labelOptions({ amount: '总成本', price: '持仓均价' })} />
     </ExpandSection>
     <motion.div key={kind + ':' + openingMode} className="form-row" initial={{ opacity: 0.45 }} animate={{ opacity: 1 }} transition={TRANSITION_SWITCH}>
-      <Input name="date" label="业务日期" type="date" required value={date} onChange={e => { setDate(e.target.value); onDirty?.(true) }} max={today()} />
+      <Input name="date" label="业务日期" type="date" required value={date} onChange={e => { setDate(e.target.value); onDirty?.(true) }} min="1900-01-01" max={today()} />
       {decimalFields.map(name => <Input key={kind + name} name={name}
         label={kind === 'opening' && name === 'amount' ? '总成本' : kind === 'opening' && name === 'price' ? '持仓均价' :
           name === 'amount' ? '分红总额' : name === 'fee' && ['dividend', 'reinvest'].includes(kind) ? '税费（选填）' : labels[name] + (name === 'fee' ? '（选填）' : '')}

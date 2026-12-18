@@ -82,13 +82,15 @@ internal fun SettingsPage(
     accounts: List<Account>, grants: List<Grant>, dark: Boolean, redUp: Boolean, hidden: Boolean,
     onDark: (Boolean) -> Unit, onRedUp: (Boolean) -> Unit, onHidden: (Boolean) -> Unit,
     onSwitch: (LedgerContext) -> Unit, owner: LedgerContext?, onChange: () -> Unit,
+    onSelectLedgerId: (Int?) -> Unit = {},
     notify: (String) -> Unit, operation: LedgerOperation, ready: Boolean,
-    onError: (Exception, (String) -> Unit) -> Unit, modeLabel: String, onConnection: () -> Unit, onExpired: () -> Unit,
+    onError: (Exception, (String) -> Unit) -> Unit, modeLabel: String, onConnection: () -> Unit, onExpired: (String?) -> Unit,
     onRestoreAlerts: () -> Unit, onCreateLedger: () -> Unit, onAddAccount: () -> Unit,
     onAddProduct: () -> Unit, onRedeem: () -> Unit, onBatchImport: () -> Unit = {}
 ) {
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.DisplayAndPrivacy) }
     var invite by remember { mutableStateOf<Invite?>(null) }
+    var inviteRefresh by remember { mutableIntStateOf(0) }
     var revoke by remember { mutableStateOf<Grant?>(null) }
     val remoteRepository = repository as? RemoteLedgerRepository
     val caps = settingsCapabilities(context, remoteRepository != null)
@@ -232,16 +234,21 @@ internal fun SettingsPage(
                             if (caps.showAccountTools && remoteRepository != null) key(remoteRepository, context) {
                                 AccountTools(
                                     remoteRepository.api, context, contexts, accounts, operation,
-                                    ready, notify, onError, onChange
+                                    ready, notify, onError, onChange, onSelectLedgerId
                                 )
                             }
                         } else {
                             BentoCard {
                                 SectionTitle("只读视角")
-                                Meta("当前为只读视角，请切换到自己的账本进行账本与账户管理。")
-                                owner?.let {
-                                    BentoOutlinedButton(onClick = { onSwitch(it) }, enabled = !operation.busy, accentBorder = true) {
-                                        Text("切回我的账本", style = NumericTextStyles.Label)
+                                Meta("当前为只读视角，请切换到自己的账本进行账本与账户管理，或直接创建新账本。")
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    owner?.let {
+                                        BentoOutlinedButton(onClick = { onSwitch(it) }, enabled = !operation.busy, accentBorder = true, modifier = Modifier.weight(1f)) {
+                                            Text("切回我的账本", style = NumericTextStyles.Label)
+                                        }
+                                    }
+                                    BentoOutlinedButton(onClick = onCreateLedger, enabled = ready, modifier = Modifier.weight(1f)) {
+                                        Text("创建账本", style = NumericTextStyles.Label)
                                     }
                                 }
                             }
@@ -259,7 +266,7 @@ internal fun SettingsPage(
                                     SectionTitle("家庭只读共享")
                                     BentoOutlinedButton(
                                         onClick = {
-                                            operation.run({ repository.invite(context) }, { invite = it }, { onError(it, notify) })
+                                            operation.run({ repository.invite(context) }, { invite = it; inviteRefresh++ }, { onError(it, notify) })
                                         },
                                         enabled = ready,
                                         accentBorder = true
@@ -276,13 +283,13 @@ internal fun SettingsPage(
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Text("${grant.username} · 只读查看${context.name}", style = NumericTextStyles.Body, color = colors.onSurface)
-                                                Badge("已授权", extended.pnlNegative, extended.pnlNegativeBg)
+                                                Badge("已授权", extended.success, extended.successBg)
                                             }
                                             if (context.permits(LedgerAction.Revoke)) {
                                                 Text(
                                                     "撤销",
                                                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
-                                                    color = extended.pnlPositive,
+                                                    color = extended.danger,
                                                     modifier = Modifier
                                                         .clickable(enabled = ready) { revoke = grant }
                                                         .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -294,7 +301,7 @@ internal fun SettingsPage(
                                 }
                             }
                             if (caps.showPendingInvites && remoteRepository != null) key(remoteRepository, context) {
-                                InviteTools(remoteRepository, context, operation, ready, notify, onError)
+                                InviteTools(remoteRepository, context, operation, ready, notify, onError, inviteRefresh)
                             }
                         }
                         BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
@@ -337,28 +344,14 @@ internal fun SettingsPage(
 
                     SettingsCategory.DataAndExport -> {
                         if (caps.showExport) {
-                            // Twin Bento Utility Cards (matches _8/code.html)
-                            Row(
-                                Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SettingsUtilityTile(
-                                    title = "Excel 批量导入",
-                                    subtitle = "下载模板与预检",
-                                    icon = VestioIcon.Spreadsheet,
-                                    enabled = ready && context.permits(LedgerAction.Import),
-                                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                                    onClick = onBatchImport
-                                )
-                                SettingsUtilityTile(
-                                    title = "账本对账导出",
-                                    subtitle = "下方选择账户与格式",
-                                    icon = VestioIcon.Download,
-                                    enabled = false,
-                                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                                    onClick = {}
-                                )
-                            }
+                            SettingsUtilityTile(
+                                title = "Excel 批量导入",
+                                subtitle = "下载模板、预检并整批导入交易",
+                                icon = VestioIcon.Spreadsheet,
+                                enabled = ready && context.permits(LedgerAction.Import),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onBatchImport
+                            )
                             ExportCard(repository, context, accounts, operation, ready, onError, notify)
                         } else {
                             BentoCard {
@@ -408,7 +401,7 @@ internal fun SettingsPage(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.foundation.text.selection.SelectionContainer { NumberText(it.invite) }
-                    Meta("有效期至 ${it.expires.take(16).replace('T', ' ')}")
+                    Meta("有效期至 ${formatLocalTime(it.expires)}")
                     Meta(if (repository is DemoLedgerRepository) "演示邀请码用于体验生成流程。" else "邀请码只可使用一次。")
                 }
             },
@@ -536,14 +529,24 @@ private fun ExportCard(
         SectionTitle("对账导出")
         if (repository is RemoteLedgerRepository) {
             BentoOutlinedButton(
-                enabled = ready,
+                enabled = ready && pending == null,
                 modifier = Modifier.fillMaxWidth(),
                 minHeight = 40.dp,
                 onClick = {
+                    error = null
                     operation.run({
                         val bytes = repository.api.fundsCsv(requireNotNull(context.ledgerId))
                         File.createTempFile("funds", ".csv", cache).apply { writeBytes(bytes) }.name
-                    }, { pending = it; csv.launch("资金与对账.csv") }, { onError(it, notify) })
+                    }, { name ->
+                        pending = name
+                        try {
+                            csv.launch("资金与对账.csv")
+                        } catch (_: Exception) {
+                            File(cache, name).delete()
+                            pending = null
+                            error = "系统未找到可用的文件保存应用"
+                        }
+                    }, { onError(it) { msg -> error = msg } })
                 }
             ) { Text("导出全部资金与对账 CSV", style = NumericTextStyles.Label) }
         }

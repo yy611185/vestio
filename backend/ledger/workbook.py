@@ -78,10 +78,11 @@ def template(db, ledger_id):
         ("货币基金", "FUND", "000198", "示例货基", "CNY", ["货基更新", *([None] * 5), "8000", "1.26", "增量"]),
     ]:
         guide.append(["示例平台", "投资账户", asset, market, code, name, currency, "2025-01-02", *values])
-    heading(lookup, ["平台", "账户名称", "", "资产类别", "市场", "代码", "名称", "币种"])
+    heading(lookup, ["平台", "账户名称", "账户状态", "资产类别", "市场", "代码", "名称", "币种"])
     accounts = db.scalars(select(Account).where(Account.ledger_id == ledger_id).order_by(Account.id))
     for n, account in enumerate(accounts, 2):
-        for i, v in enumerate((account.platform, account.name), 1):
+        status = "已归档（不可导入）" if account.archived else "可用"
+        for i, v in enumerate((account.platform, account.name, status), 1):
             lookup.cell(n, i, v).data_type = "s"
     for n, p in enumerate(db.scalars(select(Product).order_by(Product.id)), 2):
         for i, v in enumerate((ASSETS[p.kind], p.market, p.code, p.name, p.currency), 4):
@@ -103,6 +104,8 @@ class DecimalSheetParser(WorkSheetParser):
         if numeric and value is not None and cell["data_type"] != "f":
             try:
                 number = Decimal(value)
+                if number.is_finite() and number == 0:
+                    number = Decimal(0)
                 # Bound expansion of scientific notation before formatting untrusted inputs.
                 if number.is_finite() and -24 <= number.as_tuple().exponent <= 30:
                     if cell["column"] == 5 and number == number.to_integral_value():

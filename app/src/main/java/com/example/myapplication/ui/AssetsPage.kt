@@ -230,7 +230,10 @@ internal fun AssetsPage(
                         onClickLabel = "核对${position.name}"
                     ) { onInspect(position.product_id) },
                 onUpdateBalance = {
-                    onEdit(Editor(TradeKind.money_update, position.product_id, position.accounts.first().account_id))
+                    val activeIds = accounts.filterNot { it.archived }.map { it.id }.toSet()
+                    val preferredAccountId = position.accounts.firstOrNull { it.account_id in activeIds }?.account_id
+                        ?: position.accounts.firstOrNull()?.account_id
+                    onEdit(Editor(TradeKind.money_update, position.product_id, preferredAccountId))
                 }
             )
         }
@@ -329,7 +332,7 @@ private fun BentoOverviewZone(
                     color = colors.onSurfaceVariant
                 )
                 if (unrealizedRate != null) {
-                    val sign = totals.unrealized_cny?.toBigDecimalOrNull()?.signum() ?: 0
+                    val sign = displayedRateSign(unrealizedRate)
                     val pillInk = when {
                         sign > 0 -> extended.pnlPositive
                         sign < 0 -> extended.pnlNegative
@@ -592,7 +595,7 @@ private fun HoldingBentoCard(
                 pending -> Badge("待估值", extended.warn, extended.warnBg)
                 view.valuation.status == "stale_fallback" -> Badge(view.valuation.label, extended.warn, extended.warnBg)
                 rate != null -> {
-                    val sign = values.unrealized_cny?.toBigDecimalOrNull()?.signum() ?: 0
+                    val sign = displayedRateSign(rate)
                     val bg = when {
                         sign > 0 -> extended.pnlPositiveBg
                         sign < 0 -> extended.pnlNegativeBg
@@ -600,7 +603,11 @@ private fun HoldingBentoCard(
                     }
                     Badge(
                         text = rate,
-                        ink = pnlColor(values.unrealized_cny).takeOrElse { colors.onSurface },
+                        ink = when {
+                            sign > 0 -> extended.pnlPositive
+                            sign < 0 -> extended.pnlNegative
+                            else -> colors.onSurfaceVariant
+                        },
                         background = bg,
                         modifier = Modifier.semantics { contentDescription = "未实现收益率 $rate" }
                     )
@@ -692,6 +699,13 @@ internal fun hasCashSummary(portfolio: Portfolio, remote: Boolean): Boolean {
         cashAmount.signum() != 0 || cashIncomeAmount.signum() != 0
 }
 
+// Signed formatAmount already suppresses signs on rounded zero and may include grouping.
+internal fun displayedRateSign(rate: String): Int = when (rate.firstOrNull()) {
+    '+' -> 1
+    '-' -> -1
+    else -> 0
+}
+
 private fun portfolioUnrealizedRate(portfolio: Portfolio): String? {
     val active = portfolio.positions.filter { it.kind != AssetKind.money }
     if (active.isEmpty()) return null
@@ -752,9 +766,10 @@ internal fun priceDigits(kind: AssetKind) = when (kind) {
 }
 
 @Composable
-internal fun pnlColor(amount: String?): Color {
+internal fun pnlColor(amount: String?, digits: Int = 2): Color {
     val colors = LocalLedgerColors.current
-    return when (amount?.toBigDecimalOrNull()?.signum()) {
+    val rounded = amount?.toBigDecimalOrNull()?.setScale(digits, java.math.RoundingMode.HALF_UP)
+    return when (rounded?.signum()) {
         1 -> colors.pnlPositive
         -1 -> colors.pnlNegative
         else -> Color.Unspecified

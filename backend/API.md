@@ -62,6 +62,7 @@
 - `months`（`YYYY-MM`）与 `years`（`YYYY`）按自然月和自然年汇总 `gain`、`fx`、`dividend`。
 - `allocation` 按当前非零资产类别（`cash`、`us_stock`、`hk_stock`、`fund`、`qdii`、`money`）返回人民币市值 `value` 与权重 `weight`。
 - `twr` 与 `drawdown` 基于含现金总资产扣除外部资金流（同日独立区分流入与流出）计算，`xirr` 按 ACT/365 求解外部现金流年化内部收益率，`benchmark` 与 `excess` 为按观察天数折算的同期目标收益率及超额收益。
+- XIRR 要求首笔非零净现金流为负、末笔为正。多次变号时会检查正增长因子的唯一性。存在多个可行解，或在有限精度和细分次数内无法确认唯一解时，返回 null。
 
 ## 写入一致性
 

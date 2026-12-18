@@ -69,7 +69,14 @@ cleanup() {
     rm -f -- "${TEMP_DOCKER_CONFIG}/config.json"
     rmdir -- "${TEMP_DOCKER_CONFIG}" 2>/dev/null || true
   fi
+  if [[ "${RESTORE_WRITERS_ON_ERROR:-0}" -eq 1 && ${#STOPPED_WRITERS[@]} -gt 0 ]]; then
+    echo "警告：迁移前步骤失败，正在尝试恢复原运行中的服务 (${STOPPED_WRITERS[*]})..." >&2
+    if ! "${COMPOSE[@]}" start "${STOPPED_WRITERS[@]}"; then
+      echo "错误：自动恢复服务失败，请手工检查 ${STOPPED_WRITERS[*]} 状态。" >&2
+    fi
+  fi
 }
+STOPPED_WRITERS=()
 trap cleanup EXIT
 
 echo "[1/7] 校验 Compose 配置..."
@@ -99,26 +106,119 @@ fi
 echo "[4/7] 确保 PostgreSQL 就绪..."
 "${COMPOSE[@]}" up -d --no-build --wait --wait-timeout 120 db
 
+# Resolve effective business & backup connection targets strictly (reject ambiguous libpq overrides).
+APP_TARGET="$("${COMPOSE[@]}" run --rm -T --no-deps --entrypoint python init -c '
+import os, re
+from urllib.parse import urlparse
+if any(os.environ.get(k) for k in ("PGHOSTADDR", "PGSERVICE", "PGDATABASE")):
+    raise SystemExit("UNSUPPORTED_APP_ENV")
+url = os.environ.get("DATABASE_URL")
+if url is not None:
+    if not url or any(ch.isspace() for ch in url):
+        raise SystemExit("INVALID_APP_URL")
+    p = urlparse(url)
+    if p.query or p.fragment or p.scheme not in ("postgresql", "postgres", "postgresql+psycopg"):
+        raise SystemExit("UNSUPPORTED_APP_URL")
+    host = p.hostname or ""
+    port = str(p.port if p.port is not None else os.environ.get("PGPORT", "5432"))
+    db = p.path.removeprefix("/")
+else:
+    host = os.environ.get("POSTGRES_HOST", "")
+    port = os.environ.get("PGPORT", "5432")
+    db = os.environ.get("POSTGRES_DB", "")
+    if os.environ.get("POSTGRES_PORT", "5432") != "5432":
+        raise SystemExit("UNSUPPORTED_APP_PORT")
+if host != "db" or port != "5432":
+    raise SystemExit("UNSUPPORTED_APP_TARGET")
+if not re.fullmatch(r"[A-Za-z0-9_]+", db):
+    raise SystemExit("INVALID_APP_DB")
+print(f"{host}|{port}|{db}")
+' | tr -d '\r\n')"
+BACKUP_TARGET="$("${COMPOSE[@]}" run --rm -T --no-deps --entrypoint python3 backup -c '
+import os, re
+from urllib.parse import urlparse
+for forbidden in ("PGHOSTADDR", "PGSERVICE", "PGDATABASE"):
+    if os.environ.get(forbidden):
+        raise SystemExit("UNSUPPORTED_BACKUP_ENV")
+dsn = os.environ.get("POSTGRES_BACKUP_DSN", "")
+host = os.environ.get("PGHOST", "")
+port = os.environ.get("PGPORT", "5432")
+db = ""
+if re.fullmatch(r"[A-Za-z0-9_]+", dsn):
+    db = dsn
+elif dsn.startswith(("postgresql://", "postgres://")):
+    if any(ch.isspace() for ch in dsn):
+        raise SystemExit("INVALID_BACKUP_URI")
+    p = urlparse(dsn)
+    if p.query or p.fragment or p.scheme not in ("postgresql", "postgres"):
+        raise SystemExit("UNSUPPORTED_BACKUP_URI")
+    host = p.hostname or host
+    port = str(p.port if p.port is not None else port)
+    db = p.path.removeprefix("/")
+elif "=" in dsn:
+    allowed = {"host", "port", "dbname", "user", "password", "sslmode"}
+    kv = {}
+    # Only accept simple libpq assignments. Shell quoting has different semantics.
+    if any(ch in dsn for ch in (chr(39), chr(34), chr(92))):
+        raise SystemExit("UNSUPPORTED_BACKUP_QUOTING")
+    for tok in dsn.split():
+        if "=" not in tok:
+            raise SystemExit("UNSUPPORTED_BACKUP_KV")
+        k, v = tok.split("=", 1)
+        if k not in allowed or k in kv:
+            raise SystemExit("UNSUPPORTED_BACKUP_KEY")
+        kv[k] = v
+    host = kv.get("host", host)
+    port = kv.get("port", port)
+    db = kv.get("dbname", "")
+else:
+    raise SystemExit("UNSUPPORTED_BACKUP_DSN")
+if host != "db" or port != "5432":
+    raise SystemExit("UNSUPPORTED_BACKUP_TARGET")
+if not re.fullmatch(r"[A-Za-z0-9_]+", db):
+    raise SystemExit("INVALID_BACKUP_DB")
+print(f"{host}|{port}|{db}")
+' | tr -d '\r\n')"
+IFS='|' read -r APP_HOST APP_PORT APP_DB <<< "${APP_TARGET}"
+IFS='|' read -r BACKUP_HOST BACKUP_PORT BACKUP_DB <<< "${BACKUP_TARGET}"
+if [[ "${APP_HOST}" != "db" || "${APP_PORT}" != "5432" || -z "${APP_DB}" || ! "${APP_DB}" =~ ^[A-Za-z0-9_]+$ ]]; then
+  echo "错误：业务数据库连接目标不受本脚本支持或库名非法，请核对 Compose 配置后重试。" >&2
+  exit 1
+fi
+if [[ "${BACKUP_HOST}" != "${APP_HOST}" || "${BACKUP_PORT}" != "${APP_PORT}" || "${BACKUP_DB}" != "${APP_DB}" ]]; then
+  echo "错误：backup 目标实例或库名与业务数据库不一致，已停止发布。" >&2
+  exit 1
+fi
+
 # A pre-migration image must not be started against a newer schema.
-HAS_VERSION="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT to_regclass('public.schema_versions') IS NOT NULL")"
+HAS_VERSION="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d "${APP_DB}" -tAc "SELECT to_regclass('public.schema_versions') IS NOT NULL")"
 DB_VERSION=0
 if [[ "$HAS_VERSION" == "t" ]]; then
-  DB_VERSION="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT coalesce(max(version),0) FROM schema_versions")"
+  DB_VERSION="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d "${APP_DB}" -tAc "SELECT coalesce(max(version),0) FROM schema_versions")"
 fi
 TARGET_VERSION="$("${COMPOSE[@]}" run --rm -T --no-deps --entrypoint python init -c 'from ledger.migrations import CURRENT; print(CURRENT)')"
 if [[ ! "$TARGET_VERSION" =~ ^[0-9]+$ || ! "$DB_VERSION" =~ ^[0-9]+$ ]] || (( TARGET_VERSION < DB_VERSION )); then
   echo "目标镜像与数据库版本不兼容，已停止发布。" >&2
   exit 1
 fi
-HAS_TRADES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT COALESCE(to_regclass('public.trades')::text, '')" | tr -d '[:space:]')"
+HAS_TRADES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d "${APP_DB}" -tAc "SELECT COALESCE(to_regclass('public.trades')::text, '')" | tr -d '[:space:]')"
 LEGACY_STOCK=f
 # Old workers cannot replay us_stock. Quiesce them before changing existing rows.
-HAS_PRODUCTS="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT to_regclass('public.products') IS NOT NULL")"
+HAS_PRODUCTS="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d "${APP_DB}" -tAc "SELECT to_regclass('public.products') IS NOT NULL")"
 if [[ "${HAS_PRODUCTS}" == "t" ]]; then
-  LEGACY_STOCK="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d ledger -tAc "SELECT EXISTS (SELECT 1 FROM public.products WHERE kind = 'stock')")"
+  LEGACY_STOCK="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U ledger -d "${APP_DB}" -tAc "SELECT EXISTS (SELECT 1 FROM public.products WHERE kind = 'stock')")"
 fi
+RESTORE_WRITERS_ON_ERROR=0
 if [[ "$LEGACY_STOCK" == "t" ]] || { [[ -n "$HAS_TRADES" ]] && (( TARGET_VERSION > DB_VERSION )); }; then
   echo "迁移前暂停写入并强制备份"
+  RUNNING_OUTPUT="$("${COMPOSE[@]}" ps --status running --services)"
+  STOPPED_WRITERS=()
+  for svc in api market; do
+    if printf '%s\n' "${RUNNING_OUTPUT}" | grep -Fxq "$svc"; then
+      STOPPED_WRITERS+=("$svc")
+    fi
+  done
+  RESTORE_WRITERS_ON_ERROR=1
   "${COMPOSE[@]}" stop api market
   SKIP_BACKUP=0
 fi
@@ -135,6 +235,7 @@ else
 fi
 
 echo "[6/7] 执行初始化任务并更新服务..."
+RESTORE_WRITERS_ON_ERROR=0
 "${COMPOSE[@]}" run --rm --no-deps init
 "${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 api
 "${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 web

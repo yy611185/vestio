@@ -171,3 +171,37 @@ def test_transfer_exchange_trade_and_undo_align_with_portfolio(fx):
     totals = fx.report()["totals"]
     amounts(report["days"][-1], assets=totals["net_assets_cny"], pnl=totals["net_pnl_cny"])
     amounts(report["allocation"]["cash"], value=700)
+
+
+def test_xirr_solves_large_daily_moves():
+    drop = xirr([Decimal("-100"), Decimal("80")])
+    assert drop is not None
+    expected_drop = Decimal("0.8") ** 365 - Decimal("1")
+    assert abs(drop - expected_drop) < Decimal("1e-24")
+
+    gain = xirr([Decimal("-100"), Decimal("120")])
+    assert gain is not None
+    expected_gain = Decimal("1.2") ** 365 - Decimal("1")
+    assert abs(gain - expected_gain) / expected_gain < Decimal("1e-24")
+
+    # Multiple sign changes with non-unique roots (0.9, 1.0, 1.1) must return None
+    assert xirr([Decimal("-100"), Decimal("300"), Decimal("-299"), Decimal("99")]) is None
+
+    # Multiple sign changes with a unique positive root (f=1 -> 0%) must still solve
+    multi_unique = xirr([Decimal("-100"), Decimal("10"), Decimal("-10"), Decimal("100")])
+    assert multi_unique is not None and abs(multi_unique) < Decimal("1e-24")
+
+    # Extreme single-root move stays solvable
+    extreme = xirr([Decimal("-1"), Decimal("200000")])
+    assert extreme is not None and extreme > Decimal("0")
+
+
+def test_xirr_positive_axis_and_close_roots():
+    # Roots at 1, 1.02 and 1.03 fall between the old fixed sample points.
+    for amounts in ((-10000, 30500, -31006, 10506), (-10506, 31006, -30500, 10000)):
+        assert xirr(list(map(Decimal, amounts))) is None
+    # A root at 1 and a double root at 2 also have an ambiguous return.
+    assert xirr(list(map(Decimal, (-1, 5, -8, 4)))) is None
+    assert abs(xirr([Decimal("-1"), Decimal("1e18")]) / Decimal("1e6570") - 1) < Decimal("1e-24")
+    # -(x - 2)(x^2 + 1) has a single positive root away from 1.
+    assert abs(xirr(list(map(Decimal, (-1, 2, -1, 2)))) / (Decimal(2) ** 365) - 1) < Decimal("1e-24")

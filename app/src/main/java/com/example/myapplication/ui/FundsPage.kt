@@ -58,17 +58,19 @@ internal fun FundsPage(
     val api = repository.api
     val owner = context.permits(LedgerAction.Record)
     var error by remember { mutableStateOf<String?>(null) }
-    var report by remember(revision) { mutableStateOf<JSONObject?>(null) }
+    var formError by remember { mutableStateOf<String?>(null) }
+    var report by remember(context.ledgerId) { mutableStateOf<JSONObject?>(null) }
     var editor by rememberSaveable(context.ledgerId) { mutableStateOf<Boolean?>(null) }
     var cancel by remember { mutableStateOf<JSONObject?>(null) }
     val failure: (Exception) -> Unit = { ex -> onError(ex) { error = it } }
-    LaunchedEffect(revision) {
+    LaunchedEffect(context.ledgerId, revision) {
         error = null
         try {
             report = ledgerIo { api.funds(context.ledgerId) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is LedgerHttpException && e.status in listOf(403, 404)) report = null
             failure(e)
         }
     }
@@ -126,21 +128,23 @@ internal fun FundsPage(
         // 2. Dual Quick Action Row (Owner only)
         if (owner) {
             item {
-                if (active.isNotEmpty()) {
+                if (accounts.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (editor == false) {
-                            BentoOutlinedButton(
-                                onClick = { editor = null },
-                                enabled = ready,
-                                modifier = Modifier.weight(1f),
-                                minHeight = 44.dp
-                            ) { Text("收起资金表单", style = NumericTextStyles.Label) }
-                        } else {
-                            PrimaryButton(
-                                onClick = { editor = false },
-                                enabled = ready,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("+ 记资金流水", style = NumericTextStyles.Label) }
+                        if (active.isNotEmpty()) {
+                            if (editor == false) {
+                                BentoOutlinedButton(
+                                    onClick = { editor = null },
+                                    enabled = ready,
+                                    modifier = Modifier.weight(1f),
+                                    minHeight = 44.dp
+                                ) { Text("收起资金表单", style = NumericTextStyles.Label) }
+                            } else {
+                                PrimaryButton(
+                                    onClick = { editor = false },
+                                    enabled = ready,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("+ 记资金流水", style = NumericTextStyles.Label) }
+                            }
                         }
                         BentoOutlinedButton(
                             onClick = { editor = if (editor == true) null else true },
@@ -155,52 +159,60 @@ internal fun FundsPage(
                             )
                         }
                     }
+                    if (active.isEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Meta("全部账户已归档，当前仅支持新建日末对账；恢复账户后可继续记资金流水。")
+                    }
                 } else {
-                    BentoCard { Meta("请先在设置中添加或恢复投资账户。") }
-                }
-                error?.let {
-                    Spacer(Modifier.height(8.dp))
-                    StatusBanner(it, warn = true)
+                    BentoCard { Meta("请先在设置中添加投资账户。") }
                 }
             }
+        }
+        if (error != null) {
+            item { StatusBanner(error.orEmpty(), warn = true) }
         }
 
         // Inline Editor Bento Card
         if (owner) editor?.let { checking ->
             val ledgerId = context.ledgerId
-            if (ledgerId != null && active.isNotEmpty()) {
+            val candidateAccounts = if (checking) accounts else active
+            if (ledgerId != null && candidateAccounts.isNotEmpty()) {
                 item(key = "funds-editor-$checking") {
                     val options = if (checking) checkNames else movementNames
                     val draft = flowStore.fundsDraft(
                         ledgerId = ledgerId,
                         checking = checking,
                         defaultKind = options.keys.first(),
-                        defaultAccountId = active.first().id,
+                        defaultAccountId = candidateAccounts.first().id,
                         defaultDate = repository.today
                     )
                     BentoCard(Modifier.animateItem()) {
                         key(ledgerId, checking, draft.requestId) {
                             EntryEditor(
-                                accounts = active,
+                                accounts = if (checking) accounts else active,
                                 products = products,
                                 checking = checking,
                                 draft = draft,
                                 hidden = hidden,
                                 ready = ready,
+                                formError = formError,
                                 close = {
+                                    formError = null
                                     flowStore.clearFundsDraft(ledgerId, checking)
                                     editor = null
                                 }
                             ) { key, body ->
+                                formError = null
                                 operation.run(
                                     { api.addEntry(ledgerId, checking, key, body) },
                                     {
+                                        formError = null
                                         flowStore.clearFundsDraft(ledgerId, checking)
                                         editor = null
                                         changed()
                                         notify("已保存")
                                     },
-                                    { onError(it, notify) }
+                                    { onError(it) { msg -> formError = msg } }
                                 )
                             }
                         }
@@ -313,6 +325,12 @@ internal fun FundsPage(
                     if (section == "checks") {
                         val diffRaw = row.getString("difference")
                         val matched = !hidden && diffRaw.toBigDecimalOrNull()?.signum() == 0
+                        val qtyUnit = if (product?.kind?.name?.endsWith("_stock") == true) " 股" else " 份"
+                        fun formatCheckVal(raw: String, signed: Boolean = false): String = when {
+                            hidden -> "****"
+                            metric == "quantity" -> formatQuantity(raw, false) + qtyUnit
+                            else -> formatAmount(raw, false, currency, signed = signed)
+                        }
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -330,35 +348,37 @@ internal fun FundsPage(
                             }
                             Badge(
                                 text = if (hidden) "已隐藏" else if (matched) "已平账" else "有差额",
-                                ink = if (matched) extended.pnlNegative else extended.warn,
-                                background = if (matched) extended.pnlNegativeBg else extended.warnBg
+                                ink = if (matched) extended.success else extended.warn,
+                                background = if (matched) extended.successBg else extended.warnBg
                             )
                         }
                         BentoDivider()
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("对账单值", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                                NumberText(number("actual"), NumericTextStyles.Amount, colors.onSurface)
+                                NumberText(formatCheckVal(row.getString("actual")), NumericTextStyles.Amount, colors.onSurface)
                             }
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("系统账面", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                                NumberText(number("expected"), NumericTextStyles.Amount, colors.onSurface)
+                                NumberText(formatCheckVal(row.getString("expected")), NumericTextStyles.Amount, colors.onSurface)
                             }
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("差额", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
                                 NumberText(
-                                    number("difference"),
+                                    formatCheckVal(diffRaw, signed = true),
                                     NumericTextStyles.Amount,
-                                    if (matched) extended.pnlNegative else extended.warn
+                                    if (matched) extended.success else extended.warn
                                 )
                             }
                         }
                         row.optJSONArray("sources")?.let { sources ->
                             for (i in 0 until sources.length()) {
                                 val item = sources.getJSONObject(i)
+                                val srcText = if (item.isNull("source")) "待估值" else item.optString("source").ifBlank { "—" }
+                                val valText = if (item.isNull("value")) "待估值" else formatAmount(item.optString("value"), hidden, digits = 6)
                                 Meta(
                                     (if (item.optString("status") == "stale_fallback") "沿用 " else "") +
-                                        "${item.getString("label")} · ${item.optString("source")} · ${formatAmount(item.optString("value"), hidden, digits = 6)}"
+                                        "${item.getString("label")} · $srcText · $valText"
                                 )
                             }
                         }
@@ -387,7 +407,15 @@ internal fun FundsPage(
                             )
                         }
                         if (kind == "exchange") {
-                            Meta("到账 ${number("received")} ${row.getString("target_currency")} · 汇率 ${formatAmount(row.getString("rate"), hidden, digits = 6)}")
+                            val targetCcy = row.getString("target_currency")
+                            val paidDec = exactDecimal(row.optString("amount"))
+                            val gotDec = exactDecimal(row.optString("received"))
+                            val rateDisplay = if (hidden) "****"
+                            else if (paidDec != null && gotDec != null && paidDec.signum() > 0 && gotDec.signum() > 0) {
+                                if (currency == "CNY") "1 $targetCcy ≈ ${paidDec.divide(gotDec, 4, java.math.RoundingMode.HALF_UP).toPlainString()} CNY"
+                                else "1 $currency ≈ ${gotDec.divide(paidDec, 4, java.math.RoundingMode.HALF_UP).toPlainString()} $targetCcy"
+                            } else formatAmount(row.optString("rate"), false, digits = 6)
+                            Meta("到账 ${formatAmount(row.optString("received"), hidden, targetCcy)} · $rateDisplay")
                         }
                         if (owner && row.getString("origin") == "manual") {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -441,7 +469,7 @@ internal fun resolveFundsDraftAccount(accountId: Int, accounts: List<Account>): 
 @Composable
 private fun EntryEditor(
     accounts: List<Account>, products: List<Product>, checking: Boolean, draft: FundsDraft,
-    hidden: Boolean, ready: Boolean, close: () -> Unit, submit: (String, JSONObject) -> Unit
+    hidden: Boolean, ready: Boolean, formError: String? = null, close: () -> Unit, submit: (String, JSONObject) -> Unit
 ) {
     val options = if (checking) checkNames else movementNames
     val request = draft.requestId
@@ -498,10 +526,13 @@ private fun EntryEditor(
             })
         }
         val ccyLabel = product?.currency ?: if (kind == "net_assets_cny") "CNY" else currency
+        val allowNegative = checking && kind in listOf("cash", "net_assets_cny")
         InputField(
             (if (checking) "对账单数值" else if (custody) "转仓股数" else if (kind == "exchange") "实际付出" else "金额") +
                 if (custody || kind == "quantity") "" else " ($ccyLabel)",
-            draft.amount, { draft.amount = it }, KeyboardType.Decimal, hidden
+            draft.amount, { draft.amount = it },
+            if (allowNegative) KeyboardType.Text else KeyboardType.Decimal,
+            hidden
         )
         if (kind == "exchange") {
             DropdownField("到账币种", currencies.filterNot { it == currency }, other, { it }, { draft.otherCurrency = it })
@@ -518,6 +549,7 @@ private fun EntryEditor(
             StatusBanner("原所选账户已归档或不可用，请重新选择账户后再提交，或取消当前草稿。", warn = true)
         }
         if (invalidAmount || invalidReceived) Meta("请检查数字格式，千分位须每组三位，小数点请用 .", MaterialTheme.colorScheme.error)
+        formError?.let { StatusBanner(it, warn = true) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BentoOutlinedButton(onClick = close, enabled = ready, minHeight = 44.dp) {
                 Text("取消", style = NumericTextStyles.Label)

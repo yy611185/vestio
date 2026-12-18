@@ -76,7 +76,9 @@ internal fun VerifyPage(
         // 2. Bento Overview Zone (Full-Width Hero + 2x2 KPI Mini-Cards)
         item {
             val amount = position.metrics
-            val primaryAccount = position.accounts.firstOrNull()
+            val primaryAccount = position.accounts.firstOrNull { it.valuation.status == "pending_valuation" }
+                ?: position.accounts.firstOrNull { it.valuation.status == "stale_fallback" }
+                ?: position.accounts.firstOrNull()
             val primaryQuote = primaryAccount?.valuation
             val rate = if (hidden || active == null || position.kind == AssetKind.money) null else run {
                 val cost = amount.cost_cny?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return@run null
@@ -414,8 +416,8 @@ internal fun VerifyPage(
                         )
                         Badge(
                             text = if (account.snapshot_ready) "今日快照已落库" else "今日待记录",
-                            ink = if (account.snapshot_ready) extended.pnlNegative else extended.warn,
-                            background = if (account.snapshot_ready) extended.pnlNegativeBg else extended.warnBg
+                            ink = if (account.snapshot_ready) extended.success else extended.warn,
+                            background = if (account.snapshot_ready) extended.successBg else extended.warnBg
                         )
                     }
                     ProvenanceRow(
@@ -492,6 +494,14 @@ internal fun VerifyPage(
                 }
                 BentoDivider()
                 trade.historyFields(hidden).forEach { (label, value) -> ValueRow(label, value) }
+                if (!hidden && trade.input.note.isNotBlank()) Meta("备注：${trade.input.note}")
+                if (context.permits(LedgerAction.Record)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        LedgerTextButton(onClick = {
+                            onEdit(Editor(trade.input.kind, trade.input.product_id, trade.input.account_id, trade))
+                        }) { Text("更正", style = NumericTextStyles.Meta) }
+                    }
+                }
             }
         }
         if (history.size > limit.intValue) {
@@ -588,8 +598,8 @@ internal fun Trade.historyFields(hidden: Boolean): List<Pair<String, String>> = 
             if (currency != "CNY") {
                 add("$currency/CNY · ${business_fx.label}" to formatAmount(fx_rate, hidden, digits = 4))
                 add("人民币折算" to formatAmount(cash_cny, hidden, "CNY"))
-                if (kind == TradeKind.sell) add("人民币已实现盈亏" to formatAmount(realized_cny, hidden, "CNY", signed = true))
             }
+            if (kind == TradeKind.sell) add("人民币已实现盈亏" to formatAmount(realized_cny, hidden, "CNY", signed = true))
         }
     }
 }

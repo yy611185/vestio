@@ -177,6 +177,7 @@ export const CustomSelect = forwardRef<HTMLButtonElement, SelectProps>(function 
   </button>
   return <>
     {label ? <label>{label}{control}</label> : control}
+    {invalid && <small className="error" role="alert">请先选择{label ? `「${label}」` : '此项'}</small>}
     {/* Hidden inputs do not participate in constraint validation. */}
     {(name || required) && <input type={required ? 'text' : 'hidden'} tabIndex={-1} aria-hidden className="sr-only" autoComplete="off"
       name={name} disabled={disabled} required={required} value={current} onChange={() => {}}

@@ -66,25 +66,52 @@ VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
 
 def apk_path(root, item):
+    if not isinstance(item, dict):
+        return None
     name = item.get("apk_filename")
-    if not (item.get("apk_available") and isinstance(name, str)
+    sha = item.get("apk_sha256")
+    if not (item.get("apk_available") and isinstance(name, str) and isinstance(sha, str)
             and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*\.apk", name)
-            and ".." not in name and re.fullmatch(r"[0-9a-fA-F]{64}", item.get("apk_sha256") or "")):
+            and ".." not in name and re.fullmatch(r"[0-9a-fA-F]{64}", sha)):
         return None
     path = root / name
     return path if not path.is_symlink() and path.is_file() and path.resolve().parent == root else None
+
+
+def valid_release_item(item):
+    if not isinstance(item, dict) or not isinstance(item.get("version"), str):
+        return False
+    match = re.fullmatch(r"v([0-9]{1,6})\.([0-9]{1,2})\.([0-9]{1,2})", item["version"])
+    if not match:
+        return False
+    major, minor, patch = map(int, match.groups())
+    code = item.get("version_code")
+    minimum = item.get("min_supported_version_code")
+    return (type(code) is int and code == major * 10000 + minor * 100 + patch <= 2100000000
+            and (minimum is None or type(minimum) is int and 0 <= minimum <= code))
 
 
 def release_manifest():
     root = Path(os.getenv("RELEASES_DIR", "/releases")).resolve()
     try:
         data = json.loads((root / "manifest.json").read_text(encoding="utf8"))
-    except FileNotFoundError:
+        if not isinstance(data, dict):
+            data = {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError, UnicodeDecodeError):
         data = {}
-    latest = data.get("latest")
-    history = sorted(data.get("history", []), key=lambda x: x["version_code"], reverse=True)
+    latest = data.get("latest") if valid_release_item(data.get("latest")) else None
+    raw_history = data.get("history") if isinstance(data.get("history"), list) else []
+    history = sorted(
+        [item for item in raw_history if valid_release_item(item)],
+        key=lambda x: x["version_code"],
+        reverse=True,
+    )
     for item in history + ([latest] if latest else []):
         item["apk_available"] = apk_path(root, item) is not None
+        if not isinstance(item.get("notes"), str):
+            item["notes"] = ""
+        if not isinstance(item.get("released_at"), str):
+            item["released_at"] = ""
     return root, latest, history
 
 
@@ -100,7 +127,7 @@ def download_apk(version: str, uid=UID):
     if version != "latest" and not VERSION.fullmatch(version):
         fail(404, "版本不存在")
     root, latest, history = release_manifest()
-    item = latest if version == "latest" else next((x for x in history if x["version"] == version), None)
+    item = latest if version == "latest" else next((x for x in history if x.get("version") == version), None)
     path = apk_path(root, item) if item else None
     if not path:
         fail(404, "安装包不存在或已清理")
@@ -523,6 +550,8 @@ def correct_trade(ledger_id: int, trade_id: int, data: TradeInput, revision: str
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
         row = lookup_trade(db, ledger_id, trade_id)
+        if account_in(db, ledger_id, row.account_id).archived:
+            fail(409, "投资账户已归档，请先恢复后再操作")
         verify_revision(row, revision)
         audit(db, uid, "trade.edit", ledger_id, trade=row.id, previous=row.recorded_at)
         affected = {(row.account_id, row.product_id): row.date}
@@ -540,6 +569,8 @@ def delete_trade(ledger_id: int, trade_id: int, revision: str | None = None, uid
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
         row = lookup_trade(db, ledger_id, trade_id)
+        if account_in(db, ledger_id, row.account_id).archived:
+            fail(409, "投资账户已归档，请先恢复后再操作")
         verify_revision(row, revision)
         audit(db, uid, "trade.delete", ledger_id, trade=row.id, previous=row.recorded_at)
         db.delete(row)
@@ -675,9 +706,9 @@ def spreadsheet_text(value):
 def export(ledger_id: int, format: str, account_id: int | None = None, start: date | None = None,
            end: date | None = None, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid, owner=True)
-    trades = trade_rows(db, ledger_id, account_id, start, end)
     if format not in {"csv", "xlsx"}:
         fail(404, "支持 csv 和 xlsx")
+    trades = trade_rows(db, ledger_id, account_id, start, end)
     audit(db, uid, "export." + format, ledger_id, account=account_id, start=start, end=end, rows=len(trades))
     if format == "csv":
         output = io.StringIO(newline="")
@@ -868,8 +899,10 @@ def create_app(url=None):
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
         # Never echo credentials, invite codes or the raw input in a validation error.
-        issues = [{"loc": e["loc"], "msg": e["msg"] if e["type"] == "value_error" else "字段缺失、格式或长度不正确"}
-                  for e in exc.errors()]
+        issues = [{
+            "loc": e["loc"],
+            "msg": e["msg"].removeprefix("Value error, ") if e["type"] == "value_error" else "字段缺失、格式或长度不正确",
+        } for e in exc.errors()]
         return JSONResponse({"detail": issues}, status_code=422)
 
     from .funds import funds_router

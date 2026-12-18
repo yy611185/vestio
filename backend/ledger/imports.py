@@ -85,9 +85,8 @@ class ImportPlan:
     def parse(self, row, v):
         account_data = AccountInput(platform=v[0], name=v[1])
         key = (account_data.platform, account_data.name)
-        if key not in self.accounts:
-            self.accounts[key] = Account(ledger_id=self.ledger_id, **account_data.model_dump())
-        account = self.accounts[key]
+        new_account = key not in self.accounts
+        account = Account(ledger_id=self.ledger_id, **account_data.model_dump()) if new_account else self.accounts[key]
         if account is None:
             raise ValueError("同一平台有多个同名账户，无法唯一匹配，请先核对账本")
 
@@ -116,8 +115,9 @@ class ImportPlan:
             raise ValueError("新建标的须填写标的名称")
         name = product.name if product else v[5]
         checked = ProductInput(kind=kind, market=market, code=code, name=name, currency=currency)
-        if not product:
-            product = self.products[market, code] = Product(**checked.model_dump())
+        new_product = product is None
+        if new_product:
+            product = Product(**checked.model_dump())
         row["product_name"] = name
 
         trade_kind = row["trade_kind"] = enum_key(TRADES, v[8], "交易类型")
@@ -125,10 +125,15 @@ class ImportPlan:
         if v[16]:
             values["income_mode"] = enum_key(MODES, v[16], "收益口径")
         # IDs are placeholders for detached records until persist() flushes the dictionaries.
-        day = v[7].replace("/", "-") if re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", v[7]) else v[7]
+        match = re.fullmatch(r"([0-9]{4})([-/])([0-9]{1,2})\2([0-9]{1,2})", v[7])
+        day = f"{match.group(1)}-{int(match.group(3)):02d}-{int(match.group(4)):02d}" if match else v[7]
         data = TradeInput(account_id=account.id or 1, product_id=product.id or 1,
                           date=day, kind=trade_kind, note=v[17], **values)
         trade = Trade(**validated_trade(data, product))
+        if new_account:
+            self.accounts[key] = account
+        if new_product:
+            self.products[market, code] = product
         row["date"] = data.date.isoformat()
         row["summary"] = " · ".join(f"{LABELS[k]} {MODES.get(val, val)}" for k, val in values.items())
         return Item(account, product, trade, row)

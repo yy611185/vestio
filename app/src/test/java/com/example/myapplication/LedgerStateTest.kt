@@ -2,6 +2,7 @@ package com.example.myapplication
 
 import androidx.compose.ui.graphics.Color
 import com.example.myapplication.data.*
+import com.example.myapplication.ui.displayedRateSign
 import com.example.myapplication.ui.formatTradeNote
 import com.example.myapplication.ui.hasCashSummary
 import com.example.myapplication.ui.history
@@ -25,6 +26,12 @@ import java.math.BigDecimal
 import java.util.zip.ZipInputStream
 
 class LedgerStateTest {
+    @Test fun rateBadgeUsesRoundedSignWithGrouping() {
+        for ((value, sign) in listOf("1000.01" to 1, "-1000" to -1, "-0.004" to 0, "0.005" to 1)) {
+            assertEquals(sign, displayedRateSign(formatAmount(value, false, signed = true) + "%"))
+        }
+    }
+
     @Test fun groupedDecimalInputsPreservePrecision() {
         val value = "123,456,789,012,345,678,901,234,567,890.123456789012345678901234"
         assertEquals(value.replace(",", ""), exactDecimal(normalizeDecimalText(value))?.toPlainString())

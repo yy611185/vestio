@@ -16,28 +16,82 @@ def difference(a, b):
     return None if a is None or b is None else a - b
 
 
+def _downward_crossings(terms):
+    """Certify that every zero on [0, 1] crosses downwards.
+
+    Bound each monomial and its derivative by their endpoint values. Subdivide
+    only intervals that may contain a zero and lack a negative derivative bound.
+    Unresolved, repeated or numerically indistinguishable roots fail closed.
+    """
+    pending = [(ZERO, ONE)]
+    # At 60 digits this margin dominates rounding across the daily terms.
+    margin = sum(abs(c) * (n + 1) for n, c in terms) * Decimal("1e-50")
+    for _ in range(512):
+        if not pending:
+            return True
+        left, right = pending.pop()
+        lower = upper = slope = ZERO
+        for n, c in terms:
+            if not n:
+                lower += c
+                upper += c
+                continue
+            low, high = (left, right) if c > ZERO else (right, left)
+            lower += c * low ** n
+            upper += c * high ** n
+            slope += c * n * (high ** (n - 1) if n > 1 else ONE)
+        if lower > margin or upper < -margin or slope < -margin:
+            continue
+        mid = (left + right) / 2
+        if mid == left or mid == right:
+            return False
+        pending.extend(((left, mid), (mid, right)))
+    return not pending
+
+
 def xirr(flows):
     # Solve for a daily accumulation factor, then annualize on ACT/365.
     items = [(i, v) for i, v in enumerate(flows) if v]
     if len(items) < 2 or items[0][1] >= 0 or items[-1][1] <= 0:
         return None
     with localcontext() as ctx:
-        ctx.prec = 42
-        def residual(factor):
-            return sum(v * factor ** (items[-1][0] - i) for i, v in items)
-        lo, hi = Decimal('0.9'), Decimal('1.1')
-        if residual(lo) < 0 or residual(hi) > 0:
+        ctx.prec = 60
+        try:
+            # Cover the full positive axis using P(x) and -x^degree P(1/x).
+            # Both start positive at zero, and both preserve crossing direction.
+            direct = [(items[-1][0] - i, v) for i, v in items]
+            inverse = [(i - items[0][0], -v) for i, v in items]
+            if any(a > 0 > b for (_, a), (_, b) in zip(items, items[1:])):
+                if not _downward_crossings(direct) or not _downward_crossings(inverse):
+                    return None
+            balance = sum(v for _, v in items)
+            if not balance:
+                return ZERO
+            terms = inverse if balance > 0 else direct
+
+            def residual(x):
+                return sum(c * x ** n for n, c in terms)
+
+            # Start with a relative bracket even for very large daily gains.
+            hi = ONE
+            lo = hi / 2
+            while residual(lo) < 0:
+                hi, lo = lo, lo / 2
+                if not lo:
+                    return None
+            for _ in range(160):
+                mid = (lo + hi) / 2
+                value = residual(mid)
+                if not value:
+                    break
+                if value > 0:
+                    lo = mid
+                else:
+                    hi = mid
+            root = ONE / mid if balance > 0 else mid
+            return root ** 365 - ONE
+        except ArithmeticError:
             return None
-        for _ in range(100):
-            mid = (lo + hi) / 2
-            value = residual(mid)
-            if not value:
-                break
-            if value > 0:
-                lo = mid
-            else:
-                hi = mid
-        return mid ** 365 - ONE
 
 
 def periods(points, length):
