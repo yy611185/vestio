@@ -65,6 +65,11 @@ def test_releases(tmp_path, monkeypatch, fx):
     assert get().json() == dict(server_version="dev", latest=None, history=[])
     apk = tmp_path / "incoming"
     sha = hashlib.sha256(b"abc").hexdigest()
+    # GitHub Actions toJSON(needs.*.outputs) omits empty-string keys like min_supported_version.
+    apk.write_bytes(b"abc")
+    meta.publish(root, dict(version="v1.0.0", version_code=10000, notes_b64="YWJj"), apk, sha)
+    assert get().json()["latest"]["min_supported_version"] is None
+    assert get().json()["latest"]["force_update"] is False
     for i in range(1, 8):
         info = dict(version=f"v1.0.{i}", version_code=10000+i, notes_b64="YWJj",
                     min_supported_version="v1.0.1", force_update=True)
@@ -73,7 +78,7 @@ def test_releases(tmp_path, monkeypatch, fx):
     data = get().json()
     assert data["server_version"] == "v1.0.7"
     assert data["latest"]["min_supported_version_code"] == 10001
-    assert [x["apk_available"] for x in data["history"]] == [True]*5 + [False]*2
+    assert [x["apk_available"] for x in data["history"]] == [True]*5 + [False]*3
     assert len(list(root.glob("*.apk"))) == 5
     for suffix in ["/latest/apk", "/v1.0.3/apk"]:
         response = get(suffix)

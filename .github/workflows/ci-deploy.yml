@@ -382,7 +382,8 @@ jobs:
           import json, os
           plan = json.loads(os.environ["PLAN"])
           plan["version_code"] = int(plan["version_code"])
-          plan["force_update"] = json.loads(plan["force_update"])
+          plan["force_update"] = json.loads(plan.get("force_update") or "false")
+          plan.setdefault("min_supported_version", "")
           print(json.dumps(plan))
           PY
             scp "${SCP_OPTS[@]}" .release-plan.json "$SERVER_USER@$SERVER_HOST:$SERVER_DEPLOY_DIR/"

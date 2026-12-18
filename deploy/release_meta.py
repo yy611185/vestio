@@ -85,11 +85,11 @@ def publish(root, info, apk=None, expected=None):
     n = code(version)
     if n != info["version_code"] or any(x["version_code"] > n for x in history):
         raise ValueError("版本不一致或倒退")
-    minimum = info["min_supported_version"] or None
+    minimum = info.get("min_supported_version") or None
     item = dict(version=version, version_code=n, released_at=datetime.now(timezone.utc).isoformat(),
                 notes=base64.b64decode(info["notes_b64"], validate=True).decode(),
                 min_supported_version=minimum, min_supported_version_code=code(minimum) if minimum else None,
-                force_update=info["force_update"], apk_available=False, apk_filename=None, apk_size=None, apk_sha256=None)
+                force_update=bool(info.get("force_update", False)), apk_available=False, apk_filename=None, apk_size=None, apk_sha256=None)
     if apk:
         digest = hashlib.sha256()
         with apk.open("rb") as stream:
