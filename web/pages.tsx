@@ -5,7 +5,7 @@ import { ledgerPath, query, type Account, type Auth, type Client, type Grant, ty
 import { AccountSelect, field, Form, Input } from './forms'
 import { errorText, money, numberText, passwordChecks, sign, sourceLabel, tradeLabels } from './format'
 import { useTrades } from './use-trades'
-import { AssetTag, Metrics, Pnl, priceDigits, Status } from './portfolio'
+import { AssetMonogram, AssetTag, Metrics, Pnl, priceDigits, Status } from './portfolio'
 import { AppIcon, BrandMark } from './icons'
 import { Banner, Collapsible, ConfirmDialog, EASE_EXIT, ExpandSection, IconSwap, Segmented, TRANSITION_ENTER, TRANSITION_EXIT, TRANSITION_MICRO, TRANSITION_SWITCH } from './motion-primitives'
 
@@ -158,30 +158,34 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
             {t.currency !== 'CNY' && <small>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)}</small>}</>],
         ]
   const showFx = t.currency !== 'CNY' && t.kind !== 'split' && t.kind !== 'money_update'
+  const showNote = !hidden && Boolean(note)
   return (
     <article className="panel trade-card">
       <div className="split trade-header">
-        <div>
-          <div className="trade-title">
-            <span className={tradeTone(t.kind)}>{tradeLabels[t.kind]}</span>
-            <button type="button" className="link asset-name" onClick={() => open(t.product_id)}>{p?.name ?? ('标的 #' + t.product_id)}</button>
+        <div className="holding-card-id">
+          {p && <AssetMonogram kind={p.kind} size="sm" />}
+          <div style={{ minWidth: 0 }}>
+            <div className="trade-title">
+              <span className={tradeTone(t.kind)}>{tradeLabels[t.kind]}</span>
+              <button type="button" className="link asset-name" onClick={() => open(t.product_id)}>{p?.name ?? ('标的 #' + t.product_id)}</button>
+            </div>
+            <small className="security-meta">
+              {p && <AssetTag kind={p.kind} />}
+              {p?.code && <span>{p.code}</span>}
+              <span>· {t.date} · {a ? `${a.platform} / ${a.name}` : `账户 ${t.account_id}`}</span>
+            </small>
           </div>
-          <small className="security-meta">
-            {p && <AssetTag kind={p.kind} />}
-            {p?.code && <span>{p.code}</span>}
-            <span>· {t.date} · {a ? `${a.platform} / ${a.name}` : `账户 ${t.account_id}`}</span>
-          </small>
         </div>
         {headline}
       </div>
       <Metrics items={metrics} />
-      {(showFx || note || owner) && <div className="trade-footer">
+      {(showFx || showNote || owner) && <div className="trade-footer">
         <div className="trade-meta">
           {showFx && <div className="quote-line">
             <Status quote={t.business_fx} />
             <span>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)} · {sourceLabel(t.business_fx)} · {t.business_fx.business_date ?? '—'}</span>
           </div>}
-          {note && <TradeNote note={note} longNote={longNote} />}
+          {showNote && <TradeNote note={note} longNote={longNote} />}
         </div>
         {owner && <div className="actions trade-actions">
           <button type="button" onClick={() => edit(t)}>更正</button>
@@ -262,8 +266,16 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
       >
         {!closed.length && <p className="panel empty">暂无已清仓标的</p>}
         {closed.map(p => <article key={p.product_id} className="panel holding">
-          <div className="split"><h3>{p.name} · {p.code}</h3><span className="badge">已清仓</span></div>
-          <small className="security-meta"><AssetTag kind={p.kind} />{p.accounts.map(a => a.platform + ' / ' + a.account_name).join('、')}</small>
+          <div className="split">
+            <div className="holding-card-id">
+              <AssetMonogram kind={p.kind} size="sm" />
+              <div>
+                <h3>{p.name} · {p.code}</h3>
+                <small className="security-meta">{p.accounts.map(a => a.platform + ' / ' + a.account_name).join('、')}</small>
+              </div>
+            </div>
+            <span className="badge">已清仓</span>
+          </div>
           <Metrics items={[
             ['已实现盈亏', <Pnl value={p.realized_cny} hidden={hidden} />],
             ['累计净分红', money(p.dividends_cny, hidden)],
@@ -320,7 +332,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
           const a = accounts.find(item => item.id === t.account_id)
           const p = products.find(item => item.id === t.product_id)
           return <tr key={t.id}><td className="date-cell">{t.date}</td>
-            <td>{a?.name ?? t.account_id} / {p?.name ?? t.product_id}<small>{p?.code} {t.note}</small></td>
+            <td>{a?.name ?? t.account_id} / {p?.name ?? t.product_id}<small>{p?.code}{!hidden && t.note ? ' ' + t.note : ''}</small></td>
             <td>{tradeLabels[t.kind]}{t.quantity != null && <small>{numberText(t.quantity, hidden)} 份</small>}
               {t.ratio != null && <small>拆股 {numberText(t.ratio, hidden)} 倍</small>}</td>
             <td>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}

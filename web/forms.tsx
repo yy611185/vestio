@@ -193,6 +193,8 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   const decimalFields = fields[kind].map(name => kind === 'opening' && name === 'amount' && openingMode === 'price' ? 'price' : name)
   const [date, setDate] = useState(trade?.date ?? today())
   const [inputs, setInputs] = useState<Record<string, string>>({})
+  const [note, setNote] = useState(trade?.note ?? '')
+  const [replaceHiddenNote, setReplaceHiddenNote] = useState(false)
   const [historicFx, setHistoricFx] = useState<{ key: string; value: string | null }>()
   const historicKey = product && product.currency !== 'CNY' && date && date < today() ? product.currency + date : ''
   useEffect(() => {
@@ -242,7 +244,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   return <Form footerHint={trade ? undefined : !accountId || !product ? '请选择投资账户和标的' : '以业务日为准核算收益'}
     onBusy={onBusy} label={trade ? '保存更正' : '保存交易'} onSave={async data => {
     const payload: TradeInput = { account_id: Number(accountId), product_id: Number(productId), kind,
-      date: field(data, 'date'), note: field(data, 'note') }
+      date: field(data, 'date'), note: note.trim() }
     for (const name of decimalFields) {
       const value = normalizeDecimal(field(data, name))
       if (!value && name === 'fee') continue
@@ -310,6 +312,28 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
       </ExpandSection>
     </section>
     {trade && <Banner tone="info">保存后，服务端会从受影响的业务日起重算成本批次、盈亏和每日快照。</Banner>}
-    <label>备注（选填）<textarea name="note" maxLength={500} defaultValue={trade?.note} placeholder="可记录交易原因、券商流水号等" onChange={() => onDirty?.(true)} /></label>
+    {hidden ? (
+      trade?.note && !replaceHiddenNote ? (
+        <div className="subpanel masked-note-box">
+          <div className="split">
+            <span>备注（选填） · 隐私模式下已隐藏（****），保存将保留原值</span>
+            <button type="button" onClick={() => { setReplaceHiddenNote(true); setNote(''); onDirty?.(true) }}>替换备注</button>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gap: 6 }}>
+          <Input name="note" label="备注（选填）" type="password" maxLength={500} value={note}
+            placeholder="可选备注说明（隐私模式隐藏输入）"
+            onChange={e => { setNote(e.target.value); onDirty?.(true) }} />
+          {replaceHiddenNote && trade?.note && (
+            <button type="button" className="link" style={{ justifySelf: 'start' }}
+              onClick={() => { setNote(trade.note ?? ''); setReplaceHiddenNote(false) }}>恢复原备注</button>
+          )}
+        </div>
+      )
+    ) : (
+      <label>备注（选填）<textarea name="note" maxLength={500} value={note} placeholder="可记录交易原因、券商流水号等"
+        onChange={e => { setNote(e.target.value); setReplaceHiddenNote(true); onDirty?.(true) }} /></label>
+    )}
   </Form>
 }

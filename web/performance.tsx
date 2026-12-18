@@ -282,20 +282,67 @@ export function Performance({ client, path, version }: { client: Client; path: s
       <section className="panel">
         <h2>当前资产配置 <small>人民币</small></h2>
         {!allocation.length && <p className="muted">暂无持仓或现金余额</p>}
-        {allocation.map(([k, a]) => {
-          const width = a.weight == null ? 0 : Math.min(100, Math.max(0, new Exact(a.weight).times(100).toNumber()))
-          return (
-            <div key={k} className="allocation-item">
-              <div className="split">
-                <span>{k === 'cash' ? '现金' : assetLabels[k as AssetKind]}</span>
-                <span>{amount(a.value)}　{percent(a.weight)}</span>
+        {allocation.length > 0 && (() => {
+          const colorMap: Record<string, string> = {
+            us_stock: 'var(--us)', hk_stock: 'var(--hk)', qdii: 'var(--qdii)',
+            fund: 'var(--fund)', money: 'var(--money)', cash: 'var(--cash)',
+          }
+          const weights = allocation.map(([, a]) => a.weight == null ? null : new Exact(a.weight))
+          const totalWeight = weights.every((w): w is InstanceType<typeof Exact> => w != null)
+            ? weights.reduce((s, w) => s.plus(w), new Exact(0))
+            : null
+          const canDrawChart = weights.every((w): w is InstanceType<typeof Exact> => w != null && w.gte(0) && w.lte(1))
+            && totalWeight != null && totalWeight.gt(0) && totalWeight.lte('1.005')
+          const r = 27
+          const c = 2 * Math.PI * r
+          let offset = 0
+          return <>
+            {canDrawChart ? (
+              <div className="donut-layout" style={{ paddingBottom: 4 }}>
+                <svg className="donut-svg" viewBox="0 0 76 76" aria-hidden="true">
+                  <circle cx="38" cy="38" r={r} fill="none" stroke="var(--track)" strokeWidth="11" />
+                  <g transform="rotate(-90 38 38)">
+                    {allocation.map(([k], idx) => {
+                      const ratio = weights[idx]!.toNumber()
+                      const segLen = ratio * c
+                      const dashOffset = -offset
+                      offset += segLen
+                      return segLen > 0 ? <circle key={k} cx="38" cy="38" r={r} fill="none" stroke={colorMap[k] ?? 'var(--muted)'}
+                        strokeWidth="11" strokeDasharray={`${segLen} ${c}`} strokeDashoffset={dashOffset} /> : null
+                    })}
+                  </g>
+                </svg>
+                <div className="donut-legend">
+                  {allocation.map(([k, a]) => <div key={k} className="profit-row">
+                    <span className="donut-legend-left"><i className={'donut-dot ' + k + '-dot'} aria-hidden="true" /><span>{k === 'cash' ? '现金' : assetLabels[k as AssetKind]}</span></span>
+                    <strong className="tnum">{percent(a.weight)}</strong>
+                  </div>)}
+                </div>
               </div>
-              <div className="allocation-track" aria-hidden="true">
-                <div className={'allocation-fill ' + k} style={{ width: width.toFixed(2) + '%' }} />
-              </div>
-            </div>
-          )
-        })}
+            ) : (
+              <p className="muted">含缺值或负余额，暂不绘制占比图，仅列示各项数值。</p>
+            )}
+            {allocation.map(([k, a], idx) => {
+              const w = weights[idx]
+              return (
+                <div key={k} className="allocation-item">
+                  <div className="split">
+                    <span className="donut-legend-left">
+                      <i className={'donut-dot ' + k + '-dot'} aria-hidden="true" />
+                      <span>{k === 'cash' ? '现金' : assetLabels[k as AssetKind]}</span>
+                    </span>
+                    <span className="tnum">{amount(a.value)}　{percent(a.weight)}</span>
+                  </div>
+                  {canDrawChart && w && (
+                    <div className="allocation-track" aria-hidden="true">
+                      <div className={'allocation-fill ' + k} style={{ width: w.times(100).toFixed(2) + '%' }} />
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </>
+        })()}
       </section>
     </div>
   </div>

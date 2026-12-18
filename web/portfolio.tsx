@@ -23,30 +23,154 @@ export function Status({ quote }: { quote: Quote }) {
   </span>
 }
 const tags: Record<AssetKind, string> = { us_stock: '美股', hk_stock: '港股', qdii: 'QDII', fund: '公募', money: '货基' }
+const monogramText: Record<AssetKind, string> = { us_stock: 'US', hk_stock: 'HK', qdii: 'QD', fund: '公', money: '¥' }
+const kindColorVar: Record<AssetKind, string> = {
+  us_stock: 'var(--us)', hk_stock: 'var(--hk)', qdii: 'var(--qdii)', fund: 'var(--fund)', money: 'var(--money)',
+}
+
 export function AssetTag({ kind }: { kind: AssetKind }) {
   return <span className={'asset-tag ' + kind} title={assetLabels[kind]}>{tags[kind]}</span>
+}
+export function AssetMonogram({ kind, size = 'md' }: { kind: AssetKind; size?: 'md' | 'sm' }) {
+  return <span className={'monogram ' + kind + (size === 'sm' ? ' sm' : '')} title={assetLabels[kind]} aria-hidden="true">{monogramText[kind]}</span>
 }
 function ReturnBadge({ cost, pnl }: { cost: string; pnl: string }) {
   const rate = new Exact(pnl).div(cost).times(100)
   const label = (rate.gt(0) ? '+' : '') + rate.toFixed(2) + '%'
-  return <span className={'return' + (rate.gt(0) ? ' gain' : rate.lt(0) ? ' loss' : '')}
+  return <span className={'return tnum' + (rate.gt(0) ? ' gain' : rate.lt(0) ? ' loss' : '')}
     title="未实现收益率" aria-label={'未实现收益率 ' + label}>{label}</span>
 }
 export const priceDigits = (kind: AssetKind) => kind === 'hk_stock' ? 3 : kind === 'fund' || kind === 'qdii' ? 4 : 2
 const kinds = Object.keys(assetLabels) as AssetKind[]
-function Distribution({ portfolio }: { portfolio: Portfolio }) {
-  const amounts = kinds.map(kind => portfolio.positions.filter(p => p.kind === kind).flatMap(p => p.accounts)
-    .reduce((sum, a) => sum.plus(a.market_value_cny ?? '0'), new Exact(0)))
-  const baseline = amounts.reduce((sum, amount) => sum.plus(amount), new Exact(0))
-  if (!baseline.gt(0)) return null
-  const widths = amounts.map(amount => amount.div(baseline).times(100))
-  return <>
-    <div className="allocation" aria-hidden="true">{kinds.map((kind, index) => <span key={kind} className={kind} style={{ width: widths[index].toFixed(6) + '%' }} />)}</div>
-    <div className="legend" aria-label="按已估值市值统计资产占比">
-      {kinds.map((kind, index) => <span key={kind}><i className={kind} />{assetLabels[kind]} {widths[index].toFixed(1)}%</span>)}
-    </div>
-  </>
+
+function sumExact(values: Amount[]): Amount {
+  if (!values.length || values.some(v => v == null)) return null
+  return values.reduce((sum, v) => sum.plus(v!), new Exact(0)).toFixed()
 }
+
+function activeReturnTotals(positions: Position[]) {
+  const nonMoney = positions.filter(p => p.kind !== 'money')
+  if (!nonMoney.length) return null
+  if (nonMoney.some(p => p.cost_cny == null || p.unrealized_cny == null)) return null
+  const cost = nonMoney.reduce((sum, p) => sum.plus(p.cost_cny!), new Exact(0))
+  if (!cost.gt(0)) return null
+  const pnl = nonMoney.reduce((sum, p) => sum.plus(p.unrealized_cny!), new Exact(0))
+  return { cost: cost.toFixed(), pnl: pnl.toFixed() }
+}
+
+function DistributionDonut({
+  portfolio,
+  hidden,
+  selectedCategory,
+  onSelectCategory,
+}: {
+  portfolio: Portfolio
+  hidden: boolean
+  selectedCategory: AssetKind | ''
+  onSelectCategory: (kind: AssetKind | '') => void
+}) {
+  const allAccounts = portfolio.positions.flatMap(p => p.accounts)
+  const unvaluedCount = allAccounts.filter(a => a.market_value_cny == null).length
+  const isPartial = portfolio.totals.market_value_cny === null || unvaluedCount > 0
+  const slices = kinds
+    .map(kind => {
+      const valued = portfolio.positions
+        .filter(p => p.kind === kind)
+        .flatMap(p => p.accounts)
+        .filter((a): a is AccountPosition & { market_value_cny: string } => a.market_value_cny != null)
+      const amount = valued.reduce((sum, a) => {
+        const val = new Exact(a.market_value_cny)
+        return val.gt(0) ? sum.plus(val) : sum
+      }, new Exact(0))
+      return { kind, amount }
+    })
+    .filter(item => item.amount.gt(0))
+    .sort((a, b) => b.amount.comparedTo(a.amount))
+  const total = slices.reduce((sum, item) => sum.plus(item.amount), new Exact(0))
+  const r = 27
+  const c = 2 * Math.PI * r
+
+  if (hidden) {
+    return (
+      <div className="donut-layout">
+        <svg className="donut-svg" viewBox="0 0 76 76" aria-hidden="true">
+          <circle cx="38" cy="38" r={r} fill="none" stroke="var(--track)" strokeWidth="11" />
+        </svg>
+        <p className="donut-empty">隐私模式已隐藏资产占比</p>
+      </div>
+    )
+  }
+
+  if (!total.gt(0)) {
+    return (
+      <div className="donut-layout">
+        <svg className="donut-svg" viewBox="0 0 76 76" aria-hidden="true">
+          <circle cx="38" cy="38" r={r} fill="none" stroke="var(--track)" strokeWidth="11" />
+        </svg>
+        <p className="donut-empty">{unvaluedCount > 0 ? `${unvaluedCount} 项持仓待估值` : '暂无已估值持仓'}</p>
+      </div>
+    )
+  }
+
+  let offset = 0
+  return (
+    <div className="dist-body">
+      <div className="donut-layout" aria-label={isPartial ? '按已估值部分统计资产占比' : '按已估值市值统计资产占比'}>
+        <svg className="donut-svg" viewBox="0 0 76 76" aria-hidden="true">
+          <circle cx="38" cy="38" r={r} fill="none" stroke="var(--track)" strokeWidth="11" />
+          <g transform="rotate(-90 38 38)">
+            {slices.map(slice => {
+              const ratio = slice.amount.div(total).toNumber()
+              const segLen = ratio * c
+              const dashOffset = -offset
+              offset += segLen
+              const dimmed = selectedCategory && selectedCategory !== slice.kind
+              return (
+                <circle
+                  key={slice.kind}
+                  cx="38"
+                  cy="38"
+                  r={r}
+                  fill="none"
+                  stroke={kindColorVar[slice.kind]}
+                  strokeWidth="11"
+                  strokeDasharray={`${segLen} ${c}`}
+                  strokeDashoffset={dashOffset}
+                  opacity={dimmed ? 0.28 : 1}
+                />
+              )
+            })}
+          </g>
+        </svg>
+        <div className="donut-legend">
+          {slices.map(slice => {
+            const pct = slice.amount.div(total).times(100)
+            const active = selectedCategory === slice.kind
+            return (
+              <button
+                key={slice.kind}
+                type="button"
+                className={'donut-legend-item' + (active ? ' active' : '')}
+                aria-pressed={active}
+                onClick={() => onSelectCategory(active ? '' : slice.kind)}
+              >
+                <span className="donut-legend-left">
+                  <i className={'donut-dot ' + slice.kind + '-dot'} aria-hidden="true" />
+                  <span>{tags[slice.kind]}</span>
+                </span>
+                <span className="donut-pct tnum">{pct.toFixed(1)}%</span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      {isPartial && (
+        <p className="profit-footnote tnum">仅统计已估值部分（{unvaluedCount} 项待估值未计入）</p>
+      )}
+    </div>
+  )
+}
+
 function valuationSummary(a: AccountPosition, p: Position, hidden: boolean) {
   return <div className="quote-line" key={a.account_id}><Status quote={a.valuation} />
     <span>{a.valuation.status === 'pending_valuation'
@@ -131,170 +255,374 @@ export function AlertCenter({ alerts, open, onValuate, valuing }: {
   </section>
 }
 
-export function Overview({ report, accounts, hidden, toggleHidden, history, open, update, hideEmptyHoldings }: {
+export function Overview({ report, hidden, toggleHidden, history, open, update, hideEmptyHoldings }: {
   report: Portfolio; accounts: Account[]; hidden: boolean; toggleHidden: () => void
   history: () => void; open: (id: number) => void; update?: (id: number, accountId?: number) => void; hideEmptyHoldings?: boolean
 }) {
   const [platform, setPlatform] = useState('')
   const [compact, setCompact] = useState(() => !window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.layout') === 'table')
   const closedCount = report.closed_positions?.length ?? 0
-  const { totals, positions, usd_cny: fx, hkd_cny: hk } = report
+  const { totals, positions } = report
   const platforms = [...new Set(positions.flatMap(p => p.accounts.map(a => a.platform)))]
   const activeKinds = kinds.filter(k => positions.some(p => p.kind === k))
   const [category, setCategory] = useState<AssetKind | ''>('')
   const effectivePlatform = platforms.includes(platform) ? platform : ''
   const effectiveCategory = category && activeKinds.includes(category) ? category : ''
-  const shown = positions.filter(p => !effectiveCategory || p.kind === effectiveCategory).map(p => ({ p, rows: p.accounts.filter(a => !effectivePlatform || a.platform === effectivePlatform) })).filter(row => row.rows.length)
+  const shown = positions
+    .filter(p => !effectiveCategory || p.kind === effectiveCategory)
+    .map(p => ({ p, rows: p.accounts.filter(a => !effectivePlatform || a.platform === effectivePlatform) }))
+    .filter(row => row.rows.length)
   const hasCash = totals.cash_cny === null || totals.cash_income_cny === null || !new Exact(totals.cash_cny).eq(0) || !new Exact(totals.cash_income_cny).eq(0)
-  const hasUsd = positions.some(p => p.currency === 'USD')
-  const hasHkd = positions.some(p => p.currency === 'HKD')
-  const showUsdFx = hasUsd || (positions.length > 0 && fx.value != null)
-  const showHkdFx = Boolean(hk && hasHkd)
   const hasFilters = Boolean(effectivePlatform || effectiveCategory)
+  const heroReturn = !hidden ? activeReturnTotals(positions) : null
+
   return <>
-    <section className="hero">
-      <div className="split"><p>人民币总市值</p>
-        <button type="button" className="icon-btn hero-privacy" aria-pressed={hidden} onClick={toggleHidden}>
-          <IconSwap name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
-          <span>{hidden ? '显示金额' : '隐藏金额'}</span>
-        </button>
+    <section className="overview-matrix" aria-label="资产总览指标">
+      <div className="hero-card">
+        <div className="hero-top">
+          <span className="hero-label">总资产市值 (CNY)</span>
+          <div className="actions">
+            {totals.market_value_cny === null
+              ? <span className="badge warn">部分待估值</span>
+              : heroReturn && <ReturnBadge cost={heroReturn.cost} pnl={heroReturn.pnl} />}
+            <button type="button" className="icon-btn hero-privacy" aria-pressed={hidden} onClick={toggleHidden}>
+              <IconSwap name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
+              <span>{hidden ? '显示' : '隐藏'}</span>
+            </button>
+          </div>
+        </div>
+        <div>
+          <strong className="hero-value">
+            <MaskedValue hidden={hidden}>
+              {totals.market_value_cny === null ? '部分资产待估值' : money(totals.market_value_cny, hidden)}
+            </MaskedValue>
+          </strong>
+          {totals.market_value_cny === null && (
+            <p className="hero-subline tnum">已估值部分 {money(totals.known_market_value_cny, hidden)}</p>
+          )}
+        </div>
+        {(totals.cash_cny === null || totals.cash_income_cny === null) && (
+          <p className="hero-fx warn">部分现金缺少汇率，暂无法折算，请在资金与对账中查看。</p>
+        )}
+        <div className="hero-foot">
+          <div className="hero-pnl-group">
+            <span className="hero-pnl-label">总盈亏</span>
+            <strong className="hero-pnl-val">
+              <MaskedValue hidden={hidden}><Pnl value={totals.net_pnl_cny} hidden={hidden} /></MaskedValue>
+            </strong>
+          </div>
+          {hasCash ? (
+            <span className="hero-cash-summary tnum">
+              含现金总资产 {money(totals.net_assets_cny, hidden)} · 现金 {money(totals.cash_cny, hidden)}
+            </span>
+          ) : (
+            <span className="hero-cash-summary tnum">
+              当前持仓 {positions.length} 项{closedCount > 0 ? ` · 已清仓 ${closedCount} 项` : ''}
+            </span>
+          )}
+        </div>
       </div>
-      <strong className="hero-value">
-        <MaskedValue hidden={hidden}>
-          {totals.market_value_cny === null ? '部分资产待估值' : money(totals.market_value_cny, hidden)}
-        </MaskedValue>
-      </strong>
-      {totals.market_value_cny === null && <p>已估值部分 {money(totals.known_market_value_cny, hidden)}</p>}
-      {hasCash && <p className="hero-fx">现金 {money(totals.cash_cny, hidden)} · 含现金总资产 {money(totals.net_assets_cny, hidden)}</p>}
-      {(totals.cash_cny === null || totals.cash_income_cny === null) &&
-        <p className="hero-fx">部分现金缺少汇率，暂无法折算，请在资金与对账中查看。</p>}
-      {showUsdFx && <p className="hero-fx">美元兑人民币 {numberText(fx.value, hidden, 4)} · {fx.business_date ?? '—'} · {sourceLabel(fx)} <Status quote={fx} /></p>}
-      {showHkdFx && hk && <p className="hero-fx">港元兑人民币 {numberText(hk.value, hidden, 4)} · {hk.business_date ?? '—'} · {sourceLabel(hk)} <Status quote={hk} /></p>}
-      <Metrics items={[
-        ['未实现盈亏', <MaskedValue hidden={hidden}><Pnl value={totals.unrealized_cny} hidden={hidden} /></MaskedValue>],
-        ['已实现盈亏', <MaskedValue hidden={hidden}><Pnl value={totals.realized_cny} hidden={hidden} /></MaskedValue>],
-        ['累计净分红', <MaskedValue hidden={hidden}>{money(totals.dividends_cny, hidden)}</MaskedValue>],
-        ['总盈亏', <MaskedValue hidden={hidden}><Pnl value={totals.net_pnl_cny} hidden={hidden} /></MaskedValue>],
-      ]} />
-      {hasCash && <p className="hero-fx">总盈亏已计入利息减独立费用及税费 {money(totals.cash_income_cny, hidden)}，未计入现金汇兑损益。</p>}
-      {!hidden && positions.length > 0 && <Distribution portfolio={report} />}
-    </section>
-    {(!hideEmptyHoldings || positions.length > 0 || closedCount > 0) && <>
-    <div className="split section-title">
-      <div className="actions">
-        <h2>持仓</h2>
-        {closedCount > 0 && positions.length > 0 && <button className="link" onClick={history}>已清仓 {closedCount} 个 · 查看交易历史</button>}
-      </div>
-      {positions.length > 0 && (
-        <Segmented
-          ariaLabel="持仓布局"
-          value={compact}
-          onChange={value => {
-            setCompact(value)
-            if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.layout', value ? 'table' : 'cards')
-          }}
-          options={[
-            { value: false, label: 'Bento 卡片', icon: 'grid' },
-            { value: true, label: '紧凑对账表', icon: 'table' },
-          ]}
+
+      <div className="dist-card">
+        <div className="bento-card-head">
+          <h2>资产分布</h2>
+          <div className="actions">
+            {!hidden && totals.market_value_cny === null && positions.some(p => p.accounts.some(a => a.market_value_cny != null)) && (
+              <span className="badge warn">仅已估值</span>
+            )}
+            {effectiveCategory && (
+              <button type="button" className="link" onClick={() => setCategory('')}>清除</button>
+            )}
+          </div>
+        </div>
+        <DistributionDonut
+          portfolio={report}
+          hidden={hidden}
+          selectedCategory={effectiveCategory}
+          onSelectCategory={setCategory}
         />
-      )}
-    </div>
-    {positions.length > 0 && (platforms.length > 1 || activeKinds.length > 1) && <>
-    {platforms.length > 1 && (
-      <PillStrip
-        className="scrollable"
-        ariaLabel="平台筛选"
-        value={effectivePlatform}
-        onChange={value => setPlatform(prev => prev === value ? '' : value)}
-        options={['', ...platforms].map(value => ({ value, label: value || '全部平台' }))}
-      />
-    )}
-    {activeKinds.length > 1 && (
-      <PillStrip
-        className="scrollable"
-        ariaLabel="资产类别筛选"
-        value={effectiveCategory}
-        onChange={value => setCategory(prev => prev === value ? '' : value)}
-        options={[
-          { value: '' as AssetKind | '', label: '全部类别' },
-          ...activeKinds.map(k => ({ value: k as AssetKind | '', label: assetLabels[k] })),
-        ]}
-      />
-    )}
-    </>}
-    {!positions.length && closedCount > 0 ? <section className="panel empty">
-      <p>当前暂无持仓，已有 {closedCount} 个已清仓标的保存在交易历史中。</p>
-      <button onClick={history}>查看交易历史</button>
-    </section> : !shown.length ? <div className="panel empty">
-      <p>{hasFilters ? '当前筛选下没有持仓记录' : '当前账本还没有持仓'}</p>
-      {hasFilters && <button type="button" onClick={() => { setPlatform(''); setCategory('') }}>重置筛选</button>}
-    </div> : compact ?
-      <motion.div
-        key="holdings-table"
-        className="table-wrap panel"
-        initial={{ opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={TRANSITION_SWITCH}
-      >
-        <table><thead><tr>
-          <th>标的与账户</th><th>估值来源与状态</th><th>原币市值 / 份额</th><th>人民币市值</th><th>未实现盈亏</th>
-        </tr></thead><tbody>
-          {shown.flatMap(({ p, rows }) => rows.map(a => <tr key={p.product_id + ':' + a.account_id}>
-            <td><button className="link" onClick={() => open(p.product_id)}>{p.name} · {p.code}</button> <AssetTag kind={p.kind} /><small>{a.platform} / {a.account_name}</small></td>
-            <td>{valuationSummary(a, p, hidden)}</td>
-            <td>{money(a.market_value, hidden, p.currency)}<small>{p.kind === 'money' ? '平台余额' : numberText(a.quantity, hidden)}</small></td>
-            <td>{money(a.market_value_cny, hidden)}</td><td><Pnl value={a.unrealized_cny} hidden={hidden} /></td>
-          </tr>))}
-        </tbody></table>
-      </motion.div> :
-      <motion.div
-        key={shown.length > 16 ? `bento:${effectivePlatform}:${effectiveCategory}` : 'bento-live'}
-        className="bento"
-        initial={shown.length > 16 ? { opacity: 0 } : false}
-        animate={{ opacity: 1 }}
-        transition={TRANSITION_SWITCH}
-      >
-        {shown.map(({ p, rows }) => {
-          const balance = (key: 'market_value' | 'market_value_cny' | 'unrealized_cny' | 'quantity' | 'cost_cny') => rows.length === p.accounts.length
-            ? p[key] : rows.length === 1 ? rows[0][key] : null
-          const split = rows.length > 1 && rows.length < p.accounts.length
-          const cost = balance('cost_cny')
-          const pnl = balance('unrealized_cny')
-          const pending = rows.flatMap(a => [a.valuation, a.fx]).find(q => q.status === 'pending_valuation')
-          const rate = !hidden && p.kind !== 'money' && cost != null && pnl != null && new Exact(cost).gt(0)
-            ? <ReturnBadge cost={cost} pnl={pnl} /> : null
-          const content = (
-            <>
-              <div className="split holding-header">
-                <div>
-                  <button className="link asset-name" onClick={e => { e.stopPropagation(); open(p.product_id) }}>{p.name}</button>
-                  <small className="security-meta"><AssetTag kind={p.kind} />{p.code} · {[...new Set(rows.map(a => a.platform))].join(' + ')}{(pending || rate) && <> · {rows.length} 个账户</>}</small>
+      </div>
+
+      <div className="profit-card">
+        <div className="bento-card-head">
+          <h2>收益构成</h2>
+        </div>
+        <div className="profit-rows">
+          <div className="profit-row">
+            <span>未实现盈亏</span>
+            <strong className="tnum"><MaskedValue hidden={hidden}><Pnl value={totals.unrealized_cny} hidden={hidden} /></MaskedValue></strong>
+          </div>
+          <div className="profit-row">
+            <span>已实现盈亏</span>
+            <strong className="tnum"><MaskedValue hidden={hidden}><Pnl value={totals.realized_cny} hidden={hidden} /></MaskedValue></strong>
+          </div>
+          <div className="profit-row">
+            <span>累计净分红</span>
+            <strong className="tnum"><MaskedValue hidden={hidden}>{money(totals.dividends_cny, hidden)}</MaskedValue></strong>
+          </div>
+        </div>
+        {hasCash && (
+          <p className="profit-footnote tnum">
+            总盈亏含现金净收益 {money(totals.cash_income_cny, hidden)}，不含现金汇兑
+          </p>
+        )}
+      </div>
+    </section>
+
+    {(!hideEmptyHoldings || positions.length > 0 || closedCount > 0) && <>
+      <div className="overview-toolbar">
+        <div className="toolbar-left">
+          {positions.length > 0 && platforms.length > 1 && (
+            <PillStrip
+              className="scrollable"
+              ariaLabel="平台筛选"
+              value={effectivePlatform}
+              onChange={value => setPlatform(prev => prev === value ? '' : value)}
+              options={['', ...platforms].map(value => ({ value, label: value || '全部' }))}
+            />
+          )}
+          {positions.length > 0 && activeKinds.length > 1 && (
+            <CustomSelect
+              className="category-select"
+              aria-label="资产类别筛选"
+              value={effectiveCategory}
+              onChange={value => setCategory(value as AssetKind | '')}
+              searchable={false}
+              options={[
+                { value: '', label: '全部类别' },
+                ...activeKinds.map(k => ({ value: k, label: assetLabels[k] })),
+              ]}
+            />
+          )}
+          <div className="toolbar-meta tnum">
+            <span>持仓明细 ({shown.length})</span>
+            {closedCount > 0 && positions.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button type="button" className="link" onClick={history}>已清仓 {closedCount} ›</button>
+              </>
+            )}
+          </div>
+        </div>
+        {positions.length > 0 && (
+          <Segmented
+            ariaLabel="持仓布局"
+            value={compact}
+            onChange={value => {
+              setCompact(value)
+              if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.layout', value ? 'table' : 'cards')
+            }}
+            options={[
+              { value: false, label: 'Bento 卡片', icon: 'grid' },
+              { value: true, label: '紧凑对账表', icon: 'table' },
+            ]}
+          />
+        )}
+      </div>
+
+      {!positions.length && closedCount > 0 ? (
+        <section className="panel empty">
+          <p>当前暂无持仓，已有 {closedCount} 个已清仓标的保存在交易历史中。</p>
+          <button onClick={history}>查看交易历史</button>
+        </section>
+      ) : !shown.length ? (
+        <div className="panel empty">
+          <p>{hasFilters ? '当前筛选下没有持仓记录' : '当前账本还没有持仓'}</p>
+          {hasFilters && <button type="button" onClick={() => { setPlatform(''); setCategory('') }}>重置筛选</button>}
+        </div>
+      ) : compact ? (
+        <motion.section
+          key="holdings-table"
+          className="reconcile-table-card"
+          aria-label="紧凑对账表"
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={TRANSITION_SWITCH}
+        >
+          <table className="reconcile-table">
+            <thead>
+              <tr>
+                <th>标的与账户</th>
+                <th>估值来源与状态</th>
+                <th className="num-col">原币市值与份额</th>
+                <th className="num-col">人民币市值</th>
+                <th className="num-col">未实现盈亏 / 收益率</th>
+                <th className="num-col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.flatMap(({ p, rows }) => rows.map(a => {
+                const digits = priceDigits(p.kind)
+                const rate = !hidden && p.kind !== 'money' && a.cost_cny != null && a.unrealized_cny != null && new Exact(a.cost_cny).gt(0)
+                  ? <ReturnBadge cost={a.cost_cny} pnl={a.unrealized_cny} /> : null
+                const unitLabel = p.kind.endsWith('_stock') ? ' 股' : ' 份'
+                const valDate = (a.valuation.business_date ?? a.valuation.as_of)?.slice(5)
+                return (
+                  <tr key={p.product_id + ':' + a.account_id}>
+                    <td>
+                      <div className="reconcile-cell-asset">
+                        <AssetMonogram kind={p.kind} size="sm" />
+                        <div className="reconcile-cell-stack">
+                          <button type="button" className="link asset-name" onClick={() => open(p.product_id)}>{p.name}</button>
+                          <small className="tnum">{p.kind === 'money' ? '货币基金' : p.code} · {a.platform} / {a.account_name}</small>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      {p.kind === 'money' ? (
+                        <div className="reconcile-cell-stack">
+                          <span className="tnum">
+                            {a.valuation.status === 'pending_valuation' ? <Status quote={a.valuation} /> : valDate ? '校对 ' + valDate : '手工校对'}
+                          </span>
+                          <small>余额核对模式</small>
+                        </div>
+                      ) : (
+                        <div className="quote-line">
+                          {a.valuation.status !== 'fresh' && <Status quote={a.valuation} />}
+                          <span className="tnum">
+                            {a.valuation.status === 'pending_valuation'
+                              ? '等待行情或净值'
+                              : `${p.kind === 'fund' || p.kind === 'qdii' ? '净值 ' : ''}${money(a.valuation.value, hidden, p.currency, false, digits)}`}
+                          </span>
+                          <small>{sourceLabel(a.valuation)}{valDate ? ' · ' + valDate : ''}</small>
+                          {p.currency !== 'CNY' && a.fx.status !== 'fresh' && <small>汇率 <Status quote={a.fx} /></small>}
+                        </div>
+                      )}
+                    </td>
+                    <td className="num-col">
+                      <div className="reconcile-cell-stack end">
+                        <span className="tnum">{money(a.market_value, hidden, p.currency)}</span>
+                        <small className="tnum">{p.kind === 'money' ? '人民币本位' : numberText(a.quantity, hidden) + unitLabel}</small>
+                      </div>
+                    </td>
+                    <td className="num-col">
+                      <strong className="tnum">{a.market_value_cny == null ? '待估值' : money(a.market_value_cny, hidden)}</strong>
+                    </td>
+                    <td className="num-col">
+                      {p.kind === 'money' ? (
+                        <div className="reconcile-pnl-pair">
+                          <strong className="tnum"><Pnl value={a.money_income} hidden={hidden} /></strong>
+                          <small>累计收益</small>
+                        </div>
+                      ) : (
+                        <div className="reconcile-pnl-pair">
+                          <strong className="tnum">{a.unrealized_cny == null ? '待估值' : <Pnl value={a.unrealized_cny} hidden={hidden} />}</strong>
+                          {rate}
+                        </div>
+                      )}
+                    </td>
+                    <td className="num-col">
+                      {p.kind === 'money' && update ? (
+                        <button type="button" className="reconcile-action-link info" onClick={() => update(p.product_id, a.account_id)}>更新余额</button>
+                      ) : (
+                        <button type="button" className="reconcile-action-link" onClick={() => open(p.product_id)}>核对 ›</button>
+                      )}
+                    </td>
+                  </tr>
+                )
+              }))}
+            </tbody>
+          </table>
+        </motion.section>
+      ) : (
+        <motion.div
+          key={shown.length > 16 ? `bento:${effectivePlatform}:${effectiveCategory}` : 'bento-live'}
+          className="bento"
+          initial={shown.length > 16 ? { opacity: 0 } : false}
+          animate={{ opacity: 1 }}
+          transition={TRANSITION_SWITCH}
+        >
+          {shown.map(({ p, rows }) => {
+            const fullMatch = rows.length === p.accounts.length
+            const mvCny = fullMatch ? p.market_value_cny : rows.length === 1 ? rows[0].market_value_cny : sumExact(rows.map(r => r.market_value_cny))
+            const qty = fullMatch ? p.quantity : rows.length === 1 ? rows[0].quantity : sumExact(rows.map(r => r.quantity))
+            const cost = fullMatch ? p.cost_cny : rows.length === 1 ? rows[0].cost_cny : sumExact(rows.map(r => r.cost_cny))
+            const pnl = fullMatch ? p.unrealized_cny : rows.length === 1 ? rows[0].unrealized_cny : sumExact(rows.map(r => r.unrealized_cny))
+            const moneyIncome = p.kind === 'money' ? sumExact(rows.map(r => r.money_income)) : null
+            const pending = rows.flatMap(a => [a.valuation, a.fx]).find(q => q.status === 'pending_valuation')
+            const stale = rows.flatMap(a => [a.valuation, a.fx]).find(q => q.status === 'stale_fallback')
+            const rate = !hidden && p.kind !== 'money' && cost != null && pnl != null && new Exact(cost).gt(0)
+              ? <ReturnBadge cost={cost} pnl={pnl} /> : null
+            const uniquePlatforms = [...new Set(rows.map(a => a.platform))]
+            const digits = priceDigits(p.kind)
+            const leadQuote = rows.find(a => a.valuation.value != null)?.valuation ?? rows[0]?.valuation
+            const latestDate = rows
+              .map(a => a.valuation.business_date ?? a.valuation.as_of)
+              .filter((d): d is string => Boolean(d))
+              .sort()
+              .at(-1)
+            const degradedRows = rows.filter(a => a.valuation.status !== 'fresh' || (p.currency !== 'CNY' && a.fx.status !== 'fresh'))
+
+            const middleLabel = p.kind === 'money'
+              ? '校对状态'
+              : (p.kind === 'fund' || p.kind === 'qdii') ? '最新净值' : '现价 / 份额'
+            const middleValue = p.kind === 'money'
+              ? (latestDate ? '校对 ' + latestDate.slice(5) : '待校对')
+              : (p.kind === 'fund' || p.kind === 'qdii')
+                ? (leadQuote?.value == null ? '待估值' : '净值 ' + money(leadQuote.value, hidden, p.currency, false, digits))
+                : `${leadQuote?.value == null ? '待估值' : money(leadQuote.value, hidden, p.currency, false, digits)} · ${numberText(qty, hidden)}股`
+
+            return (
+              <article
+                className="holding-card"
+                key={p.product_id}
+                onClick={() => open(p.product_id)}
+              >
+                <div className="holding-card-head">
+                  <div className="holding-card-id">
+                    <AssetMonogram kind={p.kind} />
+                    <div className="holding-card-titles">
+                      <button type="button" className="link asset-name" onClick={e => { e.stopPropagation(); open(p.product_id) }}>
+                        {p.name}
+                      </button>
+                      <span className="holding-card-sub tnum">
+                        {p.kind === 'money' ? '货币基金' : p.code} · {uniquePlatforms.join(' + ')}{rows.length > 1 ? ` (${rows.length}账户)` : ''}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="holding-card-badges">
+                    {p.kind === 'money' && update ? (
+                      <button type="button" className="pill-action" onClick={e => { e.stopPropagation(); update(p.product_id, rows.length === 1 ? rows[0].account_id : undefined) }}>
+                        更新余额
+                      </button>
+                    ) : (
+                      <>
+                        {pending ? <Status quote={pending} /> : stale && <Status quote={stale} />}
+                        {!pending && rate}
+                      </>
+                    )}
+                  </div>
                 </div>
-                {pending ? <Status quote={pending} /> : rate ?? <span className="badge">{rows.length} 个账户</span>}
-              </div>
-              {split ? <Metrics items={rows.map(a => [a.account_name, money(a.market_value_cny, hidden)])} /> :
-                <Metrics items={[
-                  ['人民币市值', balance('market_value_cny') == null ? '待估值' : money(balance('market_value_cny'), hidden)],
-                  [p.kind === 'money' ? '平台余额' : '原币市值 / 份额', <>{money(balance('market_value'), hidden, p.currency)}
-                    {p.kind !== 'money' && <small>{numberText(balance('quantity'), hidden)} 份</small>}</>],
-                  ['未实现盈亏', pnl == null ? '待估值' : <Pnl value={pnl} hidden={hidden} />],
-                ]} />}
-              {rows.map(a => valuationSummary(a, p, hidden))}
-              {p.kind === 'money' && update && <button onClick={e => { e.stopPropagation(); update(p.product_id, rows.length === 1 ? rows[0].account_id : undefined) }}>更新余额</button>}
-            </>
-          )
-          return (
-            <article
-              className="panel holding clickable"
-              key={p.product_id}
-              onClick={() => open(p.product_id)}
-            >
-              {content}
-            </article>
-          )
-        })}
-      </motion.div>}
+
+                <div className="holding-card-metrics">
+                  <div className="holding-metric metric-value">
+                    <span className="holding-metric-label">人民币市值</span>
+                    <span className="holding-metric-val tnum">{mvCny == null ? '待估值' : money(mvCny, hidden)}</span>
+                  </div>
+                  <div className="holding-metric metric-detail">
+                    <span className="holding-metric-label">{middleLabel}</span>
+                    <span className="holding-metric-val sub tnum">{middleValue}</span>
+                  </div>
+                  <div className="holding-metric metric-pnl align-right">
+                    <span className="holding-metric-label">{p.kind === 'money' ? '累计收益' : '未实现盈亏'}</span>
+                    <span className="holding-metric-val tnum">
+                      {p.kind === 'money'
+                        ? (moneyIncome == null ? '—' : <Pnl value={moneyIncome} hidden={hidden} />)
+                        : (pnl == null ? '待估值' : <Pnl value={pnl} hidden={hidden} />)}
+                    </span>
+                  </div>
+                </div>
+
+                {degradedRows.length > 0 && p.kind !== 'money' && (
+                  <div className="holding-provenance">
+                    {degradedRows.map(a => valuationSummary(a, p, hidden))}
+                  </div>
+                )}
+              </article>
+            )
+          })}
+        </motion.div>
+      )}
     </>}
   </>
 }
@@ -309,7 +637,7 @@ function Provenance({ title, quote, hidden, moneyCurrency, precision = 4, annual
     ...(quote.as_of ? [['行情时间', quote.as_of] as [string, ReactNode]] : []),
     ...(quote.session ? [['交易时段', sessionLabels[quote.session] ?? quote.session] as [string, ReactNode]] : []),
     ['服务端获取时间', quote.fetched_at ?? '待获取'],
-    ...(annualized ? [['七日年化', quote.annualized == null ? '—' : numberText(quote.annualized, false, 4) + '%'] as [string, ReactNode]] : []),
+    ...(annualized ? [['七日年化', quote.annualized == null ? '—' : numberText(quote.annualized, hidden, 4) + '%'] as [string, ReactNode]] : []),
   ]
   return <section className="subpanel">
     <div className="split"><h3>{title}</h3><Status quote={quote} /></div>
@@ -355,10 +683,17 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
       style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }}
     >
       <section className="panel">
-        <div className="split"><div><h2>{p.name} {closed && <span className="badge">{p === closed ? "已清仓" : "部分账户已清仓"}</span>} <small>{p.market} · {p.code}</small></h2>
-          <p className="muted">{assetLabels[p.kind]} · {costLabels[p.kind]} · {p.currency}</p></div>
+        <div className="split">
+          <div className="holding-card-id">
+            <AssetMonogram kind={p.kind} />
+            <div>
+              <h2>{p.name} {closed && <span className="badge">{p === closed ? '已清仓' : '部分账户已清仓'}</span>} <small>{p.market} · {p.code}</small></h2>
+              <p className="muted">{assetLabels[p.kind]} · {costLabels[p.kind]} · {p.currency}</p>
+            </div>
+          </div>
           {record && <button className="primary icon-btn" onClick={() => record(p.product_id, p.accounts.length === 1 ? p.accounts[0].account_id : undefined)}>
-            {p.kind === 'money' ? '更新余额' : <><AppIcon name="plus" tier="sm" strokeWidth={2.1} /><span>记录该标的</span></>}</button>}</div>
+            {p.kind === 'money' ? '更新余额' : <><AppIcon name="plus" tier="sm" strokeWidth={2.1} /><span>记录该标的</span></>}</button>}
+        </div>
         {closed && p !== closed && <h3>持仓账户</h3>}
         <Metrics items={balanceItems(p)} />
         {closed && p !== closed && <><h3>已清仓账户</h3><Metrics items={balanceItems(closed)} /></>}
@@ -377,7 +712,7 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
         {!closed?.accounts.includes(a) && <div className="bento">
           <Provenance title={p.kind === 'money' ? '最近手工校对' : '估值溯源'} quote={a.valuation} hidden={hidden} moneyCurrency={p.currency} precision={priceDigits(p.kind)} />
           {p.currency === 'CNY' ? <section className="subpanel"><h3>人民币折算</h3><p>原币 CNY 无需折算</p></section> :
-            <Provenance title={p.currency + "/CNY 折算参考汇率"} quote={a.fx} hidden={hidden} />}
+            <Provenance title={p.currency + '/CNY 折算参考汇率'} quote={a.fx} hidden={hidden} />}
           {a.public_yield && <Provenance title="公开万份收益" quote={a.public_yield} hidden={hidden} annualized />}
         </div>}
         {!!a.lots.length && (

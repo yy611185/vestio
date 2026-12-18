@@ -32,6 +32,7 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
   const [id] = useState(() => crypto.randomUUID())
   const [kind, setKind] = useState(check ? 'cash' : 'opening')
   const [account, choose] = useState(String(accounts[0]?.id ?? ''))
+  const effectiveAccount = accounts.some(a => String(a.id) === account) ? account : ''
   const [currency, setCurrency] = useState('CNY')
   const [targetCurrency, setTargetCurrency] = useState('USD')
   const [instrument, pick] = useState('')
@@ -61,7 +62,8 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
   const needsTwoAccounts = paired && accounts.length < 2
   return <Form label={check ? '计算差额并保存' : '保存流水'} onSave={async data => {
     if (needsTwoAccounts) throw new Error(`至少需要两个未归档的投资账户，才能执行${kinds[kind]}`)
-    const body: Record<string, unknown> = { date: field(data,'date'), account_id: Number(account), currency: ccy, note: field(data,'note') }
+    if (!effectiveAccount) throw new Error('请选择未归档的投资账户')
+    const body: Record<string, unknown> = { date: field(data,'date'), account_id: Number(effectiveAccount), currency: ccy, note: field(data,'note') }
     body[check ? 'metric' : 'kind'] = kind
     if (needsProduct) body.product_id = Number(instrument)
     if (paired) body.target_id = Number(field(data,'target'))
@@ -81,9 +83,9 @@ function EntryForm({ client, path, accounts, products, hidden: masked, done, che
         onChange={next => { setKind(next); pick(''); setAmountInput(''); setReceivedInput('') }} />
       {!needsTwoAccounts && <>
         <Input label="业务日期" name="date" required type="date" defaultValue={today()} max={today()} min="1900-01-01" />
-        <CustomSelect label={paired ? '转出账户' : '投资账户'} value={account} required onChange={choose} options={accountOptions(accounts)} />
-        {paired && <CustomSelect key={account} label="转入账户" name="target" required
-          options={[{ value: '', label: '请选择账户' }, ...accountOptions(accounts.filter(a => String(a.id) !== account))]} />}
+        <CustomSelect label={paired ? '转出账户' : '投资账户'} value={effectiveAccount} required onChange={choose} options={accountOptions(accounts)} />
+        {paired && <CustomSelect key={effectiveAccount} label="转入账户" name="target" required
+          options={[{ value: '', label: '请选择账户' }, ...accountOptions(accounts.filter(a => String(a.id) !== effectiveAccount))]} />}
         {needsProduct ? <CustomSelect label="标的" value={instrument} onChange={pick} required
           options={[{ value: '', label: '请选择标的' }, ...products.filter(p => !custody || p.kind.endsWith('_stock'))
             .map(p => ({ value: String(p.id), label: p.code + ' · ' + p.name }))]} /> :
@@ -121,8 +123,10 @@ export function MoneyDesk(props: Props & { path: string; products: Product[]; hi
   if (!data) return error ? <Banner tone="error" role="alert">{error}</Banner> : <QuietSkeleton label="正在读取资金记录…" lines={2} />
   return <>
     <section className="panel">
-      <div className="split"><div><small>现金合计 · 人民币</small><h2>{money(data.totals.cash_cny, hidden)}</h2></div>
-        <div><small>利息减独立费用及税费</small><h2>{money(data.totals.cash_income_cny, hidden)}</h2></div></div>
+      <div className="fund-kpi-grid">
+        <div className="fund-kpi-card"><small>现金合计 · 人民币</small><h2 className="tnum">{money(data.totals.cash_cny, hidden)}</h2></div>
+        <div className="fund-kpi-card"><small>利息减独立费用及税费</small><h2 className="tnum">{money(data.totals.cash_income_cny, hidden)}</h2></div>
+      </div>
       {data.balances.map(b => <div className="fund-line" key={b.account_id+b.currency}>
         <div>{account(b.account_id)}<small>自 {b.start} 起 · {b.currency} <Status quote={b.fx} /></small></div>
         <div>{money(b.amount,hidden,b.currency)}<small>折合 {money(b.amount_cny,hidden)}</small></div>

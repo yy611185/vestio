@@ -7,7 +7,7 @@ import { ledgerPath, makeClient, type Account, type Auth, type Ledger, type Port
 import { Form, Maintenance, TradeForm, type TradeSeed } from './forms'
 import { Authentication, Family, Trades, useResource } from './pages'
 import { runValuation } from './valuation'
-import { AlertCenter, useAlerts, Detail, Overview } from './portfolio'
+import { AlertCenter, useAlerts, Detail, Overview, Status } from './portfolio'
 import { errorText, money, numberText, tradeLabels } from './format'
 import { ImportTrades } from './import-trades'
 import { Security } from './security'
@@ -97,6 +97,7 @@ function AddMenu({ canRecord, onSelect }: {
     <button ref={trigger} type="button" className="primary icon-btn" aria-label="＋ 新增" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}>
       <AppIcon name="plus" tier="sm" strokeWidth={2.1} className={'plus-icon' + (open ? ' open' : '')} />
       <span>新增</span>
+      <AppIcon name="chevronDown" tier="xs" className={'chevron' + (open ? ' open' : '')} />
     </button>
     <AnimatePresence>
       {open && (
@@ -393,7 +394,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
           initial={{ scale: 0.72, opacity: 0 }}
           animate={{ scale: 1, opacity: 1, transition: SPRING_SWITCH }}
           exit={{ scale: 0.72, opacity: 0, transition: { duration: 0.1, ease: EASE_EXIT } }}
-          className="badge warn"
+          className="badge alert-dot"
         >
           <motion.span
             key={alerts.visible.length}
@@ -402,7 +403,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
             animate={{ opacity: 1, y: 0 }}
             transition={TRANSITION_MICRO}
           >
-            {alerts.visible.length}
+            {alerts.visible.length > 99 ? '99+' : alerts.visible.length}
           </motion.span>
         </motion.span>
       )}
@@ -430,15 +431,37 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
         </div>
       </div>}</header>
       <main>
-        <div className="split page-heading"><h1>{tabs[current].title}</h1>{owner && ['overview', 'verify', 'history', 'analysis'].includes(view) && <div className={'actions' + (view === 'overview' ? ' heading-pair' : '')}>
-          {view !== 'analysis' && <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={changeAction} />}
-          {(view === 'overview' || view === 'analysis') && (
-            <button type="button" className="icon-btn" onClick={startValuation} disabled={busy} aria-busy={busy}>
-              <SpinIcon spinning={busy} tier="sm" />
-              <span>{busy ? '估值中…' : view === 'analysis' ? '刷新估值' : '估值'}</span>
-            </button>
-          )}
-        </div>}</div>
+        <div className="split page-heading">
+          <div className="heading-title-wrap">
+            <h1>{tabs[current].title}</h1>
+            {view === 'overview' && report.data && (() => {
+              const { positions, usd_cny: fx, hkd_cny: hk } = report.data
+              const showUsd = positions.some(p => p.currency === 'USD') || (positions.length > 0 && fx.value != null)
+              const showHkd = Boolean(hk && (positions.some(p => p.currency === 'HKD') || (positions.length > 0 && hk.value != null)))
+              if (!showUsd && !showHkd) return null
+              const fxItem = (ccy: string, q: typeof fx) => (
+                <span>
+                  {ccy} {numberText(q.value, hidden, 4)}
+                  {q.status !== 'fresh' ? <> <Status quote={q} /></> : q.business_date ? ` (${q.business_date.slice(5)})` : ''}
+                </span>
+              )
+              return <div className="header-fx-strip" aria-label="参考汇率">
+                {showUsd && fxItem('USD', fx)}
+                {showUsd && showHkd && <span className="fx-dot" aria-hidden="true">·</span>}
+                {showHkd && hk && fxItem('HKD', hk)}
+              </div>
+            })()}
+          </div>
+          {owner && ['overview', 'verify', 'history', 'analysis'].includes(view) && <div className={'actions' + (view === 'overview' ? ' heading-pair' : '')}>
+            {(view === 'overview' || view === 'analysis') && (
+              <button type="button" className="icon-btn" onClick={startValuation} disabled={busy} aria-busy={busy}>
+                <SpinIcon spinning={busy} tier="sm" />
+                <span>{busy ? '估值中…' : view === 'analysis' ? '刷新估值' : '估值'}</span>
+              </button>
+            )}
+            {view !== 'analysis' && <AddMenu key={context + ':' + view} canRecord={canRecord} onSelect={changeAction} />}
+          </div>}
+        </div>
         <AnimatePresence initial={false}>
           {readonly && <Banner key="readonly-banner" tone="info">{family ? '家庭总览 · 汇总本人及获授权的账本，当前为只读视角。' : '家人账本 · 你拥有只读查看权限。'}</Banner>}
           {message && <Banner key="status-banner" tone="info" role="status" onDismiss={() => setMessage('')}>{message}</Banner>}
