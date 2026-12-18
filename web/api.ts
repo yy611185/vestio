@@ -1,3 +1,6 @@
+export type AppRelease = { version: string; released_at: string; notes: string }
+export type AppReleases = { server_version: string; latest: AppRelease | null; history: AppRelease[] }
+
 export type Role = 'owner' | 'viewer'
 export interface Ledger { id: number; owner_id: number; name: string; role: Role }
 export interface Account { archived?: number; id: number; ledger_id: number; name: string; platform: string }

@@ -241,7 +241,8 @@ fun LedgerApp(
             start = 16.dp, end = 16.dp, top = top + 12.dp, bottom = clearance + 16.dp
         )
         val colors = MaterialTheme.colorScheme
-        CompositionLocalProvider(LocalContentColor provides colors.onSurface,
+        val updates = (repository as? RemoteLedgerRepository)?.let { key(it) { updateSession(it) } }
+        CompositionLocalProvider(LocalUpdates provides updates, LocalContentColor provides colors.onSurface,
             LocalPagePadding provides pagePadding(dockBottom), LocalDockScroll provides dock) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 Box(Modifier.fillMaxSize().hazeSource(haze).ambient(dark)) {

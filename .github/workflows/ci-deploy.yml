@@ -7,6 +7,19 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      bump_type:
+        description: 版本递增级别
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      force_update:
+        description: 强制升级 Android
+        type: boolean
+        default: false
+      min_supported_version:
+        description: 最低支持版本（例如 v1.0.1）
+        type: string
+        default: ''
       rollback_tag:
         description: "可选：回滚到指定历史镜像标签（如 sha-a1b2c3d4e5f6）；留空则正常测试、构建并部署"
         required: false
@@ -22,7 +35,7 @@ concurrency:
 
 jobs:
   test:
-    name: 后端与 Web 自动验收
+    name: 后端、Web 与 Android 自动验收
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.rollback_tag == '' }}
     runs-on: ubuntu-latest
     services:
@@ -78,9 +91,105 @@ jobs:
           npm run build
           npm test
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: |
+          chmod +x gradlew
+          SDKMANAGER="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          yes | "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0"
+          set -o pipefail
+      - run: ./gradlew testDebugUnitTest
+
+  plan-release:
+    needs: test
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.rollback_tag == '')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      version_code: ${{ steps.plan.outputs.version_code }}
+      notes_b64: ${{ steps.plan.outputs.notes_b64 }}
+      force_update: ${{ steps.plan.outputs.force_update }}
+      min_supported_version: ${{ steps.plan.outputs.min_supported_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          BUMP_TYPE: ${{ inputs.bump_type }}
+          FORCE_UPDATE: ${{ inputs.force_update }}
+          MIN_SUPPORTED_VERSION: ${{ inputs.min_supported_version }}
+        run: python3 deploy/release_meta.py plan >> "$GITHUB_OUTPUT"
+
+  build-android:
+    needs: plan-release
+    runs-on: ubuntu-latest
+    outputs:
+      apk_built: ${{ steps.sign.outputs.apk_built || 'false' }}
+      sha256: ${{ steps.sign.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: keys
+        env:
+          READY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          echo "ready=$READY" >> "$GITHUB_OUTPUT"
+          if [[ "$READY" != true ]]; then
+            echo "::warning::Android 签名 Secrets 不完整，本次仅发布服务与说明"
+          fi
+      - uses: actions/setup-java@v4
+        if: steps.keys.outputs.ready == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.keys.outputs.ready == 'true'
+      - if: steps.keys.outputs.ready == 'true'
+        run: |
+          chmod +x gradlew
+          SDKMANAGER="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          yes | "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0"
+          set -o pipefail
+      - id: sign
+        if: steps.keys.outputs.ready == 'true'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          LEDGER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LEDGER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LEDGER_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          LEDGER_SERVER_URL: ${{ secrets.ANDROID_DEFAULT_SERVER_URL }}
+          VERSION: ${{ needs.plan-release.outputs.version }}
+          VESTIO_VERSION_CODE: ${{ needs.plan-release.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          export LEDGER_KEYSTORE_FILE="$(mktemp)"
+          trap 'rm -f "$LEDGER_KEYSTORE_FILE"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -d > "$LEDGER_KEYSTORE_FILE"
+          unset KEYSTORE
+          export VESTIO_VERSION_NAME="${VERSION#v}"
+          ./gradlew --no-daemon --no-configuration-cache assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk vestio.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify vestio.apk
+          echo "sha256=$(sha256sum vestio.apk | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -c %s vestio.apk)" >> "$GITHUB_OUTPUT"
+          echo apk_built=true >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.apk_built == 'true'
+        with:
+          name: signed-apk
+          path: vestio.apk
+          if-no-files-found: error
+
   build-and-push:
     name: 构建并推送镜像 (${{ matrix.name }})
-    needs: [test]
+    needs: [test, plan-release]
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && inputs.rollback_tag == '')
@@ -136,34 +245,44 @@ jobs:
           tags: |
             ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}
             ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ needs.plan-release.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           build-args: |
+            APP_VERSION=${{ needs.plan-release.outputs.version }}
+            VITE_APP_VERSION=${{ needs.plan-release.outputs.version }}
             VITE_API_BASE=${{ vars.VITE_API_BASE || '' }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
   deploy:
     name: 部署到香港云服务器
-    needs: [test, build-and-push]
+    needs: [test, plan-release, build-and-push, build-android]
     if: >-
-      !cancelled() &&
+      ${{ !cancelled() && (needs.build-android.result == 'success' || inputs.rollback_tag != '') &&
       (
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.result == 'success' && needs.build-and-push.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && inputs.rollback_tag == '' && needs.test.result == 'success' && needs.build-and-push.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && inputs.rollback_tag != '')
-      )
+      ) }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: read
     steps:
       - name: Checkout deploy manifests
         uses: actions/checkout@v4
 
+      - uses: actions/download-artifact@v4
+        if: needs.build-android.outputs.apk_built == 'true'
+        with:
+          name: signed-apk
       - name: Sync manifests and trigger remote release
         env:
+          PLAN: ${{ toJSON(needs.plan-release.outputs) }}
+          APP_VERSION: ${{ needs.plan-release.outputs.version }}
+          APK_SHA256: ${{ needs.build-android.outputs.sha256 }}
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
@@ -254,9 +373,30 @@ jobs:
 
           scp "${SCP_OPTS[@]}" \
             deploy/db-init.sh \
+            deploy/release_meta.py \
             deploy/release.sh \
             "${SERVER_USER}@${SERVER_HOST}:${SERVER_DEPLOY_DIR}/deploy/"
 
+          if [[ -z "$ROLLBACK_TAG" ]]; then
+            python3 - <<'PY' > .release-plan.json
+          import json, os
+          plan = json.loads(os.environ["PLAN"])
+          plan["version_code"] = int(plan["version_code"])
+          plan["force_update"] = json.loads(plan["force_update"])
+          print(json.dumps(plan))
+          PY
+            scp "${SCP_OPTS[@]}" .release-plan.json "$SERVER_USER@$SERVER_HOST:$SERVER_DEPLOY_DIR/"
+            if [[ -n "$APK_SHA256" ]]; then
+              ssh "${SSH_OPTS[@]}" "$SERVER_USER@$SERVER_HOST" "mkdir -p '$SERVER_DEPLOY_DIR/releases' && chmod 755 '$SERVER_DEPLOY_DIR/releases'"
+              scp "${SCP_OPTS[@]}" vestio.apk "$SERVER_USER@$SERVER_HOST:$SERVER_DEPLOY_DIR/releases/.incoming"
+            fi
+          fi
+
           echo "触发远程安全发布 (${IMAGE_PREFIX}-*:${IMAGE_TAG}) ..."
           printf '%s\n' "${GHCR_TOKEN}" | ssh "${SSH_OPTS[@]}" "${SERVER_USER}@${SERVER_HOST}" \
-            "chmod 755 '${SERVER_DEPLOY_DIR}/deploy/release.sh' && cd '${SERVER_DEPLOY_DIR}' && IMAGE_PREFIX='${IMAGE_PREFIX}' IMAGE_TAG='${IMAGE_TAG}' GHCR_USERNAME='${GHCR_USERNAME}' ./deploy/release.sh --ghcr-token-stdin"
+            "chmod 755 '${SERVER_DEPLOY_DIR}/deploy/release.sh' && cd '${SERVER_DEPLOY_DIR}' && APP_VERSION='${APP_VERSION}' APK_SHA256='${APK_SHA256}' IMAGE_PREFIX='${IMAGE_PREFIX}' IMAGE_TAG='${IMAGE_TAG}' GHCR_USERNAME='${GHCR_USERNAME}' ./deploy/release.sh --ghcr-token-stdin"
+
+          if [[ -z "$ROLLBACK_TAG" ]]; then
+            git tag "$APP_VERSION" "$GITHUB_SHA"
+            git push origin "refs/tags/$APP_VERSION"
+          fi

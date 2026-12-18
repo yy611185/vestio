@@ -18,6 +18,24 @@ class LedgerHttpException(
 class HttpLedgerApiTransport(address: String, private val token: String? = null) : LedgerApiTransport {
     private val base = serverAddress(address)
 
+    override fun downloadApk(version: String, targetFile: java.io.File, expectedSha256: String, onProgress: (Long, Long) -> Unit) {
+        require(versionCodeOf(version) != null) { "无效的版本号" }
+        val connection = URI("$base${LedgerPaths.ROOT}/app/releases/$version/apk")
+            .toURL().openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15000
+            connection.readTimeout = 300000
+            connection.setRequestProperty("Authorization", "Bearer ${requireNotNull(token)}")
+            if (connection.responseCode != 200) throw IOException("安装包下载失败，请检查登录状态或重新检查更新")
+            connection.inputStream.use {
+                saveVerified(it, targetFile, expectedSha256, connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1, onProgress)
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     override fun request(method: String, path: String, body: JSONObject?): ByteArray {
         val bytes = body?.toString()?.toByteArray(Charsets.UTF_8)
         return execute(method, path, bytes?.let { "application/json; charset=UTF-8" }, bytes)

@@ -156,3 +156,32 @@ IMAGE_PREFIX="$IMAGE_PREFIX" IMAGE_TAG="$IMAGE_TAG" \
 
 ### 2. 数据库表结构变更提醒
 数据库使用 `backend/ledger/migrations.py` 顺序升级。版本上升时暂停写入并强制备份，禁止直接降级。迁移失败或需恢复旧版本时，按 [部署手册](../DEPLOY.md) 在隔离库恢复并重新核对升级后写入的流水。异地备份也在该手册中配置。
+
+## 版本发布与 Android 自动更新
+
+服务器需有 Python 3 与可写的部署目录（`releases/` 目录权限为 `755`，以便非 root 的 `api` 容器只读读取清单与安装包）。确认 GitHub Actions 的部署令牌可创建 `v*` 标签，标签保护规则允许该工作流。测试门禁包含 JDK 17、SDK 37（`platforms;android-37.0`）与 Android 单元测试。部署用 SHA 镜像，四个镜像同时附加版本标签。内网健康检查通过且服务器清单更新成功后才推送 Git 标签，不提交到 main。若推标签失败，先核对已部署 SHA、`.last-release` 和清单并补齐对应标签，再发下一版，避免版本号复用。
+
+### 日常版本与说明
+
+- 推送 main 默认从最高正式 Git 标签递增补丁号。无标签默认 v1.0.1。Android 使用 major × 10000 + minor × 100 + patch，后两段逢 100 进位。
+- 从 v1.0.x 升到 v1.1.0，可在 Actions 手动运行时将 `bump_type` 选为 `minor` 并留空 `rollback_tag`，也可在提交标题或正文写 `[bump:minor]`。大版本用 `major` 或 `[bump:major]`。手动非 patch 选择优先，否则检查上一标签至 HEAD 的全部提交，major 优先。首次只检查 HEAD。
+- 替换根目录 `RELEASE_NOTES.md` 正文，每行写一项用户可见变化。未改动或仅有注释时使用提交标题。可在正文前按文件注释加入元信息。手动输入非空 `min_supported_version`（带 v）覆盖文件值，勾选 `force_update` 可开启强制升级。未勾选时沿用本次说明头。需要持续执行最低版本时，每次发布都要在本次说明或手动输入中指定。
+- 在根目录用 `python deploy/release_meta.py plan` 检查发布计划。正式发版依据已提交的内容。
+
+### 签名与分发
+
+沿用已安装正式版的同一密钥，在仓库 Settings → Secrets and variables → Actions 添加 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。可选 `ANDROID_DEFAULT_SERVER_URL` 填 HTTPS 站点根地址。不要提交密钥、Base64 或密码。PowerShell 可直接复制到剪贴板。
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path .\vestio.jks).Path)) | Set-Clipboard
+```
+
+Bash 配合已登录的 GitHub CLI 可直接写入 Secret。
+
+```bash
+base64 < vestio.jks | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
+```
+
+签名配置缺项会告警，仅发布服务与说明。配置齐全时验签失败会阻止上线。签名包经 SCP 暂存后由服务器复核 SHA-256，原子替换安装包与清单。备份时请包含 `releases/manifest.json`，历史永久保留，最近五个有包的版本可下载。Android 仅在远程登录时提示，暂无包时仅显示状态。首次安装需要手动取得签名 APK，Debug 签名通常无法直接覆盖正式版。
+
+回滚时填写 `rollback_tag`（优先使用历史 SHA 标签），跳过升版、打包、写清单与推 Git 标签。回滚只切换服务镜像，不撤回已分发的 Android 包，修复客户端需再发布更高版本。

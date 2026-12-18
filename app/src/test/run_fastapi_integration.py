@@ -1,5 +1,7 @@
 """Run from the project root: backend/.venv/Scripts/python.exe -B app/src/test/run_fastapi_integration.py."""
 import asyncio
+import hashlib
+import json
 import os
 from pathlib import Path
 import socket
@@ -23,6 +25,13 @@ from ledger.market import daily, record
 
 def main():
     with TemporaryDirectory() as temp:
+        os.environ["RELEASES_DIR"] = temp
+        apk = Path(temp) / "vestio-v1.0.1.apk"
+        apk.write_bytes(b"abc")
+        release = dict(version="v1.0.1", version_code=10001, released_at="2026-12-18T00:00:00Z",
+                       notes="测试", apk_available=True, apk_filename=apk.name, apk_size=3,
+                       apk_sha256=hashlib.sha256(apk.read_bytes()).hexdigest())
+        (Path(temp) / "manifest.json").write_text(json.dumps(dict(latest=release, history=[release])))
         app = create_app("sqlite:///" + (Path(temp) / "ledger.db").as_posix())
         app.state.valuation_runner = lambda sessions, ledger_id: (4, 0, 1, 0)
         os.environ["MANUAL_VALUATION_MODE"] = "inline"

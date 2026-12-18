@@ -21,6 +21,8 @@ __pycache__/
 ledger.db
 ledger.db-*
 backend/backups/
+/releases/
+/.release-plan.json
 .env
 
 # Android release signing keys (never commit)

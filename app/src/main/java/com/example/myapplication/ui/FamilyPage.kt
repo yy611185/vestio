@@ -101,6 +101,7 @@ internal fun SettingsPage(
                             Meta(modeLabel)
                             LedgerTextButton(onClick = onConnection, enabled = !operation.busy) { Text("切换数据源") }
                         }
+                        LocalUpdates.current?.let { UpdateCard(it) }
                         if (caps.showRemoteSecurity && remoteRepository != null) {
                             key(remoteRepository) {
                                 SecurityCard(remoteRepository, operation, ready, notify, onError, onExpired)

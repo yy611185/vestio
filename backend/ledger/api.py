@@ -6,6 +6,8 @@ import json
 import math
 import os
 import secrets
+import re
+from pathlib import Path
 from datetime import date, timedelta
 from threading import Thread
 from urllib.parse import quote
@@ -16,7 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from openpyxl import Workbook
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 from sqlalchemy import func, delete, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -58,6 +60,52 @@ def authenticate(token: HTTPAuthorizationCredentials | None = Depends(bearer), d
 
 
 UID = Depends(authenticate)
+
+
+VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def apk_path(root, item):
+    name = item.get("apk_filename")
+    if not (item.get("apk_available") and isinstance(name, str)
+            and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*\.apk", name)
+            and ".." not in name and re.fullmatch(r"[0-9a-fA-F]{64}", item.get("apk_sha256") or "")):
+        return None
+    path = root / name
+    return path if not path.is_symlink() and path.is_file() and path.resolve().parent == root else None
+
+
+def release_manifest():
+    root = Path(os.getenv("RELEASES_DIR", "/releases")).resolve()
+    try:
+        data = json.loads((root / "manifest.json").read_text(encoding="utf8"))
+    except FileNotFoundError:
+        data = {}
+    latest = data.get("latest")
+    history = sorted(data.get("history", []), key=lambda x: x["version_code"], reverse=True)
+    for item in history + ([latest] if latest else []):
+        item["apk_available"] = apk_path(root, item) is not None
+    return root, latest, history
+
+
+@router.get("/app/releases")
+def app_releases(uid=UID):
+    _, latest, history = release_manifest()
+    return {"server_version": os.getenv("APP_VERSION") or (latest or {}).get("version", "dev"),
+            "latest": latest, "history": history}
+
+
+@router.get("/app/releases/{version}/apk")
+def download_apk(version: str, uid=UID):
+    if version != "latest" and not VERSION.fullmatch(version):
+        fail(404, "版本不存在")
+    root, latest, history = release_manifest()
+    item = latest if version == "latest" else next((x for x in history if x["version"] == version), None)
+    path = apk_path(root, item) if item else None
+    if not path:
+        fail(404, "安装包不存在或已清理")
+    return FileResponse(path, filename=path.name, media_type="application/vnd.android.package-archive",
+                        headers={"X-Content-SHA256": item["apk_sha256"], "Cache-Control": "no-store"})
 
 
 def audit(db, uid, action, ledger_id=None, **details):

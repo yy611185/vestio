@@ -163,3 +163,10 @@
 
 401 表示登录无效，403 表示账本权限不足，404 表示资源缺失，409 表示数据冲突，422 表示参数或业务校验失败。错误响应包含 `detail`。
 
+## 应用发布与 Android 下载
+
+以下接口都要求有效的 Bearer 登录令牌，未登录返回 401。只读操作与账本角色无关。
+
+- `GET /api/v1/app/releases` 返回 `server_version`、`latest` 和 `history`。服务版本取 `APP_VERSION`，未配置时取最新发布版本或 `dev`。清单缺失时最新版本为 null，历史为空数组。
+- `latest` 和倒序的 `history` 使用同一记录格式，历史包含当前版本。字段包括 `version`（如 v1.0.1）、`version_code`（整数）、`released_at`（UTC ISO 8601）、`notes`（多行纯文本）、`min_supported_version`、`min_supported_version_code`（未指定均为 null）、`force_update`、`apk_available`、`apk_filename`、`apk_size`（字节）和 `apk_sha256`（十六进制）。无签名包时最后三项为 null。清理旧包后保留原元数据，客户端以 `apk_available` 判断能否下载。
+- `GET /api/v1/app/releases/{version}/apk` 接受 `latest` 或 `v主.次.补丁`。版本无效、包被清理或文件不安全返回 404。成功返回 `application/vnd.android.package-archive`，带 Content-Disposition、Content-Length、X-Content-SHA256 和 Cache-Control: no-store。客户端应按清单中的具体版本下载并逐块校验摘要。

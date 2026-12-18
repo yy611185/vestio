@@ -21,7 +21,7 @@ import { makeClient, ledgerPath, query } from './api.ts'
 const backend = fileURLToPath(new URL('../backend/', import.meta.url))
 const python = process.env.LEDGER_TEST_PYTHON ?? join(backend, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python')
 const temp = await mkdtemp(fileURLToPath(new URL('./.smoke-', import.meta.url)))
-const env = { ...process.env, MANUAL_VALUATION_MODE: 'inline', MANUAL_VALUATION_COOLDOWN_SECONDS: '30', PYTHONDONTWRITEBYTECODE: '1', DATABASE_URL: 'sqlite:///' + join(temp, 'ledger.db').replaceAll('\\', '/') }
+const env = { ...process.env, RELEASES_DIR: join(temp, 'releases'), MANUAL_VALUATION_MODE: 'inline', MANUAL_VALUATION_COOLDOWN_SECONDS: '30', PYTHONDONTWRITEBYTECODE: '1', DATABASE_URL: 'sqlite:///' + join(temp, 'ledger.db').replaceAll('\\', '/') }
 const opts = { cwd: backend, env }
 let service
 let stopped
@@ -67,6 +67,10 @@ uvicorn.run(app, host="127.0.0.1", port=${port})
   const login = await anonymous.request('/auth/login', 'POST', { username: '测试所有者', password: 'smoke1234' })
   assert.equal(login.user_id, ownerAuth.user_id)
   const owner = makeClient(login.access_token, undefined, base)
+  const releases = await owner.request('/app/releases')
+  assert.equal(typeof releases.server_version, 'string')
+  assert.ok(Array.isArray(releases.history))
+  assert.deepEqual(releases.latest, releases.history[0] ?? null)
   const [{ id: defaultId }] = await owner.request('/ledgers')
   const ledger = await owner.request('/ledgers', 'POST', { name: '测试账本' })
   assert.notEqual(ledger.id, defaultId)
@@ -216,7 +220,7 @@ uvicorn.run(app, host="127.0.0.1", port=${port})
   eq(fundOnly.totals.market_value_cny, '0')
   await owner.request('/auth/logout', 'POST')
   await rejected(owner.request('/ledgers'), 401)
-  console.log('通过真实 SQLite API 冒烟：注册登录、手动估值与提示排序、七类交易、精确份额、FIFO、422 回滚、跨账户持仓、清仓分离及历史盈亏、单标的走势与账户筛选、家庭走势、货基拒绝、只读授权与撤销、CSV 与双工作表 Excel')
+  console.log('通过真实 SQLite API 冒烟：注册登录、版本清单、手动估值与提示排序、七类交易、精确份额、FIFO、422 回滚、跨账户持仓、清仓分离及历史盈亏、单标的走势与账户筛选、家庭走势、货基拒绝、只读授权与撤销、CSV 与双工作表 Excel')
 } catch (error) {
   console.error(logs)
   throw error

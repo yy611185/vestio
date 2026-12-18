@@ -36,8 +36,16 @@ android {
         applicationId = "com.example.myapplication"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        val name = providers.gradleProperty("vestio.versionName")
+            .orElse(providers.environmentVariable("VESTIO_VERSION_NAME")).getOrElse("1.0.0")
+        require(name.matches(Regex("[0-9]+[.][0-9]{1,2}[.][0-9]{1,2}")))
+        val (major, minor, patch) = name.split(".").map { it.toInt() }
+        val mapped = major * 10000L + minor * 100 + patch
+        val code = providers.gradleProperty("vestio.versionCode")
+            .orElse(providers.environmentVariable("VESTIO_VERSION_CODE")).getOrElse(mapped.toString()).toInt()
+        require(mapped in 1L..2100000000L && code.toLong() == mapped)
+        versionCode = code
+        versionName = name
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedServerUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

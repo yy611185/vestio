@@ -17,6 +17,10 @@ class RemoteLedgerRepository(internal val api: LedgerApi) : LedgerRepository {
             timeZone = TimeZone.getTimeZone("Asia/Shanghai")
         }.format(Date())
 
+    fun appReleases() = api.appReleases()
+    fun downloadApk(version: String, targetFile: java.io.File, expectedSha256: String, onProgress: (Long, Long) -> Unit) =
+        api.downloadApk(version, targetFile, expectedSha256, onProgress)
+
     fun devices() = api.devices()
     fun endSessions(id: String?) = api.endSessions(id)
     fun changePassword(current: String, next: String) = api.changePassword(current, next)

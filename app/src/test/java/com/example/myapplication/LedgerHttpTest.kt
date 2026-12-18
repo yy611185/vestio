@@ -88,6 +88,15 @@ class LedgerHttpTest {
         assertEquals(registered.userId, ownerSession.userId)
         assertNotEquals(registered.token, ownerSession.token)
         val owner = remote(endpoint, ownerSession)
+        val latest = requireNotNull(owner.appReleases().latest)
+        assertEquals("v1.0.1", latest.version)
+        val target = java.io.File.createTempFile("vestio", ".apk")
+        try {
+            owner.downloadApk(latest.version, target, latest.apkSha256) { _, _ -> }
+            assertEquals("abc", target.readText())
+        } finally {
+            target.delete()
+        }
         assertEquals("owner", owner.ledgers().single().role)
         val context = owner.createLedger("Android 联调").let { LedgerContext(it.name, it.id, it.role) }
         assertTrue(owner.ledgers().any { it.id == context.ledgerId })

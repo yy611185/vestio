@@ -251,3 +251,14 @@ fun validBusinessDate(value: String): Boolean {
         java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { isLenient = false }.parse(value)
     }.getOrNull() != null
 }
+
+data class AppReleaseInfo(
+    val version: String, val versionCode: Int, val releasedAt: String, val notes: String,
+    val minSupportedVersionCode: Int?, val forceUpdate: Boolean,
+    val apkAvailable: Boolean, val apkSize: Long, val apkSha256: String
+) {
+    fun newer(current: Int) = versionCode > current
+    fun required(current: Int) = newer(current) && (forceUpdate || current < (minSupportedVersionCode ?: 0))
+}
+
+data class AppReleasesResponse(val serverVersion: String, val latest: AppReleaseInfo?, val history: List<AppReleaseInfo>)

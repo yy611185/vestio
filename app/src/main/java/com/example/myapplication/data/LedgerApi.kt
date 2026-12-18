@@ -7,6 +7,9 @@ import org.json.JSONObject
 fun interface LedgerApiTransport {
     fun request(method: String, path: String, body: JSONObject?): ByteArray
 
+    fun downloadApk(version: String, targetFile: java.io.File, expectedSha256: String, onProgress: (Long, Long) -> Unit): Unit =
+        throw UnsupportedOperationException("当前连接不支持下载")
+
     fun multipart(
         path: String,
         fields: Map<String, String>,
@@ -22,6 +25,10 @@ data class PendingInvite(val id: String, val expires: String)
 
 /** Maps the API's flat wire objects to the grouped models shared with the demo. */
 class LedgerApi(private val transport: LedgerApiTransport) {
+    fun appReleases() = parseReleases(obj("GET", "${LedgerPaths.ROOT}/app/releases"))
+    fun downloadApk(version: String, targetFile: java.io.File, expectedSha256: String, onProgress: (Long, Long) -> Unit) =
+        transport.downloadApk(version, targetFile, expectedSha256, onProgress)
+
     fun productChart(ledgerId: Int?, productId: Int, accountId: Int? = null): JSONObject {
         val prefix = ledgerId?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family"
         val query = accountId?.let { "?account_id=$it" }.orEmpty()

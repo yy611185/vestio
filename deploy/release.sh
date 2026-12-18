@@ -37,6 +37,12 @@ IMAGE_TAG="${IMAGE_TAG:-latest}"
 SKIP_BACKUP="${SKIP_BACKUP:-0}"
 
 export IMAGE_PREFIX IMAGE_TAG
+PUBLISH_VERSION="${APP_VERSION:-}"
+mkdir -p "$APP_DIR/releases"
+chmod 755 "$APP_DIR/releases"
+if [[ -n "$PUBLISH_VERSION" ]]; then
+  command -v python3 >/dev/null
+fi
 
 if [[ ! -f ".env" ]]; then
   echo "错误：未在 ${APP_DIR} 找到 .env，请先参照 DEPLOY.md 完成首次初始化配置。" >&2
@@ -83,6 +89,12 @@ fi
 
 echo "[3/7] 拉取预构建镜像 (${IMAGE_PREFIX}-*:${IMAGE_TAG})..."
 "${COMPOSE[@]}" pull init api market backup web caddy
+
+# Recover the baked-in version for a rollback, without publishing a new manifest.
+if [[ -z "$PUBLISH_VERSION" ]]; then
+  APP_VERSION="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE_PREFIX}-backend:${IMAGE_TAG}" | sed -n 's/^APP_VERSION=//p')"
+  export APP_VERSION="${APP_VERSION:-$IMAGE_TAG}"
+fi
 
 echo "[4/7] 确保 PostgreSQL 就绪..."
 "${COMPOSE[@]}" up -d --no-build --wait --wait-timeout 120 db
@@ -140,16 +152,21 @@ echo "内部健康检查通过: ${HEALTH_BODY}"
 
 DOMAIN_VALUE="$(grep -E '^DOMAIN=' .env | tail -n 1 | cut -d '=' -f 2- | tr -d '\r"'\'' ' || true)"
 if [[ -n "${DOMAIN_VALUE}" ]]; then
-  if EXT_HEALTH="$(curl -fsS --max-time 15 "https://${DOMAIN_VALUE}/api/v1/health" 2>/dev/null)"; then
+  if EXT_HEALTH="$(curl -fsS --max-time 15 "https://${DOMAIN_VALUE}/api/v1/health" 2>/dev/null)" && [[ "$EXT_HEALTH" == *'"ok"'* ]]; then
     echo "公网 HTTPS 健康检查通过 (https://${DOMAIN_VALUE}/api/v1/health): ${EXT_HEALTH}"
   else
-    echo "提示：公网 HTTPS 检查暂未返回（若为首次部署，Caddy 可能仍在申请证书），请稍后手动复核。"
+    echo "提示：公网 HTTPS 检查暂未返回（若为首次部署、Caddy 仍在申请证书或主机未开启公网回环，请稍后手动复核）。"
   fi
+fi
+
+if [[ -n "$PUBLISH_VERSION" ]]; then
+  python3 deploy/release_meta.py publish
 fi
 
 cat > .last-release <<EOF
 IMAGE_PREFIX=${IMAGE_PREFIX}
 IMAGE_TAG=${IMAGE_TAG}
+APP_VERSION=${APP_VERSION:-$IMAGE_TAG}
 DEPLOYED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF
 

@@ -10,7 +10,6 @@
         proxy_set_header X-Forwarded-For $http_x_forwarded_for;
         proxy_connect_timeout 5s;
         proxy_send_timeout 90s;
-        proxy_read_timeout 90s;
         proxy_buffering off;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;

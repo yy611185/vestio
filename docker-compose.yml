@@ -43,8 +43,14 @@ services:
 
   api:
     <<: *service
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+    volumes:
+      - ./releases:/releases:ro
     environment:
+      RELEASES_DIR: /releases
       <<: *database
       MANUAL_VALUATION_COOLDOWN_SECONDS: ${MANUAL_VALUATION_COOLDOWN_SECONDS:-30}
       MARKET_INTERVAL_SECONDS: ${MARKET_INTERVAL_SECONDS:-900}
@@ -93,7 +99,10 @@ services:
 
   web:
     <<: *service
-    build: ./web
+    build:
+      context: ./web
+      args:
+        VITE_APP_VERSION: ${APP_VERSION:-dev}
     depends_on:
       api: {condition: service_healthy}
     healthcheck:

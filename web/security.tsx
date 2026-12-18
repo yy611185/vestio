@@ -1,6 +1,6 @@
 import { AnimatePresence } from 'motion/react'
 import { useState } from 'react'
-import type { Client } from './api'
+import type { AppReleases, Client } from './api'
 import { Form, Input, field } from './forms'
 import { useResource } from './pages'
 import { errorText, passwordChecks } from './format'
@@ -47,6 +47,7 @@ export function Security({ group, client, path, signOut }: {
   const [repeatPass, setRepeatPass] = useState('')
   const [confirmRemove, setConfirmRemove] = useState<{ url: string; title: string; body: string; label: string; all: boolean } | null>(null)
   const sessions = useResource<Device[]>(client, group === 1 ? '/auth/sessions' : null, version)
+  const releases = useResource<AppReleases>(client, group === 5 ? '/app/releases' : null, version)
   const health = useResource<Health>(client, group === 5 ? '/status' : null, version)
   const checks = passwordChecks(newPass)
 
@@ -119,6 +120,16 @@ export function Security({ group, client, path, signOut }: {
         <strong>{services[key]} · {status.ok ? '正常' : status.last_success ? '已超时' : '未收到记录'}</strong>
         {status.last_success && <small>{time(status.last_success)}</small>}
       </div>)}
+    </Collapsible>}
+    {group === 5 && <Collapsible title="版本与更新记录">
+      <strong>当前 Web 版本 {import.meta.env.VITE_APP_VERSION || 'dev'}</strong>
+      {releases.error || (releases.data ? <>
+        <small>服务端 {releases.data.server_version} · 云端最新版本 {releases.data.latest?.version ?? '暂无发布'}</small>
+        {releases.data.history.map(item => <div className="activity" key={item.version}>
+          <strong>{item.version} · {time(item.released_at)}</strong>
+          <small style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{item.notes}</small>
+        </div>)}
+      </> : <small>正在读取更新记录…</small>)}
     </Collapsible>}
     <ConfirmDialog
       open={Boolean(confirmRemove)}
