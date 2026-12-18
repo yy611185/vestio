@@ -2,10 +2,13 @@ package com.example.myapplication
 
 import androidx.compose.ui.graphics.Color
 import com.example.myapplication.data.*
+import com.example.myapplication.ui.formatTradeNote
+import com.example.myapplication.ui.hasCashSummary
 import com.example.myapplication.ui.history
 import com.example.myapplication.ui.valuationAlerts
 import com.example.myapplication.ui.filterAlerts
 import com.example.myapplication.ui.historyFields
+import com.example.myapplication.ui.resolveFundsDraftAccount
 import com.example.myapplication.ui.STATUS_PREVIEW_LIMIT
 import com.example.myapplication.ui.SettingsCategory
 import com.example.myapplication.ui.StatusScope
@@ -123,11 +126,11 @@ class LedgerStateTest {
             assertEquals(redUp.warn, greenUp.warn)
             assertEquals(redUp.infoBg, greenUp.infoBg)
         }
-        assertEquals(Color(0xFF00A870), ledgerColors(false, true).pnlNegative)
+        assertEquals(Color(0xFF007A51), ledgerColors(false, true).pnlNegative)
         assertEquals(Color(0xFF18C389), ledgerColors(true, true).pnlNegative)
-        assertEquals(Color(0xFFF0F2F5), ledgerColors(false, true).heroDivider)
-        assertEquals(Color(0xFF202530), ledgerColors(true, true).heroDivider)
-        assertEquals(Color(0xFFE53935), ledgerColors(false, true).pnlPositive)
+        assertEquals(Color(0xFFEEEEEA), ledgerColors(false, true).heroDivider)
+        assertEquals(Color(0xFF22221F), ledgerColors(true, true).heroDivider)
+        assertEquals(Color(0xFFC5221F), ledgerColors(false, true).pnlPositive)
         assertEquals(Color(0xFFF25555), ledgerColors(true, true).pnlPositive)
     }
 
@@ -147,6 +150,20 @@ class LedgerStateTest {
         assertEquals("-¥1,234.57", formatAmount("-1234.567", false, "CNY", signed = true))
         assertEquals("7.2480", formatAmount("7.248", false, digits = 4))
         assertEquals("待估值", formatAmount(null, true, "CNY"))
+        assertEquals("****", formatAmount("7.2480", true, digits = 4))
+        assertEquals("备注：****", formatTradeNote("加仓 5000 美元", true))
+        assertEquals("备注：加仓 5000 美元", formatTradeNote("加仓 5000 美元", false))
+
+        val demoPortfolio = DemoLedgerRepository("2026-12-12").portfolio(owner)
+        assertFalse(hasCashSummary(demoPortfolio, remote = false))
+        assertTrue(hasCashSummary(demoPortfolio, remote = true))
+        assertFalse(hasCashSummary(demoPortfolio.copy(totals = demoPortfolio.totals.copy(cash = "0", cashIncome = "0", netAssets = "100")), remote = true))
+        assertTrue(hasCashSummary(demoPortfolio.copy(totals = demoPortfolio.totals.copy(cash = "100", cashIncome = "0", netAssets = "200")), remote = true))
+        assertTrue(hasCashSummary(demoPortfolio.copy(totals = demoPortfolio.totals.copy(cash = null, cashIncome = "0", netAssets = null)), remote = true))
+
+        val activeAccounts = listOf(Account(2, 1, "IBKR", "IBKR"), Account(3, 1, "支付宝", "支付宝"))
+        assertNull(resolveFundsDraftAccount(1, activeAccounts))
+        assertEquals(2, resolveFundsDraftAccount(2, activeAccounts)?.id)
     }
 
     @Test fun decimalInputMatchesBackendPrecisionLimits() {

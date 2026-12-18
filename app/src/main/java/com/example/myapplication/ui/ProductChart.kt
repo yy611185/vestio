@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithCache
@@ -163,23 +164,37 @@ internal fun ProductChartCard(
     }
     val stock = position.kind == AssetKind.us_stock || position.kind == AssetKind.hk_stock
     val colors = LocalLedgerColors.current
-    LedgerCard {
-        SectionTitle("标的走势与收益")
-        val data = result
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val data = result
+    BentoCard {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionTitle("走势与收益曲线")
+                if (data?.product?.splitAdjusted == true) Badge("前复权", colors.info, colors.infoBg)
+            }
             Meta(if (stock) "前复权收盘价" else "单位净值")
-            if (data?.product?.splitAdjusted == true) Badge("已前复权", colors.info, colors.infoBg)
         }
         error?.let {
             Meta(it, MaterialTheme.colorScheme.error)
-            LedgerTextButton(onClick = { retry++ }) { Text("重试") }
+            BentoOutlinedButton(onClick = { retry++ }) { Text("重试", style = NumericTextStyles.Meta) }
         }
         if (data == null) {
             if (loading) Meta("正在加载标的走势…")
-            return@LedgerCard
+            return@BentoCard
         }
         val periods = remember(data) { availableChartPeriods(data) }
-        Chips(periods, period, { it.label }) { period = it }
+        if (periods.size > 1) {
+            BentoSegmentedBar(
+                options = periods,
+                selected = period,
+                label = { it.label },
+                onSelect = { period = it },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         if (data.accounts.size >= 2) {
             val options = data.accounts.associateBy { it.accountId }
             Chips(listOf(null) + options.keys, selected, { id ->
@@ -190,7 +205,7 @@ internal fun ProductChartCard(
                 } ?: "全部账户"
             }) { accountId = it }
         }
-        if (error != null) return@LedgerCard
+        if (error != null) return@BentoCard
         val points = remember(data, period) { sliceProductChart(data, period) }
         Column(Modifier.fillMaxWidth().alpha(if (loading) .55f else 1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             key(points, period, selected) {
@@ -284,6 +299,8 @@ private fun ChartPlot(
 ) {
     val colors = LocalLedgerColors.current
     val neutral = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val gridColor = colors.heroDivider
     val surface = MaterialTheme.colorScheme.surface
     val profit = costs == null
     Spacer(Modifier.fillMaxWidth().height(if (profit) 104.dp else 168.dp).drawWithCache {
@@ -355,9 +372,9 @@ private fun ChartPlot(
             } else {
                 for (i in 1..3) {
                     val grid = height * i / 4
-                    drawLine(neutral.copy(alpha = .14f), Offset(0f, grid), Offset(width, grid), 1.dp.toPx())
+                    drawLine(gridColor, Offset(0f, grid), Offset(width, grid), 1.dp.toPx())
                 }
-                curve(colors.info)
+                curve(primaryInk)
                 costLines.forEach { (line, _, single) ->
                     if (single != null) drawCircle(colors.warn, 2.dp.toPx(), single)
                     else drawPath(line, colors.warn, style = dashed)
@@ -378,7 +395,7 @@ private fun ChartPlot(
                 drawLine(neutral, Offset(x(i), 0f), Offset(x(i), height), 1.dp.toPx(), pathEffect = dash)
                 averages?.get(i)?.let { highlight(it, colors.warn) }
                 dots[i]?.let { at ->
-                    val ink = if (!profit) colors.info else when (values[i]?.signum()) {
+                    val ink = if (!profit) primaryInk else when (values[i]?.signum()) {
                         1 -> colors.pnlPositive
                         -1 -> colors.pnlNegative
                         else -> neutral

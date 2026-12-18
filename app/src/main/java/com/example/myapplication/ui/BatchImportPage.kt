@@ -37,7 +37,7 @@ internal fun BatchImportPage(
     val ledgerId = context.ledgerId
     if (repository !is RemoteLedgerRepository || ledgerId == null || !context.permits(LedgerAction.Import)) {
         Column(
-            Modifier.fillMaxSize().padding(padding),
+            Modifier.fillMaxSize().navigationBarsPadding().padding(padding),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             LedgerCard {
@@ -175,7 +175,7 @@ internal fun BatchImportPage(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().navigationBarsPadding(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {

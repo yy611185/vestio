@@ -122,6 +122,11 @@ internal enum class VestioIcon(val paths: List<String>) {
         "m17 8-5-5-5 5",
         "M12 3v12"
     )),
+    Download(listOf(
+        "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+        "m7 10 5 5 5-5",
+        "M12 15V3"
+    )),
     Cloud(listOf("M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9")),
     CloudOff(listOf(
         "M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057",

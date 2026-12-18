@@ -192,6 +192,24 @@ internal class BatchImportSession {
     }
 }
 
+internal class FundsDraft(
+    val requestId: String,
+    kind: String,
+    accountId: Int,
+    date: String
+) {
+    var kind by mutableStateOf(kind)
+    var accountId by mutableStateOf(accountId)
+    var targetAccountId by mutableStateOf<Int?>(null)
+    var productId by mutableStateOf<Int?>(null)
+    var date by mutableStateOf(date)
+    var currency by mutableStateOf("CNY")
+    var otherCurrency by mutableStateOf("USD")
+    var amount by mutableStateOf("")
+    var received by mutableStateOf("")
+    var note by mutableStateOf("")
+}
+
 internal class LedgerFlowStore(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) : ViewModel() {
@@ -207,6 +225,7 @@ internal class LedgerFlowStore(
     var pendingNotice by mutableStateOf<String?>(null)
     var pendingExpired by mutableStateOf(false)
     private val importSessions = mutableMapOf<Int, BatchImportSession>()
+    private val fundsDrafts = mutableMapOf<Pair<Int, Boolean>, FundsDraft>()
 
     fun bindSession(sessionKey: String) {
         if (activeSessionKey != null && activeSessionKey != sessionKey) {
@@ -217,6 +236,7 @@ internal class LedgerFlowStore(
             addRouteLedgerId = null
             importCommitted = false
             importSessions.clear()
+            fundsDrafts.clear()
         }
         activeSessionKey = sessionKey
     }
@@ -259,6 +279,25 @@ internal class LedgerFlowStore(
 
     fun clearImportSession(ledgerId: Int) {
         importSessions.remove(ledgerId)
+    }
+
+    fun fundsDraft(
+        ledgerId: Int,
+        checking: Boolean,
+        defaultKind: String,
+        defaultAccountId: Int,
+        defaultDate: String
+    ): FundsDraft = fundsDrafts.getOrPut(ledgerId to checking) {
+        FundsDraft(
+            requestId = java.util.UUID.randomUUID().toString(),
+            kind = defaultKind,
+            accountId = defaultAccountId,
+            date = defaultDate
+        )
+    }
+
+    fun clearFundsDraft(ledgerId: Int, checking: Boolean) {
+        fundsDrafts.remove(ledgerId to checking)
     }
 
     /** Clear normal preview buffers when exiting import flow, while keeping any uncertain batch locked. */

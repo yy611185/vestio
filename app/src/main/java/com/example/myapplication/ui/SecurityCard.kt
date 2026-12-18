@@ -71,7 +71,7 @@ internal fun SecurityCard(
         }
     }
     confirmDevice?.let { d ->
-        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
+        AlertDialog(modifier = bentoDialogRim(), containerColor = bentoDialogSurface(),
             onDismissRequest = { confirmDevice = null }, title = { Text("注销该设备？") },
             text = { Text("该设备将被强制退出登录，需要重新输入密码。") },
             confirmButton = {
@@ -86,7 +86,7 @@ internal fun SecurityCard(
             }, dismissButton = { LedgerTextButton(onClick = { confirmDevice = null }) { Text("取消") } }
         )
     }
-    if (confirmAll) AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
+    if (confirmAll) AlertDialog(modifier = bentoDialogRim(), containerColor = bentoDialogSurface(),
         onDismissRequest = { confirmAll = false }, title = { Text("注销所有设备，包括本机？") },
         text = { Text("所有已登录的网页和手机端都会立即退出，本机也需要重新登录。") },
         confirmButton = {
@@ -129,7 +129,7 @@ internal fun InviteTools(repository: RemoteLedgerRepository, context: LedgerCont
         LedgerTextButton(enabled = ready, onClick = { refreshTick++ }) { Text("刷新") }
     }
     cancelling?.let { item ->
-        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
+        AlertDialog(modifier = bentoDialogRim(), containerColor = bentoDialogSurface(),
             onDismissRequest = { cancelling = null }, title = { Text("撤销这份邀请？") },
             text = { Text("撤销后该邀请码立即失效，家人将无法使用它加入账本。") },
             confirmButton = {

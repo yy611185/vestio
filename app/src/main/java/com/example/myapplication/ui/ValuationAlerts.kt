@@ -45,7 +45,7 @@ internal fun AlertCenter(
     visible: List<ValuationAlert>, ignored: Int,
     dismiss: (List<String>) -> Unit, restore: () -> Unit, inspect: (Int) -> Unit, close: () -> Unit
 ) {
-    GlassSheet(onDismissRequest = close) {
+    BentoSheet(onDismissRequest = close) {
         val colors = LocalLedgerColors.current
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

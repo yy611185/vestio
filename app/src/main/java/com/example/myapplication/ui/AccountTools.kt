@@ -82,7 +82,7 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
         }
     }
     confirm?.let { (message, danger, action) ->
-        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(), onDismissRequest = { confirm = null }, title = { Text("确认操作") }, text = { Text(message) },
+        AlertDialog(modifier = bentoDialogRim(), containerColor = bentoDialogSurface(), onDismissRequest = { confirm = null }, title = { Text("确认操作") }, text = { Text(message) },
             confirmButton = {
                 LedgerTextButton(onClick = { confirm = null; action() }) {
                     Text("确认", color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer)

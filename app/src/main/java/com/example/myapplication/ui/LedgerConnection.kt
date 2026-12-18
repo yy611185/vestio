@@ -153,7 +153,7 @@ private fun ConnectionDialog(
         connectAfterPermission = false
     }
 
-    AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(),
+    AlertDialog(modifier = bentoDialogRim(), containerColor = bentoDialogSurface(),
         onDismissRequest = { if (!required && !operation.busy && !loggingOut) onDismiss() },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

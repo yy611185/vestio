@@ -252,4 +252,33 @@ class BatchImportStateTest {
         assertEquals("****", formatImportRowSummary("份额 10 · 单价 200", hidden = true))
         assertEquals("", formatImportRowSummary("", hidden = true))
     }
+
+    @Test
+    fun fundsDraftPersistsRequestIdAcrossRotationAndClearsOnSaveOrAccountSwitch() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val store = LedgerFlowStore(scope)
+            store.bindSession("https://a.example|alice")
+            val first = store.fundsDraft(1, checking = false, defaultKind = "deposit", defaultAccountId = 10, defaultDate = "2026-12-18")
+            first.amount = "5000"
+            first.note = "补录入金"
+            val sameSession = store.fundsDraft(1, checking = false, defaultKind = "deposit", defaultAccountId = 10, defaultDate = "2026-12-18")
+            assertEquals(first.requestId, sameSession.requestId)
+            assertEquals("5000", sameSession.amount)
+
+            val checkDraft = store.fundsDraft(1, checking = true, defaultKind = "cash", defaultAccountId = 10, defaultDate = "2026-12-18")
+            assertNotEquals(first.requestId, checkDraft.requestId)
+
+            store.clearFundsDraft(1, checking = false)
+            val afterClear = store.fundsDraft(1, checking = false, defaultKind = "deposit", defaultAccountId = 10, defaultDate = "2026-12-18")
+            assertNotEquals(first.requestId, afterClear.requestId)
+            assertEquals("", afterClear.amount)
+
+            store.bindSession("https://a.example|bob")
+            val afterSwitch = store.fundsDraft(1, checking = true, defaultKind = "cash", defaultAccountId = 10, defaultDate = "2026-12-18")
+            assertNotEquals(checkDraft.requestId, afterSwitch.requestId)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

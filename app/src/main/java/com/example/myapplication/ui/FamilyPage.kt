@@ -1,20 +1,33 @@
 package com.example.myapplication.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
+import com.example.myapplication.ui.theme.LocalLedgerColors
+import com.example.myapplication.ui.theme.NumericTextStyles
 import java.io.File
-import android.content.Intent
-import android.net.Uri
 
 internal enum class SettingsCategory(val title: String, val icon: VestioIcon) {
     DisplayAndPrivacy("显示与隐私", VestioIcon.Eye),
@@ -70,36 +83,115 @@ internal fun SettingsPage(
     onDark: (Boolean) -> Unit, onRedUp: (Boolean) -> Unit, onHidden: (Boolean) -> Unit,
     onSwitch: (LedgerContext) -> Unit, owner: LedgerContext?, onChange: () -> Unit,
     notify: (String) -> Unit, operation: LedgerOperation, ready: Boolean,
-    onError: (Exception, (String) -> Unit) -> Unit, modeLabel: String, onConnection: () -> Unit, onExpired: () -> Unit, onRestoreAlerts: () -> Unit,
-    onCreateLedger: () -> Unit, onAddAccount: () -> Unit, onAddProduct: () -> Unit, onRedeem: () -> Unit
+    onError: (Exception, (String) -> Unit) -> Unit, modeLabel: String, onConnection: () -> Unit, onExpired: () -> Unit,
+    onRestoreAlerts: () -> Unit, onCreateLedger: () -> Unit, onAddAccount: () -> Unit,
+    onAddProduct: () -> Unit, onRedeem: () -> Unit, onBatchImport: () -> Unit = {}
 ) {
+    var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.DisplayAndPrivacy) }
     var invite by remember { mutableStateOf<Invite?>(null) }
     var revoke by remember { mutableStateOf<Grant?>(null) }
     val remoteRepository = repository as? RemoteLedgerRepository
     val caps = settingsCapabilities(context, remoteRepository != null)
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalLedgerColors.current
 
-    Column(Modifier.fillMaxSize().verticalScroll(pageScrollState()).padding(LocalPagePadding.current),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionTitle("设置")
-        SettingsCategory.entries.forEach { category ->
-            SettingsSection(category.title, category.icon) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(pageScrollState())
+            .padding(LocalPagePadding.current),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 6-Category Selector Pills (matches _8/code.html)
+        Chips(
+            options = SettingsCategory.entries,
+            selected = selectedCategory,
+            label = { it.title },
+            onSelect = { selectedCategory = it }
+        )
+
+        AnimatedContent(
+            targetState = selectedCategory,
+            transitionSpec = { fadeIn(VestioMotion.switch()) togetherWith fadeOut(VestioMotion.dismiss()) },
+            label = "SettingsCategorySwitch"
+        ) { category ->
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (category) {
                     SettingsCategory.DisplayAndPrivacy -> {
-                        LedgerCard {
-                            SectionTitle("显示偏好")
-                            Preference("暗色模式", if (dark) "当前使用护眼暗色" else "当前使用浅色", dark, onDark)
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Preference("红涨绿跌", if (redUp) "当前使用红涨绿跌" else "当前使用绿涨红跌", redUp, onRedUp)
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Preference("隐藏金额", "在资产、核对、流水和表单中隐藏金额与份额", hidden, onHidden)
-                            LedgerTextButton(onClick = onRestoreAlerts) { Text("恢复已忽略的估值提示") }
+                        BentoCard(padding = PaddingValues(16.dp), spacing = 12.dp) {
+                            SectionTitle("显示与隐私")
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("外观主题", style = NumericTextStyles.Body, color = colors.onSurface)
+                                BentoSegmentedBar(
+                                    options = listOf(false, true),
+                                    selected = dark,
+                                    label = { if (it) "石墨黑" else "浅色" },
+                                    onSelect = onDark,
+                                    modifier = Modifier.width(136.dp),
+                                    itemHeight = 28.dp
+                                )
+                            }
+                            BentoDivider()
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("涨跌配色", style = NumericTextStyles.Body, color = colors.onSurface)
+                                BentoSegmentedBar(
+                                    options = listOf(true, false),
+                                    selected = redUp,
+                                    label = { if (it) "红涨绿跌" else "绿涨红跌" },
+                                    onSelect = onRedUp,
+                                    modifier = Modifier.width(160.dp),
+                                    itemHeight = 28.dp
+                                )
+                            }
+                            BentoDivider()
+                            Preference("全局隐藏金额与份额", "脱敏显示为 ****", hidden, onHidden)
+                            BentoDivider()
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onRestoreAlerts)
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("估值提醒状态", style = NumericTextStyles.Body, color = colors.onSurface)
+                                    Meta("恢复所有已手动忽略的估值与汇率异常提醒")
+                                }
+                                Text(
+                                    "恢复 ›",
+                                    style = NumericTextStyles.Label.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.onSurface
+                                )
+                            }
                         }
                     }
+
                     SettingsCategory.LoginAndSecurity -> {
-                        LedgerCard {
-                            SectionTitle("数据源")
-                            Meta(modeLabel)
-                            LedgerTextButton(onClick = onConnection, enabled = !operation.busy) { Text("切换数据源") }
+                        BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    SectionTitle("数据源")
+                                    Meta(modeLabel)
+                                }
+                                BentoOutlinedButton(
+                                    onClick = onConnection,
+                                    enabled = !operation.busy,
+                                    accentBorder = true
+                                ) { Text("切换数据源", style = NumericTextStyles.Meta) }
+                            }
                         }
                         LocalUpdates.current?.let { UpdateCard(it) }
                         if (caps.showRemoteSecurity && remoteRepository != null) {
@@ -111,84 +203,184 @@ internal fun SettingsPage(
                             }
                         }
                     }
+
                     SettingsCategory.LedgersAndAccounts -> {
                         if (caps.showLedgerMaintenance) {
-                            LedgerCard {
-                                SectionTitle("账本维护")
-                                LedgerTextButton(onClick = onCreateLedger, enabled = ready) { Text("创建账本") }
-                                LedgerTextButton(onClick = onAddAccount, enabled = ready) { Text("添加投资账户") }
-                                LedgerTextButton(onClick = onAddProduct, enabled = ready) { Text("登记标的") }
+                            BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
+                                SectionTitle("账本与基础资料维护")
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    BentoOutlinedButton(
+                                        onClick = onCreateLedger,
+                                        enabled = ready,
+                                        modifier = Modifier.weight(1f),
+                                        minHeight = 40.dp
+                                    ) { Text("创建账本", style = NumericTextStyles.Meta) }
+                                    BentoOutlinedButton(
+                                        onClick = onAddAccount,
+                                        enabled = ready,
+                                        modifier = Modifier.weight(1f),
+                                        minHeight = 40.dp
+                                    ) { Text("添加账户", style = NumericTextStyles.Meta) }
+                                    BentoOutlinedButton(
+                                        onClick = onAddProduct,
+                                        enabled = ready,
+                                        modifier = Modifier.weight(1f),
+                                        minHeight = 40.dp
+                                    ) { Text("登记标的", style = NumericTextStyles.Meta) }
+                                }
                             }
                             if (caps.showAccountTools && remoteRepository != null) key(remoteRepository, context) {
-                                AccountTools(remoteRepository.api, context, contexts, accounts, operation,
-                                    ready, notify, onError, onChange)
+                                AccountTools(
+                                    remoteRepository.api, context, contexts, accounts, operation,
+                                    ready, notify, onError, onChange
+                                )
                             }
                         } else {
-                            LedgerCard {
-                                Meta("当前为只读视角，请切换到自己的账本进行管理。")
-                                owner?.let { LedgerTextButton(onClick = { onSwitch(it) }, enabled = !operation.busy) { Text("切回我的账本") } }
+                            BentoCard {
+                                SectionTitle("只读视角")
+                                Meta("当前为只读视角，请切换到自己的账本进行账本与账户管理。")
+                                owner?.let {
+                                    BentoOutlinedButton(onClick = { onSwitch(it) }, enabled = !operation.busy, accentBorder = true) {
+                                        Text("切回我的账本", style = NumericTextStyles.Label)
+                                    }
+                                }
                             }
                         }
                     }
+
                     SettingsCategory.FamilySharing -> {
-                        LedgerCard {
-                            SectionTitle("我获授权的家人账本")
-                            LedgerTextButton(onClick = onRedeem, enabled = ready) { Text("填写家人邀请码") }
-                            val viewers = contexts.filter { it.ledgerId != null && it.role == "viewer" }
-                            if (viewers.isEmpty()) Meta("暂无家人共享的账本")
-                            viewers.forEach {
-                                SectionTitle(it.name)
-                                Meta("只读 · 已计入家庭总览")
-                                LedgerTextButton(onClick = { onSwitch(it) }, enabled = it != context && !operation.busy) {
-                                    Text(if (it == context) "当前账本" else "切换查看")
-                                }
-                            }
-                        }
                         if (caps.showInviteManagement) {
-                            LedgerCard {
-                                SectionTitle("我授权给家人的账本")
-                                if (grants.isEmpty()) Meta("暂无已授权家人")
-                                grants.forEach { grant ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        Text("${grant.username} · 只读")
-                                        if (context.permits(LedgerAction.Revoke)) {
-                                            LedgerTextButton(onClick = { revoke = grant }, enabled = ready) { Text("撤销") }
-                                        }
-                                    }
+                            BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    SectionTitle("家庭只读共享")
+                                    BentoOutlinedButton(
+                                        onClick = {
+                                            operation.run({ repository.invite(context) }, { invite = it }, { onError(it, notify) })
+                                        },
+                                        enabled = ready,
+                                        accentBorder = true
+                                    ) { Text("+ 邀请码", style = NumericTextStyles.Meta) }
                                 }
-                                PrimaryButton(enabled = ready, onClick = {
-                                    operation.run({ repository.invite(context) }, { invite = it }, { onError(it, notify) })
-                                }) {
-                                    AppIcon(VestioIcon.Plus, tier = IconTier.Sm, strokeWidth = 2.1f)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("生成邀请码")
+                                if (grants.isEmpty()) {
+                                    Meta("暂无已授权家人，点击右上角「+ 邀请码」可生成一次性只读授权码。")
+                                } else {
+                                    grants.forEachIndexed { idx, grant ->
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text("${grant.username} · 只读查看${context.name}", style = NumericTextStyles.Body, color = colors.onSurface)
+                                                Badge("已授权", extended.pnlNegative, extended.pnlNegativeBg)
+                                            }
+                                            if (context.permits(LedgerAction.Revoke)) {
+                                                Text(
+                                                    "撤销",
+                                                    style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                                                    color = extended.pnlPositive,
+                                                    modifier = Modifier
+                                                        .clickable(enabled = ready) { revoke = grant }
+                                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        if (idx < grants.lastIndex) BentoDivider()
+                                    }
                                 }
                             }
                             if (caps.showPendingInvites && remoteRepository != null) key(remoteRepository, context) {
                                 InviteTools(remoteRepository, context, operation, ready, notify, onError)
                             }
                         }
+                        BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SectionTitle("我获授权的家人账本")
+                                BentoOutlinedButton(onClick = onRedeem, enabled = ready) {
+                                    Text("兑换邀请码", style = NumericTextStyles.Meta)
+                                }
+                            }
+                            val viewers = contexts.filter { it.ledgerId != null && it.role == "viewer" }
+                            if (viewers.isEmpty()) {
+                                Meta("暂无家人共享的账本")
+                            } else {
+                                viewers.forEachIndexed { idx, ledger ->
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(ledger.name, style = NumericTextStyles.Amount, color = colors.onSurface)
+                                            Meta("只读 · 已计入家庭总览")
+                                        }
+                                        Text(
+                                            if (ledger == context) "当前账本" else "切换查看 ›",
+                                            style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                                            color = if (ledger == context) colors.onSurfaceVariant else colors.onSurface,
+                                            modifier = Modifier.clickable(enabled = ledger != context && !operation.busy) { onSwitch(ledger) }
+                                        )
+                                    }
+                                    if (idx < viewers.lastIndex) BentoDivider()
+                                }
+                            }
+                        }
                     }
+
                     SettingsCategory.DataAndExport -> {
                         if (caps.showExport) {
+                            // Twin Bento Utility Cards (matches _8/code.html)
+                            Row(
+                                Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SettingsUtilityTile(
+                                    title = "Excel 批量导入",
+                                    subtitle = "下载模板与预检",
+                                    icon = VestioIcon.Spreadsheet,
+                                    enabled = ready && context.permits(LedgerAction.Import),
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = onBatchImport
+                                )
+                                SettingsUtilityTile(
+                                    title = "账本对账导出",
+                                    subtitle = "下方选择账户与格式",
+                                    icon = VestioIcon.Download,
+                                    enabled = false,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = {}
+                                )
+                            }
                             ExportCard(repository, context, accounts, operation, ready, onError, notify)
                         } else {
-                            LedgerCard {
-                                SectionTitle("共享与导出")
-                                Meta("当前账本为只读。只有所有者可以管理共享授权与导出对账文件。")
-                                owner?.let { LedgerTextButton(onClick = { onSwitch(it) }, enabled = !operation.busy) { Text("切回我的账本") } }
+                            BentoCard {
+                                SectionTitle("数据与导出")
+                                Meta("当前账本为只读。只有所有者可以批量导入与导出对账文件。")
+                                owner?.let {
+                                    BentoOutlinedButton(onClick = { onSwitch(it) }, enabled = !operation.busy, accentBorder = true) {
+                                        Text("切回我的账本", style = NumericTextStyles.Label)
+                                    }
+                                }
                             }
                         }
                         if (caps.showLedgerEvents && remoteRepository != null) key(remoteRepository, context) {
                             StatusTools(remoteRepository.api, context, StatusScope.LedgerEvents, ready, onError)
                         }
                     }
+
                     SettingsCategory.SystemStatus -> {
                         if (caps.showRemoteSystemStatus && remoteRepository != null) key(remoteRepository) {
                             StatusTools(remoteRepository.api, context, StatusScope.SystemServices, ready, onError)
                         } else {
-                            LedgerCard {
+                            BentoCard {
                                 SectionTitle("服务运行状态")
                                 Meta("当前为本地演示模式，连接服务器后可查看定时估值、数据库备份与恢复演练状态。")
                             }
@@ -198,38 +390,50 @@ internal fun SettingsPage(
             }
         }
     }
+
     val androidContext = LocalContext.current
     invite?.let {
         var copied by remember(it.invite) { mutableStateOf(false) }
-        androidx.compose.runtime.LaunchedEffect(copied) {
+        LaunchedEffect(copied) {
             if (copied) {
                 kotlinx.coroutines.delay(1800)
                 copied = false
             }
         }
-        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(), onDismissRequest = { invite = null }, title = { Text("一次性邀请码") },
+        AlertDialog(
+            modifier = bentoDialogRim(),
+            containerColor = bentoDialogSurface(),
+            onDismissRequest = { invite = null },
+            title = { Text("一次性邀请码") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.foundation.text.selection.SelectionContainer { NumberText(it.invite) }
                     Meta("有效期至 ${it.expires.take(16).replace('T', ' ')}")
                     Meta(if (repository is DemoLedgerRepository) "演示邀请码用于体验生成流程。" else "邀请码只可使用一次。")
                 }
-            }, confirmButton = {
+            },
+            confirmButton = {
                 PrimaryButton(onClick = {
                     val manager = androidContext.getSystemService(android.content.ClipboardManager::class.java)
                     manager?.setPrimaryClip(android.content.ClipData.newPlainText("invite", it.invite))
                     copied = manager != null
                 }) {
-                    androidx.compose.animation.Crossfade(copied, animationSpec = VestioMotion.micro(), label = "CopyInvite") { done ->
+                    Crossfade(copied, animationSpec = VestioMotion.micro(), label = "CopyInvite") { done ->
                         Text(if (done) "✓ 已复制" else "复制邀请码")
                     }
                 }
-            }, dismissButton = {
+            },
+            dismissButton = {
                 LedgerTextButton(onClick = { invite = null }) { Text("完成") }
-            })
+            }
+        )
     }
     revoke?.let { grant ->
-        AlertDialog(modifier = dialogRim(), containerColor = glassOverlay(), onDismissRequest = { if (!operation.busy) revoke = null }, title = { Text("撤销只读授权？") },
+        AlertDialog(
+            modifier = bentoDialogRim(),
+            containerColor = bentoDialogSurface(),
+            onDismissRequest = { if (!operation.busy) revoke = null },
+            title = { Text("撤销只读授权？") },
             text = { Text("撤销后，${grant.username} 将立即无法查看此账本。") },
             confirmButton = {
                 LedgerTextButton(enabled = !operation.busy, onClick = {
@@ -239,42 +443,56 @@ internal fun SettingsPage(
                         notify("已撤销只读授权")
                     }, { onError(it, notify) })
                 }) { Text("确认撤销", color = MaterialTheme.colorScheme.error) }
-            }, dismissButton = { LedgerTextButton(enabled = !operation.busy, onClick = { revoke = null }) { Text("取消") } })
+            },
+            dismissButton = { LedgerTextButton(enabled = !operation.busy, onClick = { revoke = null }) { Text("取消") } }
+        )
     }
 }
 
 @Composable
-private fun SettingsSection(
+private fun SettingsUtilityTile(
     title: String,
+    subtitle: String,
     icon: VestioIcon,
-    content: @Composable ColumnScope.() -> Unit
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            modifier = Modifier.padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+    val colors = MaterialTheme.colorScheme
+    BentoCard(
+        modifier = modifier.then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
+        padding = PaddingValues(12.dp),
+        spacing = 8.dp
+    ) {
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.background)
+                .border(1.dp, colors.outlineVariant, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center
         ) {
-            AppIcon(icon, tier = IconTier.Sm, tint = MaterialTheme.colorScheme.primary)
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            AppIcon(icon, tier = IconTier.Md, tint = colors.onSurface)
         }
-        content()
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = NumericTextStyles.Label.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
+            Text(subtitle, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
+        }
     }
 }
 
 @Composable
 private fun Preference(label: String, description: String, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text(label)
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = NumericTextStyles.Body, color = MaterialTheme.colorScheme.onSurface)
             Meta(description)
         }
-        Switch(enabled, onChange, modifier = Modifier)
+        Switch(checked = enabled, onCheckedChange = onChange)
     }
 }
 
@@ -314,14 +532,21 @@ private fun ExportCard(
     val csv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.Csv.mime)) { write(it) }
     val accountNames = accounts.associate { it.id to it.name }
     val accountState = resolveExportAccountState(accountId, accounts)
-    LedgerCard {
+    BentoCard {
         SectionTitle("对账导出")
-        if (repository is RemoteLedgerRepository) LedgerTextButton(enabled = ready, onClick = {
-            operation.run({
-                val bytes = repository.api.fundsCsv(requireNotNull(context.ledgerId))
-                File.createTempFile("funds", ".csv", cache).apply { writeBytes(bytes) }.name
-            }, { pending = it; csv.launch("资金与对账.csv") }, { onError(it, notify) })
-        }) { Text("导出全部资金与对账 CSV") }
+        if (repository is RemoteLedgerRepository) {
+            BentoOutlinedButton(
+                enabled = ready,
+                modifier = Modifier.fillMaxWidth(),
+                minHeight = 40.dp,
+                onClick = {
+                    operation.run({
+                        val bytes = repository.api.fundsCsv(requireNotNull(context.ledgerId))
+                        File.createTempFile("funds", ".csv", cache).apply { writeBytes(bytes) }.name
+                    }, { pending = it; csv.launch("资金与对账.csv") }, { onError(it, notify) })
+                }
+            ) { Text("导出全部资金与对账 CSV", style = NumericTextStyles.Label) }
+        }
         DropdownField(
             "账户范围",
             listOf(0) + accounts.map { it.id },
@@ -343,50 +568,64 @@ private fun ExportCard(
         }
         InputField("交易起始日期（选填）", start, { start = it })
         InputField("交易结束日期（选填）", end, { end = it })
-        Chips(ExportFormat.entries, format, { if (it == ExportFormat.Excel) "Excel .xlsx" else "CSV .csv" }, { format = it })
+        BentoSegmentedBar(
+            options = ExportFormat.entries,
+            selected = format,
+            label = { if (it == ExportFormat.Excel) "Excel .xlsx" else "CSV .csv" },
+            onSelect = { format = it },
+            modifier = Modifier.fillMaxWidth()
+        )
         Meta(if (format == ExportFormat.Excel) "包含「持仓」与「交易」两张工作表。日期范围仅筛选交易。" else "导出所选账户与日期范围内的交易流水。")
         error?.let { StatusBanner(it, warn = true) }
         saved?.let { (uri, mime) ->
-            LedgerTextButton(onClick = {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = mime
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            BentoOutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                minHeight = 40.dp,
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching { android.startActivity(Intent.createChooser(send, "分享对账文件")) }
+                        .onFailure { error = "无法分享，请从保存位置打开文件" }
                 }
-                runCatching { android.startActivity(Intent.createChooser(send, "分享对账文件")) }
-                    .onFailure { error = "无法分享，请从保存位置打开文件" }
-            }) { Text("分享刚保存的文件（含账本明细）") }
+            ) { Text("分享刚保存的文件（含账本明细）", style = NumericTextStyles.Label) }
         }
-        PrimaryButton(enabled = ready && pending == null && !accountState.isStale, onClick = {
-            val activeAccount = resolveExportAccountState(accountId, accounts)
-            if (activeAccount.isStale) {
-                error = "原所选账户已被合并或删除，请重新选择账户范围后再导出。"
-                return@PrimaryButton
+        PrimaryButton(
+            modifier = Modifier.fillMaxWidth(),
+            enabled = ready && pending == null && !accountState.isStale,
+            onClick = {
+                val activeAccount = resolveExportAccountState(accountId, accounts)
+                if (activeAccount.isStale) {
+                    error = "原所选账户已被合并或删除，请重新选择账户范围后再导出。"
+                    return@PrimaryButton
+                }
+                saved = null
+                error = null
+                val filter = ExportFilter(activeAccount.selectedAccountId, start.trim().ifBlank { null }, end.trim().ifBlank { null }, format)
+                operation.run({
+                    val bytes = repository.export(context, filter)
+                    val file = File.createTempFile("ledger-", ".${filter.format.extension}", cache)
+                    try {
+                        file.writeBytes(bytes)
+                        file.name
+                    } catch (exception: Exception) {
+                        file.delete()
+                        throw exception
+                    }
+                }, {
+                    pending = it
+                    val name = "维序 Vestio-${repository.today}.${filter.format.extension}"
+                    try {
+                        if (filter.format == ExportFormat.Excel) excel.launch(name) else csv.launch(name)
+                    } catch (exception: Exception) {
+                        pending = null
+                        File(cache, it).delete()
+                        onError(exception) { message -> error = message }
+                    }
+                }, { onError(it) { message -> error = message } })
             }
-            saved = null
-            error = null
-            val filter = ExportFilter(activeAccount.selectedAccountId, start.trim().ifBlank { null }, end.trim().ifBlank { null }, format)
-            operation.run({
-                val bytes = repository.export(context, filter)
-                val file = File.createTempFile("ledger-", ".${filter.format.extension}", cache)
-                try {
-                    file.writeBytes(bytes)
-                    file.name
-                } catch (exception: Exception) {
-                    file.delete()
-                    throw exception
-                }
-            }, {
-                pending = it
-                val name = "维序 Vestio-${repository.today}.${filter.format.extension}"
-                try {
-                    if (filter.format == ExportFormat.Excel) excel.launch(name) else csv.launch(name)
-                } catch (exception: Exception) {
-                    pending = null
-                    File(cache, it).delete()
-                    onError(exception) { message -> error = message }
-                }
-            }, { onError(it) { message -> error = message } })
-        }) { Text("导出对账文件") }
+        ) { Text("导出对账文件") }
     }
 }

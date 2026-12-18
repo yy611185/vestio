@@ -1,8 +1,11 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package com.example.myapplication.ui
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,6 +21,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
 import com.example.myapplication.ui.theme.*
@@ -27,17 +33,24 @@ import java.math.RoundingMode
 @Composable
 internal fun AssetsPage(
     context: LedgerContext, portfolio: Portfolio, accounts: List<Account>,
-    hidden: Boolean, compact: Boolean, valuing: Boolean, onValue: (() -> Unit)?,
+    hidden: Boolean, compact: Boolean, remote: Boolean, valuing: Boolean, onValue: (() -> Unit)?,
     onHistory: () -> Unit, onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
     onAddAccount: () -> Unit, onRedeem: () -> Unit
 ) {
     var platform by rememberSaveable { mutableStateOf<String?>(null) }
-    val activePlatforms = remember(portfolio) { portfolio.positions.flatMap { it.accounts }.map { it.platform }.distinct() }
-    val platforms = listOf(null) + activePlatforms
-    val activeKinds = remember(portfolio) { AssetKind.entries.filter { k -> portfolio.positions.any { it.kind == k } } }
     var category by rememberSaveable { mutableStateOf<AssetKind?>(null) }
+    var showCategorySheet by rememberSaveable { mutableStateOf(false) }
+
+    val activePlatforms = remember(portfolio) {
+        portfolio.positions.flatMap { it.accounts }.map { it.platform }.distinct()
+    }
+    val platforms = remember(activePlatforms) { listOf(null) + activePlatforms }
+    val activeKinds = remember(portfolio) {
+        AssetKind.entries.filter { k -> portfolio.positions.any { it.kind == k } }
+    }
     val effectivePlatform = platform?.takeIf { it in activePlatforms }
     val effectiveCategory = category?.takeIf { it in activeKinds }
+
     val visible = remember(portfolio, effectivePlatform, effectiveCategory) {
         val positions = portfolio.positions.filter { effectiveCategory == null || effectiveCategory == it.kind }
         val selected = effectivePlatform
@@ -46,142 +59,655 @@ internal fun AssetsPage(
             if (slices.isEmpty()) null else position.copy(accounts = slices, metrics = sumMetrics(slices.map { it.metrics }))
         }
     }
+
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalLedgerColors.current
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        state = pageListState(), contentPadding = LocalPagePadding.current,
+        state = pageListState(),
+        contentPadding = LocalPagePadding.current,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { Hero(portfolio, hidden, compact, onPrivacy) }
         item {
-            Column {
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionTitle("持仓")
-                        if (portfolio.positions.isNotEmpty() && portfolio.closed_positions.isNotEmpty()) {
-                            LedgerTextButton(onClick = onHistory) { Text("已清仓 ${portfolio.closed_positions.size} 个") }
-                        }
-                    }
-                    if (onValue != null) {
-                        LedgerTextButton(onClick = onValue, enabled = !valuing) {
-                            RefreshIcon(valuing)
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (valuing) "估值中…" else "估值")
-                        }
-                    }
+            BentoOverviewZone(
+                portfolio = portfolio,
+                hidden = hidden,
+                remote = remote,
+                valuing = valuing,
+                onValue = onValue,
+                selectedCategory = effectiveCategory,
+                onSelectCategory = { kind ->
+                    category = if (kind == effectiveCategory) null else kind
                 }
-                if (portfolio.positions.isNotEmpty()) {
-                    if (activeKinds.size > 1) {
-                        Chips(listOf(null) + activeKinds, effectiveCategory, { it?.label ?: "全部类别" }, {
-                            category = if (it != null && it == effectiveCategory) null else it
-                        })
+            )
+        }
+
+        if (portfolio.positions.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (activePlatforms.size > 1 || activeKinds.size > 1) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (activePlatforms.size > 1) {
+                                BentoSegmentedBar(
+                                    options = platforms,
+                                    selected = effectivePlatform,
+                                    label = { it ?: "全部" },
+                                    onSelect = { platform = it },
+                                    modifier = Modifier.weight(1f),
+                                    scrollable = platforms.size > 4
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                            if (activeKinds.size > 1) {
+                                BentoDropdownButton(
+                                    text = effectiveCategory?.label ?: "类别",
+                                    active = effectiveCategory != null,
+                                    onClick = { showCategorySheet = true }
+                                )
+                            }
+                        }
                     }
-                    if (activePlatforms.size > 1) {
-                        Chips(platforms, effectivePlatform, { it ?: "全部平台" }, {
-                            platform = if (it != null && it == effectivePlatform) null else it
-                        })
+
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "持仓明细 (${visible.size})",
+                                style = NumericTextStyles.Meta,
+                                color = colors.onSurfaceVariant
+                            )
+                            if (effectivePlatform != null || effectiveCategory != null) {
+                                Text(
+                                    text = "重置筛选",
+                                    style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                                    color = extended.info,
+                                    modifier = Modifier.clickable { platform = null; category = null }
+                                )
+                            }
+                        }
+                        if (portfolio.closed_positions.isNotEmpty()) {
+                            Text(
+                                text = "已清仓 ${portfolio.closed_positions.size} ›",
+                                style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(MaterialTheme.shapes.extraSmall)
+                                    .clickable(onClick = onHistory)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
         }
-        if (portfolio.positions.isEmpty() && portfolio.closed_positions.isNotEmpty()) item {
-            LedgerCard {
-                Text("当前暂无持仓，已有 ${portfolio.closed_positions.size} 个已清仓标的保存在交易历史中。")
-                LedgerTextButton(onClick = onHistory) { Text("查看交易历史") }
-            }
-        } else if (visible.isEmpty()) item {
-            val hasFilter = effectiveCategory != null || effectivePlatform != null
-            LedgerCard {
-                Text(if (hasFilter) "当前筛选下没有持仓" else "这个账本还没有持仓")
-                if (hasFilter) {
-                    LedgerTextButton(onClick = { platform = null; category = null }) { Text("重置筛选") }
-                } else if (portfolio.positions.isEmpty() && context.permits(LedgerAction.Record)) {
-                    if (accounts.isEmpty()) {
-                        Meta("第一步：先添加券商或基金平台账户，再开始记录持仓。")
-                        PrimaryButton(onClick = onAddAccount) { Text("添加投资账户") }
-                    } else {
-                        PrimaryButton(onClick = { onEdit(Editor(TradeKind.opening)) }) { Text("录入第一笔期初持仓") }
-                        LedgerTextButton(onClick = onAddAccount) { Text("添加投资账户") }
+
+        if (portfolio.positions.isEmpty() && portfolio.closed_positions.isNotEmpty()) {
+            item {
+                BentoCard {
+                    Text(
+                        "当前暂无持仓，已有 ${portfolio.closed_positions.size} 个已清仓标的保存在交易历史中。",
+                        style = NumericTextStyles.Body,
+                        color = colors.onSurface
+                    )
+                    BentoOutlinedButton(onClick = onHistory, accentBorder = true) {
+                        Text("查看交易历史", style = NumericTextStyles.Label)
                     }
-                    LedgerTextButton(onClick = onRedeem) { Text("填写家人邀请码") }
+                }
+            }
+        } else if (visible.isEmpty()) {
+            item {
+                val hasFilter = effectiveCategory != null || effectivePlatform != null
+                BentoCard {
+                    Text(
+                        if (hasFilter) "当前筛选下没有持仓" else "这个账本还没有持仓",
+                        style = NumericTextStyles.Amount,
+                        color = colors.onSurface
+                    )
+                    if (hasFilter) {
+                        BentoOutlinedButton(onClick = { platform = null; category = null }) {
+                            Text("重置筛选", style = NumericTextStyles.Label)
+                        }
+                    } else if (portfolio.positions.isEmpty() && context.permits(LedgerAction.Record)) {
+                        if (accounts.isEmpty()) {
+                            Meta("第一步：先添加券商或基金平台账户，再开始记录持仓。")
+                            PrimaryButton(onClick = onAddAccount, modifier = Modifier.fillMaxWidth()) {
+                                Text("添加投资账户")
+                            }
+                        } else {
+                            PrimaryButton(
+                                onClick = { onEdit(Editor(TradeKind.opening)) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("录入第一笔期初持仓") }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BentoOutlinedButton(onClick = onAddAccount, modifier = Modifier.weight(1f), minHeight = 40.dp) {
+                                    Text("添加投资账户", style = NumericTextStyles.Label)
+                                }
+                                BentoOutlinedButton(onClick = onRedeem, modifier = Modifier.weight(1f), minHeight = 40.dp) {
+                                    Text("填写家人邀请码", style = NumericTextStyles.Label)
+                                }
+                            }
+                        }
+                        if (accounts.isEmpty()) {
+                            BentoOutlinedButton(onClick = onRedeem, modifier = Modifier.fillMaxWidth(), minHeight = 40.dp) {
+                                Text("填写家人邀请码", style = NumericTextStyles.Label)
+                            }
+                        }
+                    }
                 }
             }
         }
+
         items(visible, key = { it.product_id }) { position ->
-            val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            val source = remember { MutableInteractionSource() }
             val placement = if (visible.size <= 16) Modifier.animateItem(
-                fadeInSpec = VestioMotion.switch(), placementSpec = VestioMotion.reveal(), fadeOutSpec = null
+                fadeInSpec = VestioMotion.switch(),
+                placementSpec = VestioMotion.reveal(),
+                fadeOutSpec = null
             ) else Modifier
-            LedgerCard(
-                placement.pressFeedback(source)
+            HoldingBentoCard(
+                position = position,
+                context = context,
+                hidden = hidden,
+                compact = compact,
+                modifier = placement
+                    .pressFeedback(source)
                     .clip(MaterialTheme.shapes.large)
-                    .clickable(interactionSource = source, indication = androidx.compose.material3.ripple(), onClickLabel = "核对${position.name}") {
-                        onInspect(position.product_id)
-                    }
+                    .clickable(
+                        interactionSource = source,
+                        indication = ripple(),
+                        onClickLabel = "核对${position.name}"
+                    ) { onInspect(position.product_id) },
+                onUpdateBalance = {
+                    onEdit(Editor(TradeKind.money_update, position.product_id, position.accounts.first().account_id))
+                }
+            )
+        }
+    }
+
+    if (showCategorySheet) {
+        BentoSheet(onDismissRequest = { showCategorySheet = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val colors = LocalLedgerColors.current
-                val first = position.accounts.first()
-                val view = position.accounts.firstOrNull { it.valuation.status == "pending_valuation" }
-                    ?: position.accounts.firstOrNull { it.valuation.status == "stale_fallback" } ?: first
-                val values = position.metrics
-                val pending = position.accounts.any {
-                    it.valuation.status == "pending_valuation" || it.fx.status == "pending_valuation"
-                }
-                val rate = if (hidden || pending || position.kind == AssetKind.money) null else pnlPercent(values)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SectionTitle(position.name)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AssetTag(position.kind)
-                            Meta(position.code)
-                        }
-                        Meta("${position.accounts.map { it.platform }.distinct().joinToString(" + ")} · ${position.accounts.size} 账户")
-                    }
-                    when {
-                        pending -> Badge("待估值", colors.warn, colors.warnBg)
-                        rate != null -> {
-                            val bg = when (values.unrealized_cny?.toBigDecimalOrNull()?.signum()) {
-                                1 -> colors.pnlPositiveBg
-                                -1 -> colors.pnlNegativeBg
-                                else -> MaterialTheme.colorScheme.surfaceVariant
+                Text("筛选资产类别", style = NumericTextStyles.Section, color = colors.onSurface)
+                Spacer(Modifier.height(4.dp))
+                val choices = listOf<AssetKind?>(null) + activeKinds
+                choices.forEachIndexed { index, kind ->
+                    val selected = kind == effectiveCategory
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(if (selected) colors.background else Color.Transparent)
+                            .clickable {
+                                category = kind
+                                showCategorySheet = false
                             }
-                            Box(Modifier.semantics { contentDescription = "未实现收益率 $rate" }) {
-                                Badge(rate, pnlColor(values.unrealized_cny).takeOrElse { MaterialTheme.colorScheme.onSurface }, bg)
-                            }
-                        }
-                        view.valuation.status != "fresh" -> Badge(view.valuation.label, colors.warn, colors.warnBg)
-                        else -> Badge(view.valuation.label, MaterialTheme.colorScheme.onPrimaryContainer,
-                            MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (kind != null) AssetMonogram(kind = kind, size = 26.dp)
+                        Text(
+                            text = kind?.label ?: "全部类别",
+                            style = NumericTextStyles.Amount,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RadioButton(selected = selected, onClick = null)
                     }
+                    if (index < choices.lastIndex) BentoDivider()
                 }
-                NumberText(formatAmount(values.market_value_cny, hidden, "CNY"), NumericTextStyles.Amount)
-                if (position.kind == AssetKind.money) {
-                    ValueRow("平台余额", formatAmount(values.market_value, hidden, position.currency))
-                    ValueRow("累计收益", formatAmount(values.realized, hidden, position.currency, signed = true))
-                    if (context.permits(LedgerAction.UpdateBalance)) LedgerTextButton(
-                        onClick = { onEdit(Editor(TradeKind.money_update, position.product_id, first.account_id)) }
-                    ) { Text("更新余额") }
-                } else {
-                    ValueRow("原币市值 · 份额",
-                        "${formatAmount(values.market_value, hidden, position.currency)} · ${formatQuantity(values.quantity, hidden)}")
-                    ValueRow("未实现盈亏", formatAmount(values.unrealized_cny, hidden, "CNY", signed = true),
-                        if (hidden) Color.Unspecified else pnlColor(values.unrealized_cny))
-                }
-                if ((rate != null || pending) && view.valuation.status == "stale_fallback") {
-                    Badge(view.valuation.label, colors.warn, colors.warnBg)
-                }
-                position.accounts.map { it.fx }.firstOrNull { it.status == "stale_fallback" }?.let {
-                    Badge("${position.currency}/CNY 汇率 · ${it.label}", colors.warn, colors.warnBg)
-                }
-                val quote = view.valuation
-                Meta(if (position.kind == AssetKind.money) "平台校对 · ${quote.business_date ?: "待更新"}"
-                    else "${formatAmount(quote.value, hidden, position.currency, digits = priceDigits(position.kind))} · ${quote.source ?: "等待行情"} · ${quote.business_date ?: "待更新"}")
             }
         }
     }
+}
+
+@Composable
+private fun BentoOverviewZone(
+    portfolio: Portfolio,
+    hidden: Boolean,
+    remote: Boolean,
+    valuing: Boolean,
+    onValue: (() -> Unit)?,
+    selectedCategory: AssetKind?,
+    onSelectCategory: (AssetKind) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalLedgerColors.current
+    val totals = portfolio.totals
+    val known = totals.market_value_cny ?: totals.known_market_value_cny
+    val totalDecimal = known.toBigDecimalOrNull() ?: BigDecimal.ZERO
+
+    val unrealizedRate = remember(portfolio, hidden) {
+        if (hidden) null else portfolioUnrealizedRate(portfolio)
+    }
+
+    val byKind = remember(portfolio) {
+        AssetKind.entries.map { kind ->
+            val sum = portfolio.positions
+                .filter { it.kind == kind }
+                .flatMap { it.accounts }
+                .mapNotNull { it.metrics.market_value_cny?.toBigDecimalOrNull() }
+                .fold(BigDecimal.ZERO, BigDecimal::add)
+            kind to sum
+        }.filter { it.second.signum() > 0 }.sortedByDescending { it.second }
+    }
+
+    val cashAmount = totals.cash?.toBigDecimalOrNull()
+    val cashIncomeAmount = totals.cashIncome?.toBigDecimalOrNull()
+    val hasCash = hasCashSummary(portfolio, remote)
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 1. Top Full-Width Hero Bento Card
+        BentoCard(padding = PaddingValues(16.dp), spacing = 8.dp) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (totals.market_value_cny == null) "已估值市值 (CNY)" else "总资产市值 (CNY)",
+                    style = NumericTextStyles.Meta,
+                    color = colors.onSurfaceVariant
+                )
+                if (unrealizedRate != null) {
+                    val sign = totals.unrealized_cny?.toBigDecimalOrNull()?.signum() ?: 0
+                    val pillInk = when {
+                        sign > 0 -> extended.pnlPositive
+                        sign < 0 -> extended.pnlNegative
+                        else -> colors.onSurfaceVariant
+                    }
+                    val pillBg = when {
+                        sign > 0 -> extended.pnlPositiveBg
+                        sign < 0 -> extended.pnlNegativeBg
+                        else -> colors.background
+                    }
+                    Badge(
+                        text = unrealizedRate,
+                        ink = pillInk,
+                        background = pillBg,
+                        modifier = Modifier.semantics { contentDescription = "持仓未实现收益率 $unrealizedRate" }
+                    )
+                }
+            }
+
+            NumberText(
+                text = formatAmount(known, hidden, "CNY"),
+                style = NumericTextStyles.Hero,
+                color = colors.onSurface
+            )
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val pnlColorVal = if (hidden) colors.onSurfaceVariant else pnlColor(totals.netPnl).takeOrElse { colors.onSurfaceVariant }
+                NumberText(
+                    text = "总盈亏 ${formatAmount(totals.netPnl, hidden, "CNY", signed = true)}",
+                    style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                    color = pnlColorVal
+                )
+                if (onValue != null) {
+                    BentoOutlinedButton(
+                        onClick = onValue,
+                        enabled = !valuing,
+                        minHeight = 30.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        RefreshIcon(valuing)
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (valuing) "估值中…" else "估值", style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium))
+                    }
+                }
+            }
+
+            if (hasCash) {
+                BentoDivider()
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "含现金总资产 ${formatAmount(totals.netAssets, hidden, "CNY")}",
+                        style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                        color = colors.onSurface
+                    )
+                    Text(
+                        text = "现金 ${formatAmount(totals.cash, hidden, "CNY")}",
+                        style = NumericTextStyles.Meta,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                if (cashAmount == null || cashIncomeAmount == null) {
+                    Meta("部分现金缺少汇率，暂无法折算，请在资金与对账中查看。", extended.warn)
+                }
+            }
+        }
+
+        // 2. Twin 50/50 Bento Mini-Cards
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Left Mini-Card: Asset Allocation Donut
+            BentoCard(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                padding = PaddingValues(12.dp),
+                spacing = 8.dp
+            ) {
+                Text("资产分布", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
+                if (hidden) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) {
+                        Meta("已隐藏分布")
+                    }
+                } else if (totalDecimal.signum() <= 0 || byKind.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) {
+                        Meta("暂无有效持仓")
+                    }
+                } else {
+                    val slices = byKind.map { (kind, value) ->
+                        val fraction = value.divide(totalDecimal, 6, RoundingMode.HALF_UP).toFloat()
+                        assetColor(kind, extended) to fraction
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        DonutChart(slices = slices, size = 54.dp, strokeWidth = 7.dp)
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            byKind.forEach { (kind, value) ->
+                                val pct = value.multiply(BigDecimal("100"))
+                                    .divide(totalDecimal, 0, RoundingMode.HALF_UP)
+                                    .toPlainString()
+                                val active = selectedCategory == kind
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (active) colors.background else Color.Transparent)
+                                        .clickable { onSelectCategory(kind) }
+                                        .padding(vertical = 1.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(assetColor(kind, extended))
+                                    )
+                                    Text(
+                                        text = "${kind.label} $pct%",
+                                        style = NumericTextStyles.Micro.copy(
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right Mini-Card: PnL Breakdown
+            BentoCard(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                padding = PaddingValues(12.dp),
+                spacing = 8.dp
+            ) {
+                Text("收益构成", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PnlSummaryRow("未实现", totals.unrealized_cny, hidden, signed = true)
+                    PnlSummaryRow("已实现", totals.realized_cny, hidden, signed = true)
+                    PnlSummaryRow("净分红", totals.dividends_cny, hidden, signed = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PnlSummaryRow(label: String, value: String?, hidden: Boolean, signed: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val ink = if (hidden) colors.onSurfaceVariant
+    else if (signed) pnlColor(value).takeOrElse { colors.onSurface }
+    else if ((value?.toBigDecimalOrNull()?.signum() ?: 0) > 0) LocalLedgerColors.current.pnlPositive
+    else colors.onSurface
+
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
+        NumberText(
+            text = formatAmount(value, hidden, "CNY", signed = signed),
+            style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+            color = ink
+        )
+    }
+}
+
+@Composable
+private fun HoldingBentoCard(
+    position: Position,
+    context: LedgerContext,
+    hidden: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    onUpdateBalance: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalLedgerColors.current
+    val first = position.accounts.first()
+    val view = position.accounts.firstOrNull { it.valuation.status == "pending_valuation" }
+        ?: position.accounts.firstOrNull { it.valuation.status == "stale_fallback" } ?: first
+    val values = position.metrics
+    val pending = position.accounts.any {
+        it.valuation.status == "pending_valuation" || it.fx.status == "pending_valuation"
+    }
+    val rate = if (hidden || pending || position.kind == AssetKind.money) null else pnlPercent(values)
+    val platformSummary = remember(position) {
+        val names = position.accounts.map { it.platform }.distinct().joinToString("+")
+        if (position.accounts.size > 1) "$names (${position.accounts.size}账户)" else names
+    }
+    val subtitle = if (position.kind == AssetKind.money) {
+        "货币基金 · $platformSummary"
+    } else {
+        "${position.code} · $platformSummary"
+    }
+    val staleFx = position.accounts.map { it.fx }.firstOrNull { it.status == "stale_fallback" }
+
+    BentoCard(modifier = modifier, padding = PaddingValues(16.dp), spacing = 10.dp) {
+        // Top Zone: Monogram + Title/Subtitle + Right Status/Return Pill
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AssetMonogram(kind = position.kind, size = 32.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = position.name,
+                    style = NumericTextStyles.Amount,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = NumericTextStyles.Meta,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            when {
+                position.kind == AssetKind.money && context.permits(LedgerAction.UpdateBalance) -> {
+                    Box(
+                        Modifier
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .background(extended.infoBg)
+                            .clickable(onClick = onUpdateBalance)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "更新余额",
+                            style = NumericTextStyles.Micro.copy(fontWeight = FontWeight.Medium),
+                            color = extended.info
+                        )
+                    }
+                }
+                pending -> Badge("待估值", extended.warn, extended.warnBg)
+                view.valuation.status == "stale_fallback" -> Badge(view.valuation.label, extended.warn, extended.warnBg)
+                rate != null -> {
+                    val sign = values.unrealized_cny?.toBigDecimalOrNull()?.signum() ?: 0
+                    val bg = when {
+                        sign > 0 -> extended.pnlPositiveBg
+                        sign < 0 -> extended.pnlNegativeBg
+                        else -> colors.background
+                    }
+                    Badge(
+                        text = rate,
+                        ink = pnlColor(values.unrealized_cny).takeOrElse { colors.onSurface },
+                        background = bg,
+                        modifier = Modifier.semantics { contentDescription = "未实现收益率 $rate" }
+                    )
+                }
+                else -> Badge(view.valuation.label, colors.onSurfaceVariant, colors.background)
+            }
+        }
+
+        BentoDashedDivider()
+
+        // Bottom Zone: Strict 3-Column Alignment
+        val quote = view.valuation
+        val middleLabel = if (position.kind == AssetKind.money) "校对状态" else "现价 / 份额"
+        val middleValue = when (position.kind) {
+            AssetKind.money -> quote.business_date?.let { "校对 ${it.takeLast(5)}" } ?: "7日年化参考"
+            AssetKind.fund, AssetKind.qdii -> "净值 ${formatAmount(quote.value, hidden, position.currency, digits = priceDigits(position.kind))}"
+            else -> {
+                val p = formatAmount(quote.value, hidden, position.currency, digits = priceDigits(position.kind))
+                val q = "${formatQuantity(values.quantity, hidden)}股"
+                if (compact) "$p\n$q" else "$p · $q"
+            }
+        }
+        val rightLabel = if (position.kind == AssetKind.money) "累计收益" else "未实现盈亏"
+        val rightRaw = if (position.kind == AssetKind.money) values.realized else values.unrealized_cny
+        val rightColor = if (hidden) colors.onSurfaceVariant
+        else pnlColor(rightRaw).takeOrElse { colors.onSurface }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Column(Modifier.weight(1.05f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("人民币市值", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
+                NumberText(
+                    text = formatAmount(values.market_value_cny, hidden, "CNY"),
+                    style = NumericTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onSurface
+                )
+            }
+            Column(
+                Modifier.weight(1.1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(middleLabel, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                Text(
+                    text = middleValue,
+                    style = NumericTextStyles.Meta,
+                    color = colors.onSurfaceVariant,
+                    maxLines = if (compact) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Column(
+                Modifier.weight(1.05f),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(rightLabel, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, textAlign = TextAlign.End)
+                NumberText(
+                    text = formatAmount(rightRaw, hidden, if (position.kind == AssetKind.money) position.currency else "CNY", signed = true),
+                    style = NumericTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
+                    color = rightColor
+                )
+            }
+        }
+
+        if (staleFx != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Badge("${position.currency}/CNY · ${staleFx.label}", extended.warn, extended.warnBg)
+            }
+        }
+    }
+}
+
+internal fun hasCashSummary(portfolio: Portfolio, remote: Boolean): Boolean {
+    if (portfolio.ledger_ids.isEmpty()) return false
+    val totals = portfolio.totals
+    if (!remote && totals.cash == null && totals.cashIncome == null && totals.netAssets == null) return false
+    val cashAmount = totals.cash?.toBigDecimalOrNull()
+    val cashIncomeAmount = totals.cashIncome?.toBigDecimalOrNull()
+    return cashAmount == null || cashIncomeAmount == null ||
+        cashAmount.signum() != 0 || cashIncomeAmount.signum() != 0
+}
+
+private fun portfolioUnrealizedRate(portfolio: Portfolio): String? {
+    val active = portfolio.positions.filter { it.kind != AssetKind.money }
+    if (active.isEmpty()) return null
+    var totalCost = BigDecimal.ZERO
+    var totalUnrealized = BigDecimal.ZERO
+    for (p in active) {
+        val cost = p.metrics.cost_cny?.toBigDecimalOrNull() ?: return null
+        val unreal = p.metrics.unrealized_cny?.toBigDecimalOrNull() ?: return null
+        if (cost.signum() > 0) {
+            totalCost = totalCost.add(cost)
+            totalUnrealized = totalUnrealized.add(unreal)
+        }
+    }
+    if (totalCost.signum() <= 0) return null
+    val pct = totalUnrealized.multiply(BigDecimal("100")).divide(totalCost, 2, RoundingMode.HALF_UP)
+    return formatAmount(pct.toPlainString(), hidden = false, signed = true) + "%"
 }
 
 private fun pnlPercent(values: Metrics): String? {
@@ -192,130 +718,26 @@ private fun pnlPercent(values: Metrics): String? {
 }
 
 @Composable
-private fun Hero(portfolio: Portfolio, hidden: Boolean, compact: Boolean, onPrivacy: () -> Unit) {
-    val colors = LocalLedgerColors.current
-    val totals = portfolio.totals
-    val known = totals.market_value_cny ?: totals.known_market_value_cny
-    val byKind = remember(portfolio) {
-        portfolio.positions.groupBy { it.kind }.mapValues { (_, positions) ->
-            positions.flatMap { it.accounts }.mapNotNull { it.metrics.market_value_cny?.toBigDecimalOrNull() }
-                .fold(BigDecimal.ZERO, BigDecimal::add)
-        }
-    }
-    val total = known.toBigDecimal()
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-
-    LedgerCard {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(if (totals.market_value_cny == null) "已估值市值 · CNY" else "总市值 · CNY",
-                color = secondary, style = NumericTextStyles.Body)
-            LedgerTextButton(onClick = onPrivacy) {
-                androidx.compose.animation.Crossfade(hidden, animationSpec = VestioMotion.micro(), label = "PrivacyIcon") { masked ->
-                    AppIcon(if (masked) VestioIcon.Eye else VestioIcon.EyeOff, tier = IconTier.Sm)
-                }
-                Spacer(Modifier.width(4.dp))
-                Text(if (hidden) "显示金额" else "隐藏金额")
-            }
-        }
-        NumberText(formatAmount(known, hidden, "CNY"), NumericTextStyles.Hero, MaterialTheme.colorScheme.onSurface)
-        val hasUsd = portfolio.positions.any { it.currency == "USD" }
-        val hasHkd = portfolio.positions.any { it.currency == "HKD" }
-        if (hasUsd || (portfolio.positions.isNotEmpty() && portfolio.usd_cny.value != null)) {
-            val fx = portfolio.usd_cny
-            Meta("USD/CNY ${formatAmount(fx.value, hidden, digits = 4)} · ${fx.business_date ?: "等待参考汇率"}", secondary)
-        }
-        if (hasHkd) {
-            portfolio.hkd_cny?.let { rate ->
-                Meta("HKD/CNY ${formatAmount(rate.value, hidden, digits = 4)} · ${rate.business_date ?: "—"} · ${rate.label}", secondary)
-            }
-        }
-        HorizontalDivider(color = colors.heroDivider)
-        val summary = listOf(
-            Triple("未实现盈亏", totals.unrealized_cny, true),
-            Triple("已实现盈亏", totals.realized_cny, true),
-            Triple("累计净分红", totals.dividends_cny, false)
-        )
-        if (compact) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                summary.forEach { (label, value, signed) ->
-                    ValueRow(label, formatAmount(value, hidden, "CNY", signed = signed),
-                        if (hidden || !signed) Color.Unspecified else pnlColor(value))
-                }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                summary.forEach { (label, value, signed) ->
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Meta(label, secondary)
-                        NumberText(formatAmount(value, hidden, "CNY", signed = signed), NumericTextStyles.Meta,
-                            if (hidden || !signed) Color.Unspecified else pnlColor(value))
-                    }
-                }
-            }
-        }
-        val cashAmount = totals.cash?.toBigDecimalOrNull()
-        val cashIncomeAmount = totals.cashIncome?.toBigDecimalOrNull()
-        val hasCash = portfolio.ledger_ids.isNotEmpty() &&
-            (cashAmount?.signum() != 0 || cashIncomeAmount?.signum() != 0)
-        if (hasCash) {
-            if (cashAmount == null || cashIncomeAmount == null) {
-                Meta("部分现金缺少汇率，暂无法折算，请在资金与对账中查看。")
-            }
-            ValueRow("现金折合", formatAmount(totals.cash, hidden, "CNY"))
-            ValueRow("利息减独立费用及税费", formatAmount(totals.cashIncome, hidden, "CNY", signed = true))
-            ValueRow("含现金总资产", formatAmount(totals.netAssets, hidden, "CNY"))
-        }
-        ValueRow("总盈亏", formatAmount(totals.netPnl, hidden, "CNY", signed = true),
-            if (hidden) Color.Unspecified else pnlColor(totals.netPnl))
-        if (!hidden && total.signum() > 0) {
-            Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                AssetKind.entries.forEach { kind ->
-                    val rawWeight = ((byKind[kind] ?: BigDecimal.ZERO).divide(total, 12, RoundingMode.HALF_UP)).toFloat()
-                    val animatedWeight by animateFloatAsState(
-                        targetValue = rawWeight,
-                        animationSpec = VestioMotion.data(),
-                        label = "AllocWeight_${kind.name}"
-                    )
-                    if (animatedWeight > 0.001f) {
-                        Box(Modifier.fillMaxHeight().weight(animatedWeight).background(assetColor(kind, colors)))
-                    }
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AssetKind.entries.chunked(2).forEach { kinds ->
-                    Row(Modifier.fillMaxWidth()) {
-                        kinds.forEach { kind ->
-                            val percent = ((byKind[kind] ?: BigDecimal.ZERO) * BigDecimal("100")).divide(total, 1, RoundingMode.HALF_UP).toPlainString()
-                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(assetColor(kind, colors)))
-                                Meta("${kind.label}  $percent%", secondary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun AssetTag(kind: AssetKind) {
-    val label = when (kind) {
-        AssetKind.us_stock -> "美股"
-        AssetKind.hk_stock -> "港股"
-        AssetKind.fund -> "公募"
-        AssetKind.qdii -> "QDII"
-        AssetKind.money -> "货基"
+    val ext = LocalLedgerColors.current
+    val (label, bg, ink) = when (kind) {
+        AssetKind.us_stock -> Triple("美股", ext.monoUsBg, ext.monoUsInk)
+        AssetKind.hk_stock -> Triple("港股", ext.monoHkBg, ext.monoHkInk)
+        AssetKind.fund -> Triple("公募", ext.monoFundBg, ext.monoFundInk)
+        AssetKind.qdii -> Triple("QDII", ext.monoQdBg, ext.monoQdInk)
+        AssetKind.money -> Triple("货基", ext.monoMmfBg, ext.monoMmfInk)
     }
-    Surface(shape = RoundedCornerShape(4.dp), color = assetColor(kind, LocalLedgerColors.current),
-        contentColor = if (kind == AssetKind.money || kind == AssetKind.fund) Color(0xFF111418) else Color.White) {
-        Text(label, Modifier.padding(horizontal = 5.dp, vertical = 1.dp), style = MaterialTheme.typography.labelSmall)
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(label, style = NumericTextStyles.Micro, color = ink, maxLines = 1)
     }
 }
 
-private fun assetColor(kind: AssetKind, colors: LedgerExtendedColors): Color = when (kind) {
+internal fun assetColor(kind: AssetKind, colors: LedgerExtendedColors): Color = when (kind) {
     AssetKind.us_stock -> colors.usStock
     AssetKind.hk_stock -> colors.hkStock
     AssetKind.fund -> colors.fund
