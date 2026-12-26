@@ -12,11 +12,15 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -37,6 +41,19 @@ import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.AssetKind
 import com.example.myapplication.ui.theme.LocalLedgerColors
 import com.example.myapplication.ui.theme.NumericTextStyles
+
+/** 仅合并展示文本，保留用户录入的原账户名。 */
+internal fun accountLabel(platform: String, name: String): String {
+    val source = platform.trim()
+    val title = name.trim()
+    if (source.isEmpty()) return title
+    if (title.isEmpty()) return source
+    if (title.startsWith(source, ignoreCase = true)) {
+        val next = title.getOrNull(source.length)
+        if (next == null || next.isWhitespace() || next in "·•/／|｜-–—:：（(") return title
+    }
+    return "$source · $title"
+}
 
 internal val LocalPagePadding = compositionLocalOf { PaddingValues(16.dp) }
 
@@ -104,6 +121,7 @@ internal fun BentoDashedDivider(modifier: Modifier = Modifier) {
 internal fun BentoSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    gesturesEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -113,6 +131,7 @@ internal fun BentoSheet(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
+        sheetGesturesEnabled = gesturesEnabled,
         shape = shape,
         containerColor = colors.surface,
         contentColor = colors.onSurface,
@@ -143,17 +162,21 @@ internal fun <T> BentoSegmentedBar(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     scrollable: Boolean = false,
-    itemHeight: Dp = 40.dp
+    itemHeight: Dp = 40.dp,
+    highContrast: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val extended = LocalLedgerColors.current
     val trackShape = RoundedCornerShape(10.dp)
     val thumbShape = RoundedCornerShape(6.dp)
+    val thumb = remember(options) { SelectionThumb() }
     val rowModifier = modifier
+        .selectableGroup()
         .clip(trackShape)
         .background(extended.track)
         .padding(4.dp)
         .then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+        .then(if (selected in options) thumb.background(if (highContrast) colors.primary else extended.thumb, radius = 6.dp) else Modifier)
 
     Row(
         modifier = rowModifier,
@@ -162,21 +185,32 @@ internal fun <T> BentoSegmentedBar(
     ) {
         options.forEach { option ->
             val active = option == selected
+            val source = remember(option) { MutableInteractionSource() }
+            val reveal = if (scrollable && active) {
+                val requester = remember(option) { BringIntoViewRequester() }
+                LaunchedEffect(requester) { requester.bringIntoView() }
+                Modifier.bringIntoViewRequester(requester)
+            } else Modifier
             Box(
                 modifier = (if (scrollable) Modifier.widthIn(min = 60.dp) else Modifier.weight(1f))
+                    .then(reveal)
                     .height(itemHeight)
+                    .then(thumb.anchor(active))
                     .clip(thumbShape)
-                    .background(if (active) extended.thumb else Color.Transparent)
-                    .selectable(selected = active, role = Role.Tab, onClick = { if (!active) onSelect(option) })
+                    .selectable(
+                        selected = active, role = Role.Tab, interactionSource = source,
+                        indication = ripple(), onClick = { if (!active) onSelect(option) }
+                    )
                     .padding(horizontal = if (scrollable) 12.dp else 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label(option),
+                    modifier = Modifier.pressFeedback(source, .95f),
                     style = NumericTextStyles.Meta.copy(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                     ),
-                    color = if (active) colors.onSurface else colors.onSurfaceVariant,
+                    color = if (!active) colors.onSurfaceVariant else if (highContrast) colors.onPrimary else colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -207,19 +241,22 @@ internal fun BentoDropdownButton(
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
     val borderColor = if (active) colors.primary else colors.outlineVariant
+    val source = remember { MutableInteractionSource() }
     Row(
         modifier
             .height(48.dp)
+            .pressFeedback(source)
             .clip(shape)
             .background(if (active) colors.primary else colors.surface)
             .border(1.dp, borderColor, shape)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = source, indication = ripple(), role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
             text = text,
+            modifier = Modifier.weight(1f, fill = false),
             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
             color = if (active) colors.onPrimary else colors.onSurface,
             maxLines = 1,

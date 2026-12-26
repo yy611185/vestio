@@ -19,6 +19,15 @@
   height: 43px; min-width: 0; color: var(--ink); font-size: 14px; font-weight: 500;
 }
 .trade-fields textarea { padding-top: 10px; min-height: 43px; }
+.trade-value { position: relative; min-width: 0; }
+.trade-value small {
+  position: absolute; inset: 0 11px 0 auto; display: flex; align-items: center;
+  color: var(--muted); font-size: 12px; font-weight: 500; pointer-events: none;
+}
+.trade-value input:not([type="checkbox"]):not(.sr-only) { font-variant-numeric: tabular-nums; }
+.trade-value:has(small) input:not([type="checkbox"]):not(.sr-only) { padding-right: 45px; }
+.trade-value input[aria-invalid="true"]:not([type="checkbox"]):not(.sr-only) { border-color: var(--red); }
+.trade-numbers { align-items: start; border-top: 1px solid var(--divider); padding-top: 14px; }
 .trade-caption, .trade-change, .trade-preview dl > div {
   display: flex; justify-content: space-between; gap: 8px; align-items: center;
 }
@@ -39,9 +48,10 @@
 .trade-account { position: relative; min-width: 0; }
 .trade-account .trade-available {
   position: absolute; right: 0; top: 0; max-width: calc(100% - 60px); white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; line-height: 18px;
+  display: flex; align-items: center; line-height: 18px;
 }
-.trade-available .link { margin-left: 8px; padding: 0; min-height: 0; height: auto; font-size: inherit; vertical-align: top; }
+.trade-available > span { overflow: hidden; text-overflow: ellipsis; }
+.trade-available .link { margin: -6px 0 -6px 8px; padding: 0; min-height: 30px; flex: none; font-size: inherit; }
 
 .trade-search, .trade-lookup { position: relative; }
 .trade-lookup > svg { position: absolute; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
@@ -83,9 +93,9 @@
 .trade-preview dl { display: grid; gap: 13px; }
 .trade-preview :is(dt, .trade-change > span) { flex: none; color: var(--muted); font-weight: 550; }
 .trade-preview dd, .trade-change strong { font-weight: 550; text-align: right; min-width: 0; }
-.trade-total { margin-top: auto; display: grid; gap: 4px; border-top: 1px dashed var(--control-border); padding-top: 16px; }
+.trade-total { display: grid; gap: 4px; border-bottom: 1px dashed var(--control-border); padding-bottom: 16px; }
 .trade-total strong { font-size: 32px; font-weight: 450; line-height: 1.25; letter-spacing: -.045em; }
-.trade-change { border-top: 1px solid var(--divider); padding-top: 15px; }
+.trade-change { margin-top: auto; border-top: 1px solid var(--divider); padding-top: 15px; }
 .trade-change strong svg { vertical-align: middle; color: var(--muted); margin: 0 6px; }
 .trade-dialog .dialog-footer > span { display: flex; align-items: center; gap: 7px; flex: 1; }
 .trade-dialog .dialog-footer > span > svg { flex: none; }
@@ -94,11 +104,20 @@
 .trade-dialog .dialog-footer button > span { color: inherit; font-size: 14px; }
 .trade-dialog .trade-cancel { color: var(--secondary); background: transparent; }
 .trade-dialog .trade-cancel:hover { background: var(--subtle); }
+.trade-dialog .dialog-footer .preview-link { display: none; }
 @media (min-width: 768px) {
   .trade-dialog .dialog-body { padding: 21px 28px 24px; }
   .trade-dialog .dialog-footer { padding: 18px 28px 20px; }
 }
-@media (max-width: 760px) {
+@media (max-width: 767px) {
+  .trade-dialog .dialog-footer .preview-link {
+    display: block; flex: none; max-width: 47%; margin: -5px 0 -5px auto; height: 30px;
+    font-size: 13px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis;
+  }
+  .trade-modes button { height: 38px; }
+  .trade-numbers { padding-top: 12px; }
+  .trade-preview-title { padding-bottom: 12px; }
+  .trade-total { padding-bottom: 12px; }
   .trade-entry { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .trade-preview { padding: 16px; gap: 13px; }
   .trade-preview dl { gap: 9px; }
@@ -110,6 +129,8 @@
 @media (max-width: 380px) {
   .trade-fields input:not([type="checkbox"]):not(.sr-only) { font-size: 13px; }
   .trade-numbers input:not([type="checkbox"]):not(.sr-only) { padding-inline: 7px; }
+  .trade-numbers .trade-value:has(small) input:not([type="checkbox"]):not(.sr-only) { padding-right: 36px; }
+  .trade-value small { right: 7px; }
   .trade-results .trade-caption small:last-child { display: none; }
   .trade-modes button { font-size: 13px; }
 }

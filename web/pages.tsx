@@ -182,7 +182,8 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
             <small className="security-meta">
               {p && <AssetTag kind={p.kind} />}
               {p?.code && <span>{p.code}</span>}
-              <span>· {t.date} · {a ? `${a.platform} / ${a.name}` : `账户 ${t.account_id}`}</span>
+              <time dateTime={t.date}>{t.date}</time>
+              <span>{a ? `${a.platform} / ${a.name}` : `账户 ${t.account_id}`}</span>
             </small>
           </div>
         </div>
@@ -251,6 +252,12 @@ function MonthlyTrades({ rows, nextMonth, accounts, products, hidden, renderCard
   </div>
 }
 
+const quickKinds = [
+  { value: '', label: '全部' }, { value: 'buy', label: '买入' },
+  { value: 'sell', label: '卖出' }, { value: 'dividend', label: '分红' },
+]
+const otherKinds = labelOptions(tradeLabels).filter(o => !quickKinds.some(q => q.value === o.value))
+
 export function Trades({ report, open, initialClosed = false, client, ledgers, accounts, products, owner, hidden, version, edit, remove, onRecord, onImport, onRefresh }: {
   report?: Portfolio; open: (id: number) => void; initialClosed?: boolean
   client: Client; ledgers: Ledger[]; accounts: Account[]; products: Product[]; owner: boolean; hidden: boolean; version: number
@@ -261,6 +268,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
   const [product, setProduct] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [showClosed, setShowClosed] = useState(initialClosed)
   const mobile = useMediaQuery('(max-width: 767px)')
   const [layout, setLayout] = useState<HistoryLayout>(() => {
@@ -273,7 +281,10 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const closed = report?.closed_positions ?? []
   const held = new Set(report?.positions.map(p => p.product_id))
   const sold = new Set(closed.map(p => p.product_id))
-  const hasFilter = Boolean(account || product || kind || start || end)
+  const advancedCount = [account, product, start, end].filter(Boolean).length
+  const hasFilter = Boolean(advancedCount || kind)
+  const isQuickKind = quickKinds.some(option => option.value === kind)
+  const expanded = !mobile || filtersOpen
   const resetFilters = () => { setAccount(''); setProduct(''); setKind(''); setStart(''); setEnd('') }
   const filters = query({ account_id: account, product_id: product, kind, start, end })
   const paths = ledgers.filter(l => !account || accounts.some(a => a.ledger_id === l.id && String(a.id) === account)).map(l => ledgerPath(l.id) + '/trades' + filters)
@@ -358,6 +369,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
             setStart('')
             setEnd('')
             setKind('')
+            setFiltersOpen(true)
             setShowClosed(false)
             requestAnimationFrame(() => {
               selector.current?.focus({ preventScroll: true })
@@ -367,18 +379,27 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         </article>)}
       </motion.div>
     ) : <>
-    <section className="panel filters history-filters">
-      <AccountSelect accounts={accounts} all value={account} onChange={setAccount} />
-      <CustomSelect label="标的" ref={selector} value={product} onChange={setProduct}
-        options={[{ value: '', label: '全部标的' }, ...products.map(p => ({
-          value: String(p.id), label: p.name + ' · ' + p.code + (sold.has(p.id) ? held.has(p.id) ? '（部分账户已清仓）' : '（已清仓）' : ''),
-        }))]} />
-      <DateFilters start={start} end={end} onStart={setStart} onEnd={setEnd} />
-      <CustomSelect label="交易类型" value={kind} onChange={setKind}
-        options={[{ value: '', label: '全部类型' }, ...labelOptions(tradeLabels)]} />
-      {hasFilter && <button type="button" className="link" onClick={resetFilters}>重置筛选</button>}
+    <section className="panel history-filters" aria-label="交易筛选">
+      <div className="history-tools">
+        <Segmented ariaLabel="常用交易类型" value={kind} onChange={setKind} options={quickKinds} />
+        <CustomSelect aria-label="其他交易类型" value={isQuickKind ? '' : kind}
+          options={[{ value: '', label: '更多', disabled: true }, ...otherKinds]} onChange={setKind} />
+        {mobile && <button type="button" aria-expanded={expanded} aria-controls="history-fields"
+          onClick={() => setFiltersOpen(open => !open)}>{expanded ? '收起' : '筛选'}{advancedCount > 0 && ` (${advancedCount})`}</button>}
+        {!mobile && hasFilter && <button type="button" className="link" onClick={resetFilters}>重置筛选</button>}
+      </div>
+      <div className="filters" id="history-fields" hidden={!expanded}>
+        <AccountSelect accounts={accounts} all value={account} onChange={setAccount} />
+        <CustomSelect label="标的" ref={selector} value={product} onChange={setProduct}
+          options={[{ value: '', label: '全部标的' }, ...products.map(p => ({
+            value: String(p.id), label: p.name + ' · ' + p.code + (sold.has(p.id) ? held.has(p.id) ? '（部分账户已清仓）' : '（已清仓）' : ''),
+          }))]} />
+        <DateFilters start={start} end={end} onStart={setStart} onEnd={setEnd} />
+      </div>
     </section>
-    {current?.rows && current.rows.length > 0 && <small className="muted">{hasFilter ? `筛选结果共 ${current.rows.length} 笔` : `共 ${current.rows.length} 笔交易 · 最新在前`}</small>}
+    {current?.rows && current.rows.length > 0 && <div className="split history-count"><small role="status" className="muted">{hasFilter ? `筛选结果共 ${current.rows.length} 笔` : `共 ${current.rows.length} 笔交易 · 最新在前`}</small>
+      {mobile && hasFilter && <button type="button" className="link" onClick={resetFilters}>重置筛选</button>}
+    </div>}
     {current?.error ? <Banner tone="error" role="alert">{current.error}</Banner> : !current?.rows ? <p role="status">正在加载流水…</p> :
       !current.rows.length ? <div className="panel empty">
         <p>{hasFilter ? '没有符合筛选条件的交易' : '还没有交易记录'}</p>

@@ -112,7 +112,7 @@ internal fun UpdateCard(state: Updates) {
         Meta("当前版本 v${BuildConfig.VERSION_NAME} ($current)")
         Meta(state.status)
         LedgerTextButton(enabled = !state.busy, onClick = { state.check(true) }) {
-            Text(if (state.busy) "检查中…" else "检查更新")
+            ActionLabel(if (state.busy) "检查中…" else "检查更新", androidx.compose.material3.LocalTextStyle.current)
         }
         LedgerTextButton(onClick = { expanded = !expanded }) {
             Text(if (expanded) "收起历史更新记录" else "历史更新记录")

@@ -12,11 +12,11 @@
 .insight-heading, .insight-facts { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .insight-facts { gap: 6px 24px; color: var(--secondary); }
 .insight-facts > span > span { margin-left: 5px; font-weight: 550; }
-.insight-card h2, .product-detail > h2 { font: bold 20px/1.4 var(--serif); letter-spacing: .015em; }
+.insight-card h2, .product-detail > h2 { font: 650 18px/1.4 var(--font); letter-spacing: -.01em; }
 .insight-card h2 small { font: 400 13px/1.5 var(--font); }
 .insight-card .insight-heading > svg { color: var(--gold); }
 .insight-amount, .account-value, .drawdown > strong, .annual-return > strong {
-  font-weight: 320;
+  font-weight: 485;
   letter-spacing: -.045em;
   line-height: 1.13;
 }
@@ -24,22 +24,23 @@
 .insight-curve .insight-amount > span { font-size: .55em; color: var(--secondary); }
 .insight-curve .insight-amount > span:first-child { margin-right: .12em; vertical-align: .34em; }
 .panel.insight-curve { display: flex; flex-direction: column; gap: 12px; }
-.insight-curve .insight-heading h2 { font: 500 15px/1.4 var(--font); color: var(--secondary); }
+.insight-curve .insight-heading h2 { font: 600 16px/1.4 var(--font); color: var(--ink); }
 .insight-curve > svg {
   display: block;
   flex: 1;
   width: 100%;
   min-height: 230px;
   height: 0;
-  color: var(--soft-ink);
+  color: var(--gold);
   cursor: crosshair;
   touch-action: pan-y;
 }
 .insight-curve > .muted { margin: auto; padding: 28px 0; }
 .assets-curve .insight-amount { font-size: 36px; }
 .assets-curve > svg { min-height: 180px; }
-.income-curve .pill-strip { background: transparent; }
-.income-curve .pill-strip-bg { background: var(--track); }
+.income-curve .pill-strip { background: var(--subtle); }
+.income-curve .pill-strip-bg { background: var(--accent); }
+.income-curve .pill-strip button[aria-pressed=true] { color: var(--on-accent); }
 .income-curve .pill-strip button { height: 34px; font-size: 13px; padding: 0 10px; }
 .panel.annual-return { gap: 8px; }
 .annual-return > strong { font-size: 42px; }

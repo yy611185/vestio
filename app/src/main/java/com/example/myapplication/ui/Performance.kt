@@ -89,6 +89,57 @@ private fun subtractDays(date: String, days: Int): String {
     }.getOrDefault(date)
 }
 
+/** Keep loading outside the lazy item so scrolling back to the chart never re-fetches history. */
+@Composable
+internal fun rememberOverviewTrend(
+    repository: LedgerRepository, id: Int?, revision: Int,
+    onError: (Exception, (String) -> Unit) -> Unit
+): @Composable () -> Unit {
+    if (repository !is RemoteLedgerRepository) return {}
+    val api = repository.api
+    var days by remember(api, id, revision) { mutableStateOf<JSONArray?>(null) }
+    var error by remember(api, id, revision) { mutableStateOf<String?>(null) }
+    var range by rememberSaveable(id) { mutableStateOf(AnalysisRange.All) }
+    LaunchedEffect(api, id, revision) {
+        try {
+            days = ledgerIo {
+                val history = api.analysis(id, 3).getJSONArray("days")
+                var valid = 0
+                for (i in 0 until history.length()) {
+                    val day = history.getJSONObject(i)
+                    if (day.optString("assets").toBigDecimalOrNull() != null && ++valid == 2) break
+                }
+                history.takeIf { valid >= 2 }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onError(e) { error = it }
+        }
+    }
+    return {
+        error?.let { Meta("走势暂不可用 · $it") }
+        days?.let { history ->
+            val slice = remember(history, range) { sliceAnalysisDays(history, range) }
+            RangeSelector(range) { range = it }
+            TrendChartSection(slice, "assets", history.length(), compact = true)
+        }
+    }
+}
+
+@Composable
+private fun RangeSelector(range: AnalysisRange, onSelect: (AnalysisRange) -> Unit) {
+    BentoSegmentedBar(
+        options = AnalysisRange.entries,
+        selected = range,
+        label = { it.label },
+        onSelect = onSelect,
+        modifier = Modifier.fillMaxWidth(),
+        itemHeight = 36.dp,
+        highContrast = true
+    )
+}
+
 @Composable
 internal fun PerformancePage(
     repository: LedgerRepository, id: Int?, revision: Int, hidden: Boolean,
@@ -180,13 +231,7 @@ private fun PerformanceContent(
             totalDaysCount = days.length()
         )
 
-        BentoSegmentedBar(
-            options = AnalysisRange.entries,
-            selected = range,
-            label = { it.label },
-            onSelect = { range = it },
-            modifier = Modifier.fillMaxWidth()
-        )
+        RangeSelector(range) { range = it }
     }
 
     // 2. 2x2 Core KPI Bento Mini-Cards
@@ -490,7 +535,9 @@ private fun BenchmarkBarRow(
 }
 
 @Composable
-private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCount: Int) {
+private fun TrendChartSection(
+    days: List<JSONObject>, field: String, totalDaysCount: Int, compact: Boolean = false
+) {
     val colors = MaterialTheme.colorScheme
     val extended = LocalLedgerColors.current
     val values = remember(days, field) {
@@ -503,15 +550,16 @@ private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCo
     val start = days.size - values.size
     val firstVal = valid.firstOrNull()
     val currentVal = selectedRaw.toBigDecimalOrNull()
-    val deltaStr = if (field == "assets" && firstVal != null && currentVal != null) {
+    val deltaStr = if (!compact && field == "assets" && firstVal != null && currentVal != null) {
         formatAmount(currentVal.subtract(firstVal).toPlainString(), false, "CNY", signed = true)
     } else null
 
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
+    if (!compact) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        FlowRow(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             NumberText(
                 text = formatAmount(selectedRaw, false, "CNY", signed = field == "pnl"),
@@ -556,7 +604,7 @@ private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCo
             }
         }
     }
-    val strokeColor = colors.onSurface
+    val strokeColor = colors.tertiary
     val gridColor = extended.heroDivider
     val surfaceColor = colors.surface
     val mutedColor = colors.onSurfaceVariant
@@ -564,7 +612,7 @@ private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCo
     val reveal = remember(days, field) { Animatable(0f) }
     LaunchedEffect(days, field) { reveal.animateTo(1f, VestioMotion.data()) }
 
-    Box(Modifier.fillMaxWidth().height(160.dp)) {
+    Box(Modifier.fillMaxWidth().height(if (compact) 120.dp else 160.dp)) {
         Spacer(
             Modifier
                 .fillMaxSize()
@@ -604,13 +652,13 @@ private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCo
                             area.close()
                         }
                     }
-                    val fill = Brush.verticalGradient(listOf(strokeColor.copy(alpha = 0.09f), Color.Transparent))
+                    val fill = Brush.verticalGradient(listOf(strokeColor.copy(alpha = 0.20f), Color.Transparent))
                     val stroke = Stroke(2.dp.toPx())
                     val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
                     onDrawBehind {
                         for (g in 1..3) {
                             val gy = size.height * g / 4f
-                            drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), 1.dp.toPx())
+                            drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), 1.dp.toPx(), pathEffect = dash)
                         }
                         val index = cursor?.minus(start)
                         clipRect(right = size.width * if (index == null) reveal.value else 1f) {
@@ -632,7 +680,13 @@ private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCo
         )
     }
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    if (compact && cursor != null) {
+        val stale = if (selectedDay.optBoolean("stale")) " · 沿用前值" else ""
+        Text(
+            "${selectedDay.optString("date")}  ${formatAmount(selectedRaw, false, "CNY")}$stale",
+            style = NumericTextStyles.Micro, color = colors.onSurface
+        )
+    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Meta(firstDate.takeLast(5))
         if (days.size - start >= 3) Meta(days[(start + days.lastIndex) / 2].optString("date").takeLast(5))
         Text(
@@ -643,7 +697,7 @@ private fun TrendChartSection(days: List<JSONObject>, field: String, totalDaysCo
     }
     if (valid.size < days.size) {
         Meta("当前区间有 ${days.size - valid.size} 天缺少估值或汇率，缺值处断开显示。")
-    } else if (days.size < totalDaysCount) {
+    } else if (!compact && days.size < totalDaysCount) {
         Meta("已切换至区间视图（共 ${days.size} 个估值日）")
     }
 }

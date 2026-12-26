@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -13,6 +14,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -22,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.*
@@ -85,7 +91,7 @@ internal fun SettingsPage(
     onSelectLedgerId: (Int?) -> Unit = {},
     notify: (String) -> Unit, operation: LedgerOperation, ready: Boolean,
     onError: (Exception, (String) -> Unit) -> Unit, modeLabel: String, onConnection: () -> Unit, onExpired: (String?) -> Unit,
-    onRestoreAlerts: () -> Unit, onCreateLedger: () -> Unit, onAddAccount: () -> Unit,
+    ignoredAlertCount: Int, onRestoreAlerts: () -> Unit, onCreateLedger: () -> Unit, onAddAccount: () -> Unit,
     onAddProduct: () -> Unit, onRedeem: () -> Unit, onBatchImport: () -> Unit = {}
 ) {
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.DisplayAndPrivacy) }
@@ -104,13 +110,46 @@ internal fun SettingsPage(
             .padding(LocalPagePadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 6-Category Selector Pills (matches _8/code.html)
-        Chips(
-            options = SettingsCategory.entries,
-            selected = selectedCategory,
-            label = { it.title },
-            onSelect = { selectedCategory = it }
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AppIcon(VestioIcon.Settings, tint = colors.onSurface)
+            Text("设置", style = NumericTextStyles.Section, color = colors.onSurface)
+        }
+        BentoCard(modifier = Modifier.selectableGroup(), padding = PaddingValues(6.dp), spacing = 2.dp) {
+            SettingsCategory.entries.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    pair.forEach { category ->
+                        val selected = category == selectedCategory
+                        val background by animateColorAsState(
+                            if (selected) colors.primary else colors.surface,
+                            animationSpec = VestioMotion.switch(),
+                            label = "SettingsSelection"
+                        )
+                        Row(
+                            Modifier.weight(1f)
+                                .clip(MaterialTheme.shapes.small)
+                                .background(background)
+                                .selectable(selected = selected, role = Role.Tab) { selectedCategory = category }
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppIcon(category.icon, tint = if (selected) colors.onPrimary else colors.onSurfaceVariant)
+                            Text(
+                                category.title,
+                                style = NumericTextStyles.Label,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) colors.onPrimary else colors.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         AnimatedContent(
             targetState = selectedCategory,
@@ -121,58 +160,32 @@ internal fun SettingsPage(
                 when (category) {
                     SettingsCategory.DisplayAndPrivacy -> {
                         BentoCard(padding = PaddingValues(16.dp), spacing = 12.dp) {
-                            SectionTitle("显示与隐私")
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("外观主题", style = NumericTextStyles.Body, color = colors.onSurface)
-                                BentoSegmentedBar(
-                                    options = listOf(false, true),
-                                    selected = dark,
-                                    label = { if (it) "暗色" else "浅色" },
-                                    onSelect = onDark,
-                                    modifier = Modifier.width(136.dp),
-                                    itemHeight = 28.dp
-                                )
-                            }
+                            SectionTitle("显示偏好")
+                            DisplayChoice("外观主题", dark, "浅色", "暗色", onDark)
                             BentoDivider()
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("涨跌配色", style = NumericTextStyles.Body, color = colors.onSurface)
-                                BentoSegmentedBar(
-                                    options = listOf(true, false),
-                                    selected = redUp,
-                                    label = { if (it) "红涨绿跌" else "绿涨红跌" },
-                                    onSelect = onRedUp,
-                                    modifier = Modifier.width(160.dp),
-                                    itemHeight = 28.dp
-                                )
-                            }
-                            BentoDivider()
-                            Preference("全局隐藏金额与份额", "脱敏显示为 ****", hidden, onHidden)
+                            DisplayChoice("涨跌配色", redUp, "绿涨红跌", "红涨绿跌", onRedUp, trueFirst = true)
+                        }
+                        BentoCard(padding = PaddingValues(16.dp), spacing = 12.dp) {
+                            SectionTitle("隐私与提示")
+                            Preference("隐藏金额与份额", "所有页面以 **** 显示", hidden, onHidden)
                             BentoDivider()
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .clickable(onClick = onRestoreAlerts)
+                                    .clickable(enabled = ignoredAlertCount > 0, onClick = onRestoreAlerts)
                                     .padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("估值提醒状态", style = NumericTextStyles.Body, color = colors.onSurface)
-                                    Meta("恢复所有已手动忽略的估值与汇率异常提醒")
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("估值提示", style = NumericTextStyles.Body, color = colors.onSurface)
+                                    Meta("当前视角已忽略 $ignoredAlertCount 项")
                                 }
                                 Text(
-                                    "恢复 ›",
+                                    "恢复已忽略",
                                     style = NumericTextStyles.Label.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.onSurface
+                                    color = if (ignoredAlertCount > 0) colors.onSurface else colors.onSurfaceVariant
                                 )
                             }
                         }
@@ -185,7 +198,7 @@ internal fun SettingsPage(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     SectionTitle("数据源")
                                     Meta(modeLabel)
                                 }
@@ -474,9 +487,40 @@ private fun SettingsUtilityTile(
 }
 
 @Composable
+private fun DisplayChoice(
+    title: String, value: Boolean, falseLabel: String, trueLabel: String, onSelect: (Boolean) -> Unit,
+    trueFirst: Boolean = false
+) {
+    val options = if (trueFirst) listOf(true, false) else listOf(false, true)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 276.dp * LocalDensity.current.fontScale
+        @Composable
+        fun selector(modifier: Modifier) {
+            BentoSegmentedBar(
+                options = options, selected = value,
+                label = { if (it) trueLabel else falseLabel },
+                onSelect = onSelect, modifier = modifier
+            )
+        }
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = NumericTextStyles.Body)
+                selector(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = NumericTextStyles.Body, modifier = Modifier.weight(1f))
+                selector(Modifier.width(180.dp * LocalDensity.current.fontScale))
+            }
+        }
+    }
+}
+
+@Composable
 private fun Preference(label: String, description: String, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -484,7 +528,7 @@ private fun Preference(label: String, description: String, enabled: Boolean, onC
             Text(label, style = NumericTextStyles.Body, color = MaterialTheme.colorScheme.onSurface)
             Meta(description)
         }
-        Switch(checked = enabled, onCheckedChange = onChange)
+        Switch(checked = enabled, onCheckedChange = null)
     }
 }
 

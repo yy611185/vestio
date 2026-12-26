@@ -7,7 +7,7 @@ import com.example.myapplication.ui.formatTradeNote
 import com.example.myapplication.ui.hasCashSummary
 import com.example.myapplication.ui.history
 import com.example.myapplication.ui.valuationAlerts
-import com.example.myapplication.ui.filterAlerts
+import com.example.myapplication.ui.normalizeDismissedAlerts
 import com.example.myapplication.ui.historyFields
 import com.example.myapplication.ui.resolveFundsDraftAccount
 import com.example.myapplication.ui.STATUS_PREVIEW_LIMIT
@@ -81,17 +81,44 @@ class LedgerStateTest {
             apple.copy(product_id = 99, accounts = listOf(old.copy(valuation = missing))),
             apple.copy(product_id = 100, accounts = listOf(old.copy(fx = valid)))
         )
-        val alerts = valuationAlerts(positions, 1)
+        val alerts = valuationAlerts(positions, 1, emptySet()).visible
         assertEquals(2, alerts.size)
         assertTrue(alerts.first().pending)
         assertEquals("USD/CNY 汇率 · 沿用 12-11", alerts.last().reasons.single().text)
         val ignored = alerts.map { it.key }.toSet()
-        assertEquals(listOf(alerts.last()), filterAlerts(alerts, setOf(alerts.first().key)))
-        assertTrue(filterAlerts(alerts, ignored).isEmpty())
-        assertEquals(alerts, filterAlerts(alerts, emptySet()))
-        assertEquals(2, filterAlerts(valuationAlerts(positions, null), ignored).size)
-        val changed = old.copy(fx = stale.copy(business_date = "2026-12-12"))
-        assertFalse(valuationAlerts(listOf(apple.copy(accounts = listOf(changed))), 1).single().key in ignored)
+        assertEquals(listOf(alerts.last()), valuationAlerts(positions, 1, setOf(alerts.first().key)).visible)
+        assertTrue(valuationAlerts(positions, 1, ignored).visible.isEmpty())
+        assertEquals(2, valuationAlerts(positions, null, ignored).visible.size)
+        assertTrue(valuationAlerts(positions, 11, ignored).ignored.isEmpty())
+        val changed = old.copy(valuation = missing, fx = stale.copy(business_date = "2026-12-12"))
+        val refreshed = listOf(apple.copy(accounts = listOf(changed)), positions[1].copy(accounts = listOf(old.copy(fx = valid))))
+        val hidden = valuationAlerts(refreshed, 1, ignored)
+        assertTrue(hidden.visible.isEmpty())
+        assertEquals(2, hidden.ignored.size)
+        assertTrue(hidden.ignored.first().pending)
+        assertTrue(hidden.ignored.last().reasons.isEmpty())
+        val restored = valuationAlerts(refreshed, 1, ignored - hidden.ignored.first().key)
+        assertEquals(listOf(hidden.ignored.first()), restored.visible)
+        assertEquals(listOf(hidden.ignored.last()), restored.ignored)
+        val closed = valuationAlerts(emptyList(), 1, ignored, listOf(apple)).ignored.single { it.position != null }
+        assertEquals(apple, closed.position)
+        assertFalse(closed.held)
+        assertTrue(closed.reasons.isEmpty())
+    }
+
+    @Test fun legacyAlertKeysMigrateAndRemainRestorableAfterClosingPositions() {
+        val keys = normalizeDismissedAlerts(setOf(
+            "1|12|估值:stale_fallback:2026-12-11", "1|12|估值:pending_valuation:null",
+            "1|15", "null|12|USD/CNY 汇率:stale_fallback:2026-12-12", "11|12", "invalid"
+        ))
+        assertEquals(setOf("1|12", "1|15", "null|12", "11|12"), keys)
+        assertEquals(keys, normalizeDismissedAlerts(keys))
+        val closed = valuationAlerts(emptyList(), 1, keys)
+        assertTrue(closed.visible.isEmpty())
+        assertEquals(setOf("1|12", "1|15"), closed.ignored.map { it.key }.toSet())
+        val restored = keys - closed.ignored.map { it.key }.toSet()
+        assertEquals(setOf("null|12", "11|12"), restored)
+        assertEquals("null|12", valuationAlerts(emptyList(), null, restored).ignored.single().key)
     }
 
     @Test fun hongKongHistory() {
@@ -139,11 +166,11 @@ class LedgerStateTest {
                 assertFalse(badge.first in listOf(redUp.pnlPositive, redUp.pnlNegative))
             }
         }
-        assertEquals(Color(0xFF16734F), ledgerColors(false, true).pnlNegative)
+        assertEquals(Color(0xFF117358), ledgerColors(false, true).pnlNegative)
         assertEquals(Color(0xFF45B98B), ledgerColors(true, true).pnlNegative)
-        assertEquals(Color(0xFFE1E6EB), ledgerColors(false, true).heroDivider)
-        assertEquals(Color(0xFF232D39), ledgerColors(true, true).heroDivider)
-        assertEquals(Color(0xFFBE2F2B), ledgerColors(false, true).pnlPositive)
+        assertEquals(Color(0xFFE9E8E2), ledgerColors(false, true).heroDivider)
+        assertEquals(Color(0xFF383832), ledgerColors(true, true).heroDivider)
+        assertEquals(Color(0xFFB33E2D), ledgerColors(false, true).pnlPositive)
         assertEquals(Color(0xFFF0706A), ledgerColors(true, true).pnlPositive)
     }
 

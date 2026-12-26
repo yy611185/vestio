@@ -1,11 +1,11 @@
 import { AssetTag } from './portfolio'
 import { ComboboxInput, CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { query, type Account, type Client, type DecimalField, type Ledger, type Portfolio, type Product, type Trade, type TradeInput, type TradeKind } from './api'
 import { assetLabels, errorText, Exact, exactPattern, money, newRequestId, normalizeDecimal, numberText, today, tradeLabels } from './format'
 import { AppIcon } from './icons'
-import { Banner, TRANSITION_SWITCH } from './motion-primitives'
+import { ActionLabel, Banner, TRANSITION_SWITCH } from './motion-primitives'
 import { ArrowRight } from 'lucide-react'
 import { TradeSearch, TradeSymbol, shareUnit } from './trade-product'
 import './trade-entry.css'
@@ -32,7 +32,7 @@ export function Form({ onSave, onBusy, onCancel, submitDisabled, children, foote
   const id = useId()
   const action = <button form={id} disabled={busy || submitDisabled} className={(variant === 'danger' ? 'danger-primary' : 'primary') + ' icon-btn'} type="submit">
     {busy ? <AppIcon name="refresh" tier="xs" className="spin" /> : onCancel && <AppIcon name="check" tier="xs" />}
-    <span>{busy ? '处理中…' : label}</span>
+    <ActionLabel>{busy ? '处理中…' : label}</ActionLabel>
   </button>
   const form = <form id={id} onSubmit={submit}><fieldset disabled={busy}>
     {children}
@@ -164,7 +164,7 @@ const validDecimal = new RegExp('^' + exactPattern + '$')
 const previewHints: Record<TradeKind, string> = {
   opening: '期初份额和成本将记为后续交易的成本起点。',
   buy: '买入费用计入持仓成本。',
-  sell: '卖出费用从收入扣除。股票按 FIFO 消耗最早批次。',
+  sell: '卖出费用从收入扣除。',
   dividend: '税费从分红总额扣除。',
   reinvest: '净分红会同时计入分红收益和新增份额的成本。',
   split: '拆股调整份额和单位成本，持仓总成本保持不变。',
@@ -176,6 +176,9 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
   report: Portfolio; hidden: boolean; onBusy?: (busy: boolean) => void; onDirty?: (dirty: boolean) => void; onDone: () => void
 }) {
   const { trade } = seed
+  const preview = useRef<HTMLElement>(null)
+  const fieldId = useId()
+  const [checked, setChecked] = useState<Record<string, boolean>>({})
   const [requestId] = useState(() => newRequestId())
   const initialAccount = trade?.account_id ?? seed.accountId
   const unavailable = initialAccount != null && !accounts.some(a => a.id === initialAccount)
@@ -281,20 +284,30 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
     if (kind === 'opening' && name === 'price') return '持仓均价'
     if (name === 'amount') return '分红总额'
     if (name === 'fee' && isDividend) return '税费'
-    if (name === 'quantity') return '数量'
+    if (name === 'quantity') return kind === 'reinvest' ? '新增份额' : '份额'
     if (name === 'income') return incomeMode === 'incremental' ? '本次新增收益' : '累计收益'
     return labels[name]
   }
   const placeholderFor = (name: DecimalField) => {
-    if (name === 'fee') return '0，可留空'
-    if (name === 'ratio') return '如 1 拆 4 填 4'
+    if (name === 'fee') return '0.00'
+    if (name === 'ratio') return '1 拆 4 填 4'
     if (name === 'balance') return '请输入平台实际余额'
     if (name === 'income') return '可填正负收益'
-    return '请输入' + fieldLabel(name)
+    return '输入' + fieldLabel(name)
   }
+  const previewHint = kind === 'sell' && product
+    ? previewHints.sell + (canSplit ? '股票按 FIFO 消耗最早批次。' : '基金按加权平均成本核算。')
+    : previewHints[kind]
+  const total = isMoney ? face(parsed('balance')) : kind === 'split' ? shares(after) : invalidTax || oversold ? '—' : face(cash)
+  const activeModes = (Object.keys(modes) as (keyof typeof modes)[]).filter(mode => mode !== 'split' || canSplit)
   return <Form onCancel={onCancel} submitDisabled={searching || !account || !product || !!invalidTax}
-    footerHint={warning ? <span className="error">{warning}</span> :
-    trade ? '保存后将从受影响的业务日起重算成本、盈亏和每日快照。' : previewHints[kind]}
+    footerHint={warning ? <span className="error" role="alert">{warning}</span> : <>
+      <span>{trade ? '保存后将从受影响的业务日起重算成本、盈亏和每日快照。' : previewHint}</span>
+      <button type="button" className="link preview-link" aria-label={'查看预览，' + totalLabels[kind] + total} onClick={() => {
+        preview.current?.focus({ preventScroll: true })
+        preview.current?.scrollIntoView({ block: 'start' })
+      }}>{total === '—' ? '查看预览' : total + ' ›'}</button>
+    </>}
     onBusy={onBusy} label={trade ? '保存更正' : '保存交易'} onSave={async data => {
     if (!account || !product) throw new Error('请从列表中选择标的和投资账户')
     const payload: TradeInput = { account_id: Number(accountId), product_id: Number(productId), kind,
@@ -317,9 +330,15 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
     <div className="trade-entry">
       <div className="trade-fields">
         {!isMoney && <div className="trade-modes" role="group" aria-label="交易类型">
-          {(Object.keys(modes) as (keyof typeof modes)[]).filter(mode => mode !== 'split' || canSplit).map(mode =>
+          {activeModes.map((mode, index) =>
             <button type="button" key={mode} aria-pressed={mode === kind || (mode === 'dividend' && isDividend)}
-              onClick={() => changeKind(mode)}>{modes[mode]}</button>)}
+              onKeyDown={e => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+                e.preventDefault()
+                const next = index + (e.key === 'ArrowRight' ? 1 : -1)
+                const target = e.key === 'Home' ? 0 : e.key === 'End' ? -1 : next % activeModes.length
+                Array.from(e.currentTarget.parentElement!.querySelectorAll('button')).at(target)?.focus()
+              }} onClick={() => changeKind(mode)}>{modes[mode]}</button>)}
         </div>}
         {unavailable && !accountId ? <Banner tone="warn">原账户已归档或不可用。请恢复原账户或明确选择其他账户。</Banner>
           : !accounts.length ? <Banner tone="info">请先创建或恢复投资账户。</Banner>
@@ -328,7 +347,7 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
           onChange={handleProductChange} open={searching} setOpen={setSearching} />
         <div className="trade-account">
           <div className="trade-available">
-            {isMoney && position ? <>当前余额 {money(position.market_value, hidden, currency)}</> : before && <>当前持有 {shares(before)}</>}
+            <span>{isMoney && position ? <>当前余额 {money(position.market_value, hidden, currency)}</> : before && <>当前持有 {shares(before)}</>}</span>
             {kind === 'sell' && !trade && position?.quantity != null && <button className="link" type="button"
               onClick={() => setField('quantity', position.quantity!)}>全部卖出</button>}
           </div>
@@ -344,14 +363,25 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
           onChange={v => { setIncomeMode(v); onDirty?.(true) }} />}
         <motion.div key={kind + ':' + openingMode} className="trade-numbers"
           initial={{ opacity: 0.45 }} animate={{ opacity: 1 }} transition={TRANSITION_SWITCH}>
-          {decimalFields.map(name => <label key={name} className={decimalFields.length === 2 && name === decimalFields[0] ? 'trade-wide' : ''}>
-            <span className="trade-caption">{fieldLabel(name)}
-              <small aria-hidden>{name === 'quantity' ? shareUnit(product) : name === 'ratio' ? '倍' : currency}</small>
-            </span>
-            <input name={name} required={name !== 'fee'} inputMode="decimal" type={hidden ? 'password' : 'text'}
-              placeholder={placeholderFor(name)} title="最多 30 位整数和 24 位小数" autoComplete="off"
-              value={raw(name)} onChange={e => setField(name, e.target.value)} />
-          </label>)}
+          {decimalFields.map(name => {
+            const invalid = checked[fieldKey(name)] && raw(name).trim() && !parsed(name)
+            const unit = name === 'quantity' ? product && shareUnit(product) : name === 'ratio' ? '倍' : currency
+            return <label key={name} className={decimalFields.length === 2 && name === decimalFields[0] ? 'trade-wide' : ''}>
+              <span className="trade-caption">{fieldLabel(name)}{name === 'fee' && <small>选填</small>}</span>
+              <span className="trade-value">
+                <input name={name} required={name !== 'fee'} inputMode="decimal" type={hidden ? 'password' : 'text'}
+                  placeholder={placeholderFor(name)} title="最多 30 位整数和 24 位小数" autoComplete="off"
+                  aria-invalid={!!invalid} aria-describedby={invalid ? fieldId + name : undefined}
+                  onBlur={() => setChecked(prev => ({ ...prev, [fieldKey(name)]: true }))}
+                  value={raw(name)} onChange={e => setField(name, e.target.value)} />
+                {unit && <small>{unit}</small>}
+              </span>
+              {invalid && <small id={fieldId + name} className="error" role="alert">{
+                !validDecimal.test(normalizeDecimal(raw(name))) ? '最多 30 位整数和 24 位小数' :
+                  ['quantity', 'price', 'ratio'].includes(name) ? '请输入大于零的数值' : '数值不能为负'
+              }</small>}
+            </label>
+          })}
           <Input name="date" label="业务日期" type="date" required value={date} min="1900-01-01" max={today()}
             onChange={e => { setDate(e.target.value); onDirty?.(true) }} />
         </motion.div>
@@ -379,18 +409,28 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
             onChange={e => { setNote(e.target.value); setReplaceHiddenNote(true); onDirty?.(true) }} /></label>
         )}
       </div>
-      <aside className="trade-preview" aria-label="录入预览" aria-live="polite">
+      <aside ref={preview} tabIndex={-1} className="trade-preview" aria-label="录入预览" aria-live="polite">
         <div className="trade-preview-title">
           <TradeSymbol product={product} />
           <div className="trade-identity">
             <strong>{product?.name ?? (moneyOnly ? '请选择货币基金' : '请选择标的')}</strong>
-            <small>{tradeLabels[kind]}{product && <> · {product.code} · {assetLabels[product.kind]} · 交易原币 {currency}</>}</small>
+            <small>{tradeLabels[kind]}{product && <> · {product.code} · {assetLabels[product.kind]}</>}</small>
           </div>
+        </div>
+        <div className="trade-total">
+          <small>{totalLabels[kind]}{currency && kind !== 'split' && ' · ' + currency}</small>
+          <strong>{total}</strong>
+          {currency && currency !== 'CNY' && kind !== 'split' && <small>
+            {fx == null ? '暂无业务日汇率' : <>
+              {cash && !oversold && <>约合 {money(cash.times(fx).toFixed(), hidden)} · </>}
+              业务日参考汇率 {numberText(fx, hidden, 4)}
+            </>}
+          </small>}
         </div>
         <dl>
           <div><dt>账户</dt><dd>{account ? account.platform + ' · ' + account.name : '—'}</dd></div>
           <div><dt>业务日期</dt><dd>{date || '—'}</dd></div>
-          {decimalFields.includes('quantity') && <div><dt>数量</dt><dd>{shares(quantity)}</dd></div>}
+          {decimalFields.includes('quantity') && <div><dt>{fieldLabel('quantity')}</dt><dd>{shares(quantity)}</dd></div>}
           {decimalFields.includes('price') && <div><dt>{fieldLabel('price')}</dt><dd>{face(price, Math.max(2, price?.decimalPlaces() ?? 0))}</dd></div>}
           {isMoney ? <>
             <div><dt>当前账面余额</dt><dd>{money(position?.market_value, hidden, currency)}</dd></div>
@@ -404,13 +444,6 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
             <div><dt>{fieldLabel('fee')}</dt><dd>{face(fee)}</dd></div>
           </>}
         </dl>
-        <div className="trade-total">
-          <small>{totalLabels[kind]}</small>
-          <strong>{isMoney ? face(parsed('balance')) : kind === 'split' ? shares(after) : invalidTax || oversold ? '—' : face(cash)}</strong>
-          {currency && currency !== 'CNY' && kind !== 'split' && <small>
-            {fx == null ? '暂无业务日汇率' : <>业务日参考汇率 {numberText(fx, hidden, 4)}</>} · 保存后查看折算
-          </small>}
-        </div>
         <div className="trade-change">
           <span>{isMoney ? '余额变化' : kind === 'dividend' ? '当前持仓' : '持仓变化'}</span>
           {!current ? <small>保存后按业务日重算</small> : <strong>

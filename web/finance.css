@@ -8,7 +8,15 @@
   border: 1px solid var(--border);
 }
 .finance-history .history-filters > * { min-width: 0; }
-.finance-history .history-filters .link { justify-self: start; }
+.history-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.history-tools .link { margin-left: auto; }
+.history-tools .select-trigger { width: auto; min-width: 82px; }
+.history-filters .filters[hidden] { display: none; }
+.history-filters .filters { grid-template-columns: repeat(2, minmax(0, 1.3fr)) repeat(2, minmax(150px, 1fr)); }
+.history-filters .filters > label { min-width: 0; }
+@media (max-width: 900px) {
+  .history-filters .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .monthly-trades {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(312px, 30%, 372px);
@@ -18,8 +26,8 @@
 .trade-month.panel { padding: 22px 14px 12px; gap: 0; }
 .trade-month > .split { margin: 0 14px 8px; }
 .trade-month h2, .funds-summary > .split h2, .funds-records h2, .funds-pockets h2 {
-  font: 600 20px/1.4 var(--serif);
-  letter-spacing: .02em;
+  font: 650 18px/1.4 var(--font);
+  letter-spacing: -.01em;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -38,14 +46,13 @@
   overflow-wrap: anywhere;
 }
 .trade-row:hover { background: var(--row-hover); }
-.trade-row[aria-pressed=true] { background: var(--track); }
+.trade-row[aria-pressed=true] { background: var(--info-bg); box-shadow: inset 3px 0 var(--gold); }
 .trade-row small { display: block; font-weight: 400; margin-top: 3px; color: var(--muted); }
 .trade-row time, .trade-row .trade-row-price { color: var(--secondary); font-size: 13px; font-weight: 400; }
-.trade-row .badge { justify-self: start; background: transparent; padding: 0; font-size: 13px; }
-.trade-row .badge.kind-buy, .trade-row .badge.kind-sell { color: var(--ink); font-weight: 650; }
+.trade-row .badge { justify-self: start; padding-inline: 6px; }
 .trade-row-total, .trade-row-price { text-align: right; }
 .trade-row-total strong { font-size: 15px; font-weight: 600; }
-.trade-slip { min-width: 0; position: sticky; top: 20px; }
+.trade-slip { min-width: 0; position: sticky; top: 96px; }
 .trade-slip .trade-header { flex-direction: column; gap: 22px; }
 .trade-slip .metrics { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
 .trade-slip .metrics > div {
@@ -62,7 +69,11 @@
 .trade-slip .trade-actions { margin: 0; }
 .trade-slip .trade-actions button { flex: 1; }
 .trade-slip .trade-meta:empty { display: none; }
-.trade-slip .trade-card { max-height: calc(100dvh - 40px); overflow-y: auto; }
+.trade-slip .trade-card { max-height: calc(100dvh - 116px); overflow-y: auto; }
+.finance-history .trade-header .asset-id { align-items: flex-start; gap: 10px; }
+.finance-history .trade-title .asset-name { font-size: 15px; font-weight: 600; }
+.finance-history .security-meta { margin-top: 4px; row-gap: 2px; color: var(--muted); }
+.finance-history .trade-header .return { white-space: normal; flex-wrap: wrap; max-width: 100%; }
 .trade-slip-amount, .finance-history .asset-id, .finance-history .trade-headline { max-width: 100%; }
 .trade-slip-amount p, .funds-summary .fund-kpi-card h2, .funds-preview p.tnum {
   font: 350 clamp(28px, 2.7vw, 40px)/1.3 var(--font);
@@ -101,7 +112,7 @@
 
 @media (max-width: 1080px) {
   .monthly-trades { gap: 14px; }
-  .trade-row { grid-template-columns: 36px 78px minmax(0, 1fr) minmax(0, 28%); gap: 8px; padding: 11px 8px; }
+  .trade-row { grid-template-columns: 36px 84px minmax(0, 1fr) minmax(0, 28%); gap: 8px; padding: 11px 8px; }
   .trade-row .trade-row-price { display: none; }
   .trade-slip .trade-card { padding: 18px; }
 }
@@ -113,10 +124,28 @@
 }
 @media (max-width: 767px) {
   .finance-history, .finance-history .history-bar { gap: 12px; }
-  .finance-history .history-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 14px; }
+  .finance-history .history-filters { padding: 10px; gap: 12px; }
+  .history-tools { gap: 6px; }
+  .history-tools .segments { flex: 1; }
+  .history-tools .segments button { flex: 1; padding: 0 6px; height: 38px; }
+  .history-tools > button { min-height: 42px; padding-inline: 8px; font-size: 13px; }
+  .history-tools .select-trigger { min-width: 0; gap: 4px; }
+  .history-tools .link { margin-left: 0; }
+  .finance-history .history-filters .filters { padding: 0 2px 4px; }
   .finance-history .history-filters input { width: 100%; min-width: 0; }
-  .finance-history .history-bar .actions { width: 100%; }
-  .finance-history .history-bar button, .funds-summary .actions button { padding-inline: 10px; font-size: 13px; }
+  .finance-history .history-bar > .segments { width: 100%; }
+  .finance-history .history-bar > .segments button { flex: 1; }
+  .finance-history .history-bar .actions { width: 100%; gap: 4px; }
+  .finance-history .history-bar .actions .segments { margin-left: auto; }
+  .finance-history .history-bar button, .funds-summary .actions button { padding-inline: 8px; font-size: 13px; }
+  .finance-history .history-bar .segments button { height: 34px; }
+  .finance-history .history-bar .icon-btn { height: 40px; }
+  .finance-history .trade-header { flex-direction: column; gap: 10px; }
+  .finance-history .trade-headline { font-size: 21px; font-weight: 600; line-height: 1.3; letter-spacing: -.02em; }
+  .finance-history .trade-card .metrics { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .finance-history .trade-card .metrics > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .finance-history .trade-card .metrics dt { flex: none; }
+  .finance-history .trade-card .metrics dd { margin: 0; font-size: 14px; font-weight: 500; text-align: right; }
   .funds-pockets .pocket-head { display: none; }
   .pocket-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 10px; }
   .pocket-row > :first-child { grid-row: 1 / 3; }
@@ -125,4 +154,10 @@
   .pocket-row > :nth-child(4)::before { content: '折算汇率 '; }
   .pocket-row > strong::before { content: '折合 '; font-size: 12px; color: var(--muted); font-weight: 400; }
   .funds-records .fund-line { gap: 8px; font-size: 13px; }
+}
+@media (max-width: 415px) {
+  .finance-history .history-bar .actions .segment-label svg { display: none; }
+}
+@media (max-width: 355px) {
+  .finance-history .history-bar .actions .icon-btn svg { display: none; }
 }

@@ -9,6 +9,7 @@ import type { AccountPosition, Amount, AssetKind, Client, Portfolio, Position, Q
 import { assetLabels, costLabels, Exact, localTimestamp, money, numberText, sessionLabels, sign, sourceLabel, statusLabels, tradeLabels } from './format'
 import { AppIcon } from './icons'
 import './insights.css'
+import './product-detail.css'
 import { Banner, Collapsible, EASE_EXIT, Segmented, SpinIcon, TRANSITION_ENTER, TRANSITION_SWITCH } from './motion-primitives'
 
 export function Pnl({ value, hidden, currency }: { value: Amount; hidden: boolean; currency?: string }) {
@@ -204,9 +205,9 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
   const ledgerTag = (id: number) => showLedger ? ' · ' + (ledgerNames?.[id] ?? '账本') : ''
   const native = original && p.currency !== 'CNY'
   const currency = native ? p.currency : 'CNY'
-  const marketValue = (row: Position | AccountPosition) => {
-    const value = native ? row.market_value : row.market_value_cny
-    return value == null ? '待估值' : money(value, hidden, currency)
+  const marketValue = (row: Position | AccountPosition, displayCurrency = currency) => {
+    const value = displayCurrency === 'CNY' ? row.market_value_cny : row.market_value
+    return value == null ? '待估值' : money(value, hidden, displayCurrency)
   }
   const balanceItems = (row: Position | AccountPosition): [string, ReactNode][] => [
     ['当前市值', marketValue(row)],
@@ -220,9 +221,13 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
   const quote = p.accounts[0]?.valuation
   const commonPrice = quote && p.accounts.every(a => a.valuation.value === quote.value && a.valuation.business_date === quote.business_date)
   const stock = p.kind === 'us_stock' || p.kind === 'hk_stock'
+  const showQuantity = p !== closed && !isMoney && p.quantity != null
+  const quantity = numberText(p.quantity, hidden) + (stock ? ' 股' : ' 份')
+  const pendingValue = (native ? p.market_value : p.market_value_cny) == null
+  const alternateCurrency = native ? 'CNY' : p.currency
   const closedOnly = closedPositions.filter(row => !positions.some(a => a.product_id === row.product_id))
   return <>
-    {all.length > 1 && <div className="actions"><CustomSelect label="当前标的" value={String(p.product_id)} onChange={id => select(Number(id))}
+    {positions.length + closedOnly.length > 1 && <div className="actions detail-switch"><CustomSelect label="当前标的" value={String(p.product_id)} onChange={id => select(Number(id))}
       options={[...positions, ...closedOnly].map(row => ({
         value: String(row.product_id), label: row.name + ' · ' + row.code,
         badge: closedOnly.includes(row) ? '已清仓' : '当前持仓',
@@ -236,28 +241,34 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
     >
       <div className="insight-grid">
         <section className="panel insight-card product-summary">
-          <div className="split">
+          <div className="split product-heading">
             <div className="asset-id">
               <AssetMonogram kind={p.kind} />
               <div>
-                <h2>{p.name} {closed && <span className="badge">{p === closed ? '已清仓' : '部分账户已清仓'}</span>} <small>{p.market} · {p.code}</small></h2>
-                <p className="muted">{assetLabels[p.kind]} · {costLabels[p.kind]} · {p.currency}</p>
+                <h2>{p.name} {closed && <span className="badge">{p === closed ? '已清仓' : '部分账户已清仓'}</span>}</h2>
+                <p className="muted">{p.market} · {p.code} · {assetLabels[p.kind]}</p>
               </div>
             </div>
             {record && <button className="primary icon-btn" onClick={() => record(p.product_id, p.accounts.length === 1 ? p.accounts[0].account_id : undefined)}>
-              {p.kind === 'money' ? '更新余额' : <><AppIcon name="plus" tier="sm" strokeWidth={2.1} /><span>记录该标的</span></>}</button>}
+              {p.kind === 'money' ? '更新余额' : <><AppIcon name="plus" tier="sm" strokeWidth={2.1} /><span>记一笔</span></>}</button>}
           </div>
-          <div className="insight-amount">
-            {p === closed ? <Pnl value={native ? p.total_pnl : p.total_pnl_cny} hidden={hidden} currency={currency} /> :
-              isMoney ? marketValue(p) : !commonPrice ? '按账户估值' :
-                quote.value == null ? '待估值' : money(quote.value, hidden, p.currency, false, priceDigits(p.kind))}
-          </div>
-          <div className="insight-facts">
-            {p === closed ? <span>已清仓 · 总盈亏</span> : isMoney ?
-              <span>累计收益 <Pnl value={p.total_pnl_cny} hidden={hidden} /></span> : <>
-                {commonPrice && <span>{stock ? '原币价格' : '单位净值'} {quote.business_date} <Status quote={quote} /></span>}
-                <span>未实现盈亏 <Pnl value={native ? p.unrealized : p.unrealized_cny} hidden={hidden} currency={currency} /></span>
-              </>}
+          <div className="product-value">
+            <div className="split">
+              <span>{p === closed ? '清仓总盈亏 · ' + currency : pendingValue && showQuantity ? '持仓份额' : '合并市值 · ' + currency}</span>
+              <span>{costLabels[p.kind]}</span>
+            </div>
+            <div className="insight-amount">
+              {p === closed ? <Pnl value={native ? p.total_pnl : p.total_pnl_cny} hidden={hidden} currency={currency} /> :
+                pendingValue && showQuantity ? quantity : marketValue(p)}
+            </div>
+            <div className="insight-facts">
+              {showQuantity && !pendingValue && <span>持仓 {quantity}</span>}
+              {p !== closed && p.currency !== 'CNY' && <span>{native ? '人民币' : '原币'}市值 {marketValue(p, alternateCurrency)}</span>}
+              {p !== closed && (isMoney ?
+                <span>累计收益 <Pnl value={p.total_pnl_cny} hidden={hidden} /></span> :
+                commonPrice ? <span>{stock ? '原币价格' : '单位净值'} {money(quote.value, hidden, p.currency, false, priceDigits(p.kind))} {quote.business_date} <Status quote={quote} /></span>
+                  : <span>按账户估值</span>)}
+            </div>
           </div>
           {p.kind !== 'money' && (hidden ? (
             <p className="muted">隐私模式已隐藏标的走势图，关闭隐藏金额后可查看完整曲线。</p>
@@ -284,16 +295,22 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
           <div className="split"><h3>{a.platform} · {a.account_name}{ledgerTag(a.ledger_id)} {closed?.accounts.includes(a) && <span className="badge">已清仓</span>}</h3>
             {record && <button type="button" className="link" aria-label={a.account_name + (isMoney ? '更新余额' : '记一笔')}
               onClick={() => record(p.product_id, a.account_id)}>{isMoney ? '更新余额' : '记一笔'}</button>}</div>
-          <div className="split"><div className="account-value">{marketValue(a)}</div>
-            <small>{a.snapshot_ready ? '今日快照已保存' : '今日快照待保存'}</small></div>
+          <div className="split account-market">
+            <div>
+              <small>当前市值 · {currency}</small>
+              <div className="account-value">{marketValue(a)}</div>
+              {p.currency !== 'CNY' && <small>{native ? '人民币' : '原币'}市值 {marketValue(a, alternateCurrency)}</small>}
+            </div>
+            <small>{a.snapshot_ready ? '今日快照已保存' : '今日快照待保存'}</small>
+          </div>
           <Metrics items={[...(p.kind === 'money' ?
             [['累计货基收益', money(a.money_income, hidden)] as [string, ReactNode]] :
             [['持仓份额', numberText(a.quantity, hidden)], ['原币均价', money(a.average_cost, hidden, p.currency, false, 4)]] as [string, ReactNode][]),
             ...balanceItems(a).slice(1)]} />
           {!!a.lots.length && (
-            <Collapsible defaultOpen title={(p.kind === 'us_stock' || p.kind === 'hk_stock') ? 'FIFO 剩余成本批次' : '加权平均成本池'}>
+            <Collapsible defaultOpen title={stock ? 'FIFO 剩余成本批次 · ' + a.lots.length : '加权平均成本池'}>
               {!hidden && <LotStrip account={a} currency={p.currency} />}
-              <div className="table-wrap"><table><thead><tr><th>业务日 / 类型</th><th className="num">剩余份额</th><th className="num">原币单位成本</th><th className="num">原币成本</th><th className="num">业务日汇率</th><th className="num">人民币成本</th></tr></thead>
+              <div className="table-wrap" role="region" aria-label="成本批次明细" tabIndex={0}><table><thead><tr><th>业务日 / 类型</th><th className="num">剩余份额</th><th className="num">原币单位成本</th><th className="num">原币成本</th><th className="num">业务日汇率</th><th className="num">人民币成本</th></tr></thead>
                 <tbody>{a.lots.map((lot, index) => <tr key={index}><td>{lot.date} · {(p.kind === 'us_stock' || p.kind === 'hk_stock') ? tradeLabels[lot.kind] : '加权平均成本'}</td>
                   <td className="num">{numberText(lot.quantity, hidden)}</td><td className="num">{money(lot.unit_cost, hidden, p.currency, false, 4)}</td>
                   <td className="num">{money(lot.cost, hidden, p.currency)}</td><td className="num">{numberText(lot.fx_rate, hidden, 4)}</td><td className="num">{money(lot.cost_cny, hidden)}</td></tr>)}</tbody>
@@ -302,7 +319,7 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
           )}
           {!!a.reinvestments.length && (
             <Collapsible defaultOpen title="分红再投记录">
-              <div className="table-wrap"><table>
+              <div className="table-wrap" role="region" aria-label="分红再投明细" tabIndex={0}><table>
                 <thead><tr><th>业务日期</th><th className="num">净分红再投金额</th><th className="num">新增份额</th></tr></thead>
                 <tbody>{a.reinvestments.map(r => <tr key={r.trade_id}><td>{r.date}</td><td className="num">{money(r.amount, hidden, p.currency)}</td>
                   <td className="num">{numberText(r.quantity, hidden)}</td></tr>)}</tbody>
@@ -367,7 +384,7 @@ function InvestmentHistory({ position, client, version, hidden, ledgerNames, sho
           transition={TRANSITION_SWITCH}
         >
           <div>
-            <span className="badge">{tradeLabels[t.kind]}</span> <time>{t.date}</time> · {t.currency}
+            <span className={'badge kind-' + t.kind}>{tradeLabels[t.kind]}</span> <time>{t.date}</time> · {t.currency}
             <small>{a.platform} / {a.account_name}{showLedger ? ' · ' + (ledgerNames?.[a.ledger_id] ?? '账本') : ''}</small>
           </div>
           <Metrics items={tradeMetrics(t, hidden)} />

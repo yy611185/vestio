@@ -2,12 +2,24 @@
 
 package com.example.myapplication.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +33,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +49,7 @@ import java.math.RoundingMode
 internal fun AssetsPage(
     context: LedgerContext, portfolio: Portfolio, accounts: List<Account>,
     hidden: Boolean, compact: Boolean, remote: Boolean, valuing: Boolean, onValue: (() -> Unit)?,
+    trend: (@Composable () -> Unit)?,
     onHistory: () -> Unit, onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
     onAddAccount: () -> Unit, onRedeem: () -> Unit
 ) {
@@ -63,17 +79,20 @@ internal fun AssetsPage(
     val colors = MaterialTheme.colorScheme
     val extended = LocalLedgerColors.current
 
+    val listState = pageListState()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        state = pageListState(),
+        state = listState,
         contentPadding = LocalPagePadding.current,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             BentoOverviewZone(
+                listState = listState,
                 portfolio = portfolio,
                 hidden = hidden,
                 remote = remote,
+                trend = trend,
                 valuing = valuing,
                 onValue = onValue,
                 selectedCategory = effectiveCategory,
@@ -124,9 +143,9 @@ internal fun AssetsPage(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "持仓明细 (${visible.size})",
-                                style = NumericTextStyles.Meta,
-                                color = colors.onSurfaceVariant
+                                text = "持仓 (${visible.size})",
+                                style = NumericTextStyles.Section,
+                                color = colors.onSurface
                             )
                             if (effectivePlatform != null || effectiveCategory != null) {
                                 Text(
@@ -282,9 +301,11 @@ internal fun AssetsPage(
 
 @Composable
 private fun BentoOverviewZone(
+    listState: LazyListState,
     portfolio: Portfolio,
     hidden: Boolean,
     remote: Boolean,
+    trend: (@Composable () -> Unit)?,
     valuing: Boolean,
     onValue: (() -> Unit)?,
     selectedCategory: AssetKind?,
@@ -315,19 +336,54 @@ private fun BentoOverviewZone(
     val cashIncomeAmount = totals.cashIncome?.toBigDecimalOrNull()
     val hasCash = hasCashSummary(portfolio, remote)
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 1. Top Full-Width Hero Bento Card
-        BentoCard(padding = PaddingValues(16.dp), spacing = 8.dp) {
-            Row(
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val showNet = totals.netAssets != null
+    val amount = formatAmount(if (showNet) totals.netAssets else known, hidden, "CNY")
+    val marketLabel = if (totals.market_value_cny == null) "已估值市值" else "持仓市值"
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BentoCard(spacing = 10.dp) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (showNet) "净资产" else marketLabel, style = NumericTextStyles.Amount)
+                Spacer(Modifier.width(8.dp))
+                Text("人民币", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                if (onValue != null) {
+                    BentoOutlinedButton(
+                        onClick = onValue,
+                        enabled = !valuing,
+                        minHeight = 30.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        RefreshIcon(valuing)
+                        Spacer(Modifier.width(4.dp))
+                        ActionLabel(if (valuing) "估值中…" else "更新估值", style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium))
+                    }
+                }
+            }
+            Text(
+                text = buildAnnotatedString {
+                    append(amount)
+                    val currencyEnd = amount.indexOf('¥') + 1
+                    if (currencyEnd > 0) addStyle(SpanStyle(colors.onSurfaceVariant, .65.em), 0, currencyEnd)
+                    val cents = amount.indexOf('.')
+                    if (cents > 0) addStyle(SpanStyle(colors.onSurfaceVariant, .62.em), cents, amount.length)
+                },
+                maxLines = 1,
+                style = NumericTextStyles.Hero.copy(lineHeight = 42.sp),
+                autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 36.sp),
+                color = colors.onSurface
+            )
+            FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = if (totals.market_value_cny == null) "已估值市值 (CNY)" else "总资产市值 (CNY)",
-                    style = NumericTextStyles.Meta,
-                    color = colors.onSurfaceVariant
-                )
+                OverviewMetric("累计盈亏", totals.netPnl, hidden, signed = true)
+                if (hasCash || (showNet && totals.market_value_cny == null)) {
+                    OverviewMetric(if (showNet) marketLabel else "含现金总资产",
+                        if (showNet) known else totals.netAssets, hidden)
+                    OverviewMetric("其中现金", totals.cash, hidden)
+                }
                 if (unrealizedRate != null) {
                     val sign = displayedRateSign(unrealizedRate)
                     val pillInk = when {
@@ -340,159 +396,149 @@ private fun BentoOverviewZone(
                         sign < 0 -> extended.pnlNegativeBg
                         else -> colors.background
                     }
-                    Badge(
-                        text = unrealizedRate,
-                        ink = pillInk,
-                        background = pillBg,
-                        modifier = Modifier.semantics { contentDescription = "持仓未实现收益率 $unrealizedRate" }
-                    )
-                }
-            }
-
-            NumberText(
-                text = formatAmount(known, hidden, "CNY"),
-                style = NumericTextStyles.Hero,
-                color = colors.onSurface
-            )
-
-            Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val pnlColorVal = if (hidden) colors.onSurfaceVariant else pnlColor(totals.netPnl).takeOrElse { colors.onSurfaceVariant }
-                NumberText(
-                    text = "总盈亏 ${formatAmount(totals.netPnl, hidden, "CNY", signed = true)}",
-                    style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
-                    color = pnlColorVal
-                )
-                if (onValue != null) {
-                    BentoOutlinedButton(
-                        onClick = onValue,
-                        enabled = !valuing,
-                        minHeight = 30.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        RefreshIcon(valuing)
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (valuing) "估值中…" else "估值", style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium))
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Meta("持仓未实现收益率")
+                        Badge(
+                            text = unrealizedRate,
+                            ink = pillInk,
+                            background = pillBg,
+                            modifier = Modifier.semantics { contentDescription = "持仓未实现收益率 $unrealizedRate" }
+                        )
                     }
                 }
             }
 
-            if (hasCash) {
-                BentoDivider()
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "含现金总资产 ${formatAmount(totals.netAssets, hidden, "CNY")}",
-                        style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
-                        color = colors.onSurface
-                    )
-                    Text(
-                        text = "现金 ${formatAmount(totals.cash, hidden, "CNY")}",
-                        style = NumericTextStyles.Meta,
-                        color = colors.onSurfaceVariant
-                    )
+            if (hasCash && (cashAmount == null || cashIncomeAmount == null)) {
+                Meta("部分现金缺少汇率，暂无法折算，请在资金与对账中查看。", extended.warn)
+            }
+            if (!hidden) trend?.invoke()
+        }
+
+        val reveal = remember { MutableTransitionState(expanded) }
+        val details = remember { BringIntoViewRequester() }
+        // Only undo a scroll we initiated. Respect any scrolling while the card is open.
+        var originalOffset by remember { mutableStateOf<Int?>(null) }
+        var revealedOffset by remember { mutableStateOf<Int?>(null) }
+        LaunchedEffect(reveal.isIdle, expanded) {
+            val original = originalOffset ?: return@LaunchedEffect
+            if (expanded && reveal.isIdle && reveal.currentState) {
+                details.bringIntoView()
+                revealedOffset = listState.firstVisibleItemScrollOffset
+            } else if (!expanded) {
+                val restore = !listState.isScrollInProgress && listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == revealedOffset && revealedOffset != original
+                originalOffset = null
+                revealedOffset = null
+                if (restore) listState.animateScrollToItem(0, original)
+            }
+        }
+        BentoCard(
+            modifier = Modifier.bringIntoViewRequester(details),
+            padding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), spacing = 0.dp
+        ) {
+            val rotation by animateFloatAsState(if (expanded) 180f else 0f, VestioMotion.switch(), label = "收益明细")
+            val action = if (expanded) "收起" else "展开明细"
+            val source = remember { MutableInteractionSource() }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                    .clickable(interactionSource = source, indication = ripple(), onClickLabel = action) {
+                        expanded = !expanded
+                        reveal.targetState = expanded
+                        if (expanded) originalOffset = listState.firstVisibleItemScrollOffset
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppIcon(VestioIcon.Analysis, tint = colors.tertiary, tier = IconTier.Md)
+                Text("收益构成", style = NumericTextStyles.Section)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    if (!expanded && !hidden && totals.netPnl != null) {
+                        Text(formatAmount(totals.netPnl, false, "CNY", signed = true),
+                            color = pnlColor(totals.netPnl).takeOrElse { colors.onSurface },
+                            style = NumericTextStyles.Label, textAlign = TextAlign.End)
+                    }
                 }
-                if (cashAmount == null || cashIncomeAmount == null) {
-                    Meta("部分现金缺少汇率，暂无法折算，请在资金与对账中查看。", extended.warn)
+                Row(Modifier.pressFeedback(source, .95f), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ActionLabel(action, NumericTextStyles.Label.copy(color = colors.onSurfaceVariant))
+                    AppIcon(VestioIcon.ChevronDown, Modifier.rotate(rotation), tint = colors.onSurfaceVariant)
+                }
+            }
+            AnimatedVisibility(visibleState = reveal, enter = VestioMotion.expand, exit = VestioMotion.collapse) {
+                Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PnlSummaryRow("未实现盈亏", totals.unrealized_cny, hidden, signed = true)
+                    PnlSummaryRow("已实现盈亏", totals.realized_cny, hidden, signed = true)
+                    PnlSummaryRow("累计净分红", totals.dividends_cny, hidden, signed = false)
+                    if (hasCash) PnlSummaryRow("现金净收益", totals.cashIncome, hidden, signed = true)
+                    BentoDivider()
+                    PnlSummaryRow("累计盈亏", totals.netPnl, hidden, signed = true)
                 }
             }
         }
 
-        // 2. Twin 50/50 Bento Mini-Cards
-        Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Left Mini-Card: Asset Allocation Donut
-            BentoCard(
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                padding = PaddingValues(12.dp),
-                spacing = 8.dp
-            ) {
-                Text("资产分布", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
-                if (hidden) {
-                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) {
-                        Meta("已隐藏分布")
+        if (portfolio.positions.isNotEmpty()) BentoCard(spacing = 12.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppIcon(VestioIcon.Overview, tint = colors.tertiary, tier = IconTier.Md)
+                Text("资产配置", style = NumericTextStyles.Section)
+                if (totals.market_value_cny == null) Meta("仅已估值持仓")
+                else if (hasCash) Meta("仅持仓")
+            }
+            if (hidden) Meta("已隐藏分布")
+            else if (totalDecimal.signum() <= 0 || byKind.isEmpty()) Meta("暂无有效持仓")
+            else {
+                Row(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    byKind.forEachIndexed { index, (kind, value) ->
+                        val share = value.divide(totalDecimal, 6, RoundingMode.HALF_UP).toFloat()
+                        val alpha by animateFloatAsState(
+                            if (selectedCategory == null || selectedCategory == kind) 1f else .3f,
+                            VestioMotion.switch(), label = "配置筛选"
+                        )
+                        Spacer(Modifier.weight(share.coerceAtLeast(Float.MIN_VALUE)).fillMaxHeight()
+                            .background(extended.series[index].copy(alpha = alpha)))
                     }
-                } else if (totalDecimal.signum() <= 0 || byKind.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) {
-                        Meta("暂无有效持仓")
-                    }
-                } else {
-                    val slices = byKind.mapIndexed { index, (_, value) ->
-                        val fraction = value.divide(totalDecimal, 6, RoundingMode.HALF_UP).toFloat()
-                        extended.series[index] to fraction
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        DonutChart(slices = slices, size = 54.dp, strokeWidth = 7.dp)
-                        Column(
-                            Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            byKind.forEachIndexed { index, (kind, value) ->
-                                val pct = value.multiply(BigDecimal("100"))
-                                    .divide(totalDecimal, 0, RoundingMode.HALF_UP)
-                                    .toPlainString()
-                                val active = selectedCategory == kind
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(if (active) colors.background else Color.Transparent)
-                                        .clickable { onSelectCategory(kind) }
-                                        .padding(vertical = 1.dp, horizontal = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(extended.series[index])
-                                    )
-                                    Text(
-                                        text = "${kind.label} $pct%",
-                                        style = NumericTextStyles.Micro.copy(
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                        ),
-                                        color = colors.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                }
+                val columns = when {
+                    LocalConfiguration.current.screenWidthDp < 364 && byKind.size >= 4 -> 2
+                    byKind.size == 5 -> 3
+                    else -> 4
+                }
+                FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = columns,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    byKind.forEachIndexed { index, (kind, value) ->
+                        val pct = value.multiply(BigDecimal("100"))
+                            .divide(totalDecimal, 0, RoundingMode.HALF_UP).toPlainString()
+                        val active = selectedCategory == kind
+                        Column(Modifier.weight(1f).widthIn(min = 72.dp).heightIn(min = 48.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .background(if (active) extended.infoBg else Color.Transparent)
+                            .semantics { selected = active }
+                            .clickable { onSelectCategory(kind) }.padding(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(extended.series[index]))
+                                Text(kind.label, style = NumericTextStyles.Meta,
+                                    color = if (active) extended.info else colors.onSurfaceVariant)
                             }
+                            Text("$pct%", style = NumericTextStyles.Amount, modifier = Modifier.padding(start = 11.dp))
                         }
                     }
                 }
             }
-
-            // Right Mini-Card: PnL Breakdown
-            BentoCard(
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                padding = PaddingValues(12.dp),
-                spacing = 8.dp
-            ) {
-                Text("收益构成", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
-                Column(
-                    Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PnlSummaryRow("未实现", totals.unrealized_cny, hidden, signed = true)
-                    PnlSummaryRow("已实现", totals.realized_cny, hidden, signed = true)
-                    PnlSummaryRow("净分红", totals.dividends_cny, hidden, signed = false)
-                }
-            }
         }
+    }
+}
+
+@Composable
+private fun OverviewMetric(label: String, value: String?, hidden: Boolean, signed: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.padding(end = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Meta(label)
+        Text(formatAmount(value, hidden, "CNY", signed = signed), style = NumericTextStyles.Amount,
+            color = if (signed && !hidden) pnlColor(value).takeOrElse { colors.onSurfaceVariant } else colors.onSurface)
     }
 }
 
@@ -508,10 +554,10 @@ private fun PnlSummaryRow(label: String, value: String?, hidden: Boolean, signed
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
+        Text(label, style = NumericTextStyles.Body, color = colors.onSurfaceVariant)
         NumberText(
             text = formatAmount(value, hidden, "CNY", signed = signed),
-            style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+            style = NumericTextStyles.Amount,
             color = ink
         )
     }
@@ -613,9 +659,7 @@ private fun HoldingBentoCard(
             }
         }
 
-        BentoDashedDivider()
 
-        // Bottom Zone: Strict 3-Column Alignment
         val quote = view.valuation
         val middleLabel = if (position.kind == AssetKind.money) "校对状态" else "现价 / 份额"
         val middleValue = when (position.kind) {
@@ -632,46 +676,29 @@ private fun HoldingBentoCard(
         val rightColor = if (hidden) colors.onSurfaceVariant
         else pnlColor(rightRaw).takeOrElse { colors.onSurface }
 
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.Bottom
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Column(Modifier.weight(1.05f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("人民币市值", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                NumberText(
-                    text = formatAmount(values.market_value_cny, hidden, "CNY"),
-                    style = NumericTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.onSurface
-                )
+            Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Meta("人民币市值")
+                Text(formatAmount(values.market_value_cny, hidden, "CNY"),
+                    style = NumericTextStyles.Section.copy(fontSize = 22.sp, lineHeight = 28.sp))
             }
-            Column(
-                Modifier.weight(1.1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(middleLabel, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
-                Text(
-                    text = middleValue,
-                    style = NumericTextStyles.Meta,
-                    color = colors.onSurfaceVariant,
-                    maxLines = if (compact) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-            Column(
-                Modifier.weight(1.05f),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(rightLabel, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, textAlign = TextAlign.End)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Meta(rightLabel)
                 NumberText(
                     text = formatAmount(rightRaw, hidden, if (position.kind == AssetKind.money) position.currency else "CNY", signed = true),
-                    style = NumericTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
-                    color = rightColor
+                    style = NumericTextStyles.Amount, color = rightColor
                 )
             }
+        }
+        BentoDivider()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Meta(middleLabel)
+            Text(middleValue, Modifier.weight(1f), style = NumericTextStyles.Meta,
+                color = colors.onSurfaceVariant, textAlign = TextAlign.End)
         }
 
         if (staleFx != null) {

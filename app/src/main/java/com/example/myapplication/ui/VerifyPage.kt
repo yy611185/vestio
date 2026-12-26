@@ -2,11 +2,9 @@ package com.example.myapplication.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,7 +66,7 @@ internal fun VerifyPage(
                     },
                     onSelect = onSelect,
                     modifier = Modifier.fillMaxWidth(),
-                    scrollable = keys.size > 4
+                    scrollable = keys.size > 4 || keys.any { choices.getValue(it).code.length > 7 }
                 )
             }
         }
@@ -106,19 +104,17 @@ internal fun VerifyPage(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "合并市值 (CNY) · ${position.kind.label} · ${position.kind.costLabel}",
-                            style = NumericTextStyles.Meta,
+                            text = "合并市值（CNY）",
+                            style = NumericTextStyles.Label,
                             color = colors.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = Modifier.weight(1f)
                         )
                         when {
                             active == null -> Badge("已清仓", extended.info, extended.infoBg)
                             rate != null -> {
                                 val sign = amount.unrealized_cny?.toBigDecimalOrNull()?.signum() ?: 0
                                 Badge(
-                                    rate,
+                                    "未实现 $rate",
                                     pnlColor(amount.unrealized_cny).takeOrElse { colors.onSurface },
                                     if (sign > 0) extended.pnlPositiveBg else if (sign < 0) extended.pnlNegativeBg else colors.background
                                 )
@@ -132,15 +128,25 @@ internal fun VerifyPage(
                         color = colors.onSurface
                     )
 
-                    val subLine = buildList {
-                        add("原币市值 ${formatAmount(amount.market_value, hidden, position.currency)}")
-                        if (position.kind != AssetKind.money) {
-                            add("合计 ${formatQuantity(amount.quantity, hidden)}")
-                            mergedAvg?.let { add("均价 ${formatAmount(it, hidden, position.currency, digits = priceDigits(position.kind))}") }
+                    Meta("${position.kind.label} · ${position.kind.costLabel} · ${accounts.size} 个账户")
+                    if (position.currency != "CNY" || position.kind != AssetKind.money) {
+                        BentoDivider()
+                        if (position.currency != "CNY") {
+                            ValueRow("原币市值", formatAmount(amount.market_value, hidden, position.currency))
                         }
-                    }.joinToString(" · ")
-                    Text(subLine, style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
-
+                        if (position.kind != AssetKind.money) {
+                            ValueRow("持有份额", formatQuantity(amount.quantity, hidden))
+                            ValueRow("持仓均价", mergedAvg?.let {
+                                formatAmount(it, hidden, position.currency, digits = priceDigits(position.kind))
+                            } ?: "—")
+                        }
+                    }
+                    if (active != null && primaryQuote != null && primaryQuote.status != "fresh") {
+                        StatusBanner(
+                            if (primaryQuote.value == null) "待估值，尚无可用报价" else "沿用前值 · ${primaryQuote.business_date ?: "日期待更新"}",
+                            warn = true
+                        )
+                    }
                     if (active != null && closed != null) {
                         BentoDivider()
                         Row(
@@ -185,7 +191,7 @@ internal fun VerifyPage(
                     VerifyKpiCard(
                         label = "累计净分红",
                         value = formatAmount(amount.dividends_cny, hidden, "CNY"),
-                        valueColor = if (hidden) colors.onSurface else if ((amount.dividends_cny?.toBigDecimalOrNull()?.signum() ?: 0) > 0) extended.pnlPositive else colors.onSurface,
+                        valueColor = colors.onSurface,
                         sub = if (position.currency != "CNY") formatAmount(amount.dividends, hidden, position.currency) else "税后净额",
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
@@ -194,8 +200,11 @@ internal fun VerifyPage(
                         value = if (position.kind == AssetKind.money) (primaryQuote?.business_date ?: "待校对")
                         else formatAmount(primaryQuote?.value, hidden, position.currency, digits = priceDigits(position.kind)),
                         valueColor = colors.onSurface,
-                        sub = listOfNotNull(primaryQuote?.session, primaryQuote?.source?.let { if (it == "manual") "平台手填" else it })
-                            .joinToString(" · ").ifBlank { primaryQuote?.business_date ?: "等待行情" },
+                        sub = listOfNotNull(
+                            primaryQuote?.business_date?.takeUnless { position.kind == AssetKind.money },
+                            primaryQuote?.session,
+                            primaryQuote?.source?.let { if (it == "manual") "平台手填" else it }
+                        ).joinToString(" · ").ifBlank { "等待行情" },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
@@ -218,7 +227,7 @@ internal fun VerifyPage(
         // 4. Cross-Account Breakdown & Collapsible Cost Lots
         item {
             Text(
-                "跨账户持仓与成本批次 (${accounts.size})",
+                "账户持仓与成本批次 · ${accounts.size} 个账户",
                 style = NumericTextStyles.Label,
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
@@ -242,7 +251,7 @@ internal fun VerifyPage(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            account.account_name,
+                            accountLabel(account.platform, account.account_name),
                             style = NumericTextStyles.Amount,
                             color = colors.onSurface,
                             maxLines = 1,
@@ -261,65 +270,29 @@ internal fun VerifyPage(
                     }
                 }
 
-                // 3-Column Summary Row matching Swiss Bento grid
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("人民币市值", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                        NumberText(
-                            formatAmount(amount.market_value_cny, hidden, "CNY"),
-                            NumericTextStyles.Amount,
-                            colors.onSurface
-                        )
-                    }
-                    Column(
-                        Modifier.weight(1.1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            if (position.kind == AssetKind.money) "累计收益" else "份额 / 均价",
-                            style = NumericTextStyles.Micro,
-                            color = colors.onSurfaceVariant
-                        )
-                        Text(
-                            text = if (position.kind == AssetKind.money) formatAmount(account.money_income, hidden, currency, signed = true)
-                            else "${formatQuantity(amount.quantity, hidden)} · ${
-                                account.average_cost?.let { formatAmount(it, hidden, currency, digits = priceDigits(position.kind)) } ?: "—"
-                            }",
-                            style = NumericTextStyles.Meta,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Column(
-                        Modifier.weight(1f),
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text("未实现盈亏", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                        NumberText(
-                            formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true),
-                            NumericTextStyles.Amount,
-                            if (hidden) colors.onSurfaceVariant else pnlColor(amount.unrealized_cny).takeOrElse { colors.onSurface }
-                        )
-                    }
+                ValueRow("人民币市值", formatAmount(amount.market_value_cny, hidden, "CNY"))
+                if (position.kind == AssetKind.money) {
+                    ValueRow("累计收益", formatAmount(account.money_income, hidden, currency, signed = true))
+                } else {
+                    ValueRow("持有份额", formatQuantity(amount.quantity, hidden))
+                    ValueRow("持仓均价", account.average_cost?.let {
+                        formatAmount(it, hidden, currency, digits = priceDigits(position.kind))
+                    } ?: "—")
                 }
-
                 BentoDashedDivider()
-
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Meta("已实现 ${formatAmount(amount.realized_cny, hidden, "CNY", signed = true)}")
-                    Meta("净分红 ${formatAmount(amount.dividends_cny, hidden, "CNY")}")
-                    Meta("总盈亏 ${formatAmount(amount.total_pnl_cny, hidden, "CNY", signed = true)}")
-                }
+                ValueRow(
+                    "未实现盈亏", formatAmount(amount.unrealized_cny, hidden, "CNY", signed = true),
+                    if (hidden) colors.onSurfaceVariant else pnlColor(amount.unrealized_cny)
+                )
+                ValueRow(
+                    "已实现盈亏", formatAmount(amount.realized_cny, hidden, "CNY", signed = true),
+                    if (hidden) colors.onSurfaceVariant else pnlColor(amount.realized_cny)
+                )
+                ValueRow("累计净分红", formatAmount(amount.dividends_cny, hidden, "CNY"))
+                ValueRow(
+                    "总盈亏", formatAmount(amount.total_pnl_cny, hidden, "CNY", signed = true),
+                    if (hidden) colors.onSurfaceVariant else pnlColor(amount.total_pnl_cny)
+                )
 
                 if (position.kind == AssetKind.money) {
                     account.public_yield?.let { yield ->
@@ -407,7 +380,8 @@ internal fun VerifyPage(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (active.accounts.size > 1) account.account_name else "估值核验明细",
+                            text = if (active.accounts.size > 1) account.account_name else "估值明细",
+                            modifier = Modifier.weight(1f),
                             style = NumericTextStyles.Amount,
                             color = colors.onSurface
                         )
@@ -444,8 +418,6 @@ internal fun VerifyPage(
                         BentoDivider()
                         ProvenanceRow("汇率业务日 / 获取", "${account.fx.business_date ?: "待获取"} · ${account.fx.fetched_at?.let(::displayTimestamp) ?: "待获取"}")
                     }
-                    BentoDivider()
-                    ProvenanceRow("每日快照状态", if (account.snapshot_ready) "已落库" else "今日待记录")
                     if (quote.status != "fresh") {
                         StatusBanner(
                             if (quote.value == null) "待估值 · 正在等待下次行情或净值拉取" else "沿用历史有效值 · ${quote.business_date.orEmpty()}",
@@ -459,7 +431,7 @@ internal fun VerifyPage(
         // 6. Full Investment History (Decision 3: Retained in Swiss Bento style)
         item {
             Text(
-                "投资历史 · ${history.size} 笔",
+                "交易历史 · ${history.size} 笔",
                 style = NumericTextStyles.Label,
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
@@ -482,16 +454,16 @@ internal fun VerifyPage(
                     }
                     val ledgerSuffix = if (showLedgerName) " · ${ledgerNames[account.ledger_id] ?: "账本"}" else ""
                     Text(
-                        "${account.platform} / ${account.account_name}$ledgerSuffix",
+                        accountLabel(account.platform, account.account_name) + ledgerSuffix,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
                         style = NumericTextStyles.Meta,
                         color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        textAlign = TextAlign.End
                     )
                 }
                 BentoDivider()
                 trade.historyFields(hidden).forEach { (label, value) -> ValueRow(label, value) }
-                if (!hidden && trade.input.note.isNotBlank()) Meta("备注：${trade.input.note}")
+                if (trade.input.note.isNotBlank()) TradeNote(trade, hidden)
                 if (context.permits(LedgerAction.Record)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         LedgerTextButton(onClick = {
@@ -531,7 +503,7 @@ private fun VerifyKpiCard(
     ) {
         Text(label, style = NumericTextStyles.Meta, color = colors.onSurfaceVariant, maxLines = 1)
         NumberText(value, NumericTextStyles.Section, valueColor)
-        Text(sub, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(sub, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
     }
 }
 
@@ -546,6 +518,7 @@ private fun ProvenanceRow(label: String, value: String) {
         Spacer(Modifier.width(12.dp))
         Text(
             value,
+            modifier = Modifier.weight(1f),
             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.End

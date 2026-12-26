@@ -1,0 +1,69 @@
+.detail-switch > label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 400px);
+  white-space: nowrap;
+}
+.detail-switch .select-trigger { flex: 1; }
+.product-summary .product-heading { flex-wrap: nowrap; }
+.product-heading .primary { flex-shrink: 0; }
+.product-heading .monogram { width: 40px; height: 40px; border-radius: 12px; }
+.product-value {
+  display: grid;
+  gap: 6px;
+  padding-block: 16px;
+  border-block: 1px solid var(--divider);
+  font-variant-numeric: tabular-nums;
+}
+.product-value .split { gap: 4px 12px; font-size: 13px; color: var(--secondary); }
+.product-value .split > span:last-child { color: var(--muted); }
+.product-value .insight-amount { font-weight: 520; }
+.product-value .insight-facts { font-size: 13px; }
+.product-value .insight-facts:empty { display: none; }
+.product-detail .position-sum .metrics dd { min-width: 0; font-variant-numeric: tabular-nums; }
+.product-detail .position-sum .metrics > div:first-child dd { font-size: 18px; font-weight: 600; }
+.product-detail .position-account .collapsible-summary {
+  width: 100%;
+  min-height: 42px;
+  justify-content: space-between;
+  border-top: 1px solid var(--divider);
+  border-radius: 0;
+  text-align: left;
+}
+.position-account .collapsible-summary .chevron { order: 1; }
+.position-account .account-market { align-items: end; }
+.account-market .account-value { margin-block: 4px; font-variant-numeric: tabular-nums; }
+.position-account .table-wrap:focus-visible { outline-offset: -2px; }
+.position-account .lot-strip { border-radius: 8px; }
+.position-account .lot-strip li { border-top-width: 2px; }
+.position-account .table-wrap { scrollbar-width: thin; overscroll-behavior-inline: contain; }
+.product-detail .history article > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.product-detail .history article > div > small { margin-inline-start: auto; }
+@media (max-width: 900px) {
+  .product-detail .position-sum .metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .product-detail .position-sum .metrics > div {
+    display: grid;
+    gap: 3px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+  }
+  .product-detail .position-sum .metrics dt { font-size: 12px; color: var(--muted); }
+  .product-detail .position-sum .metrics dd,
+  .product-detail .position-sum .metrics > div:first-child dd { font-size: 16px; text-align: left; }
+}
+@media (max-width: 767px) {
+  .product-value { padding-block: 12px; }
+  .product-heading .primary { height: 40px; padding-inline: 10px; }
+  .product-heading .asset-id { gap: 8px; }
+  .product-heading .monogram { width: 32px; height: 32px; border-radius: 9px; }
+  .product-heading .muted { font-size: 12px; }
+  .product-detail .history article > div > small { flex-basis: 100%; }
+  .product-detail .position-account .link { min-height: 40px; }
+  .position-account .account-value { font-size: 26px; }
+}

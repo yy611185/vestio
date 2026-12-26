@@ -5,7 +5,6 @@ package com.example.myapplication.ui
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -16,11 +15,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -130,6 +129,15 @@ internal fun TradeEditor(
     }
 
     val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
+    var pickingDate by rememberSaveable(requestId) { mutableStateOf(false) }
+    if (pickingDate) {
+        BusinessDatePicker(date, repository.today, onDismiss = { pickingDate = false }) {
+            date = it
+            error = null
+            pickingDate = false
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -146,18 +154,29 @@ internal fun TradeEditor(
                 )
             }
 
-            // 1. Transaction Type Selector Strip
             if (allowedKinds.size > 1) {
-                Chips(allowedKinds, effectiveKind, { it.label }, {
-                    kind = it
-                    error = null
-                })
+                BentoSegmentedBar(
+                    options = allowedKinds,
+                    selected = effectiveKind,
+                    label = { it.label },
+                    onSelect = {
+                        focus.clearFocus()
+                        kind = it
+                        error = null
+                    },
+                    scrollable = allowedKinds.size > 4,
+                    highContrast = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
-            // 2. Bento Form Card 1 — Account, Asset & Date
-            BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
-                DropdownField("投资账户", accounts, selectedAccount, { "${it.platform} · ${it.name}" }, { accountId = it.id })
+            BentoCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("标的与账户")
+                    product?.let { Meta("${it.kind.label} · ${it.currency}") }
+                }
                 DropdownField("标的", products, product, { "${it.code} · ${it.name}" }, {
+                    error = null
                     productId = it.id
                     if (!it.supports(kind)) {
                         kind = TradeKind.entries.first { k -> it.supports(k) }
@@ -168,15 +187,33 @@ internal fun TradeEditor(
                         }
                     }
                 })
-                InputField("业务日期（YYYY-MM-DD）", date, { date = it })
+                DropdownField("投资账户", accounts, selectedAccount, { accountLabel(it.platform, it.name) }, {
+                    accountId = it.id
+                    error = null
+                })
+                InputField("业务日期", date, { date = it; error = null }, imeAction = ImeAction.Next,
+                    trailingIcon = {
+                        TextButton(onClick = { focus.clearFocus(); pickingDate = true }) {
+                            Text("选日期", style = NumericTextStyles.Label)
+                        }
+                    }
+                )
+                if (initialAccount != null && selectedAccount == null) {
+                    Meta("原账户已归档或不可用。请恢复原账户或明确选择其他账户。", colors.error)
+                } else if (accounts.isEmpty() || candidates.isEmpty()) {
+                    Meta("请先在新增或设置中添加投资账户并登记标的。")
+                }
             }
 
-            // 3. Bento Form Card 2 — Precision Numeric Inputs
             BentoCard(
                 modifier = Modifier.animateContentSize(VestioMotion.reveal()),
                 padding = PaddingValues(16.dp),
                 spacing = 10.dp
             ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("${effectiveKind.label}明细")
+                    if (Field.Fee in visible || Field.Tax in visible) Meta("费用选填，默认为 0")
+                }
                 if (effectiveKind == TradeKind.sell && original == null && current != null) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -188,7 +225,7 @@ internal fun TradeEditor(
                             "全部卖出",
                             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.SemiBold),
                             color = LocalLedgerColors.current.info,
-                            modifier = Modifier.tapTarget { fields[Field.Shares] = current.metrics.quantity }
+                            modifier = Modifier.tapTarget { fields[Field.Shares] = current.metrics.quantity; error = null }
                         )
                     }
                 }
@@ -214,46 +251,41 @@ internal fun TradeEditor(
                     )
                 }
 
-                // Pair Price + Fee side-by-side when both appear (matches _7/code.html)
-                if (Field.Shares in visible && Field.Price in visible && Field.Fee in visible) {
-                    InputField(Field.Shares.label, fields[Field.Shares].orEmpty(), { fields[Field.Shares] = it }, KeyboardType.Decimal, hidden)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.weight(1f)) {
-                            InputField(
-                                "单价 (${currency ?: "原币"})",
-                                fields[Field.Price].orEmpty(),
-                                { fields[Field.Price] = it },
-                                KeyboardType.Decimal,
-                                hidden
-                            )
-                        }
-                        Box(Modifier.weight(1f)) {
-                            InputField(
-                                "费用 (${currency ?: "原币"})",
-                                fields[Field.Fee].orEmpty(),
-                                { fields[Field.Fee] = it },
-                                KeyboardType.Decimal,
-                                hidden
-                            )
-                        }
+                @Composable
+                fun amountField(id: Field) {
+                    val unit = currency ?: "原币"
+                    val label = when (id) {
+                        Field.Price -> if (effectiveKind == TradeKind.opening) "持仓均价" else "成交单价"
+                        Field.Shares -> if (product?.kind in listOf(AssetKind.us_stock, AssetKind.hk_stock)) "数量（股）" else id.label
+                        else -> id.label.replace("原币", unit)
                     }
-                } else {
-                    visible.forEach { field ->
-                        key(field) {
-                            InputField(
-                                field.label,
-                                fields[field].orEmpty(),
-                                { fields[field] = it },
-                                keyboard = if (field == Field.Income) KeyboardType.Text else KeyboardType.Decimal,
-                                obscure = hidden
-                            )
+                    InputField(
+                        if (id == Field.Price) "$label（$unit）" else label,
+                        fields[id].orEmpty(),
+                        { fields[id] = it; error = null },
+                        keyboard = if (id == Field.Income) KeyboardType.Text else KeyboardType.Decimal,
+                        obscure = hidden,
+                        imeAction = ImeAction.Next
+                    )
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val paired = Field.Price in visible && Field.Fee in visible && maxWidth >= 288.dp * LocalDensity.current.fontScale
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        visible.forEach { id ->
+                            key(id) {
+                                if (paired && id == Field.Price) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Box(Modifier.weight(1f)) { amountField(Field.Price) }
+                                        Box(Modifier.weight(1f)) { amountField(Field.Fee) }
+                                    }
+                                } else if (!paired || id != Field.Fee) amountField(id)
+                            }
                         }
                     }
                 }
-                InputField("备注（选填）", note, { note = it }, obscure = hidden)
+                InputField("备注（选填）", note, { note = it; error = null }, obscure = hidden, imeAction = ImeAction.Done)
             }
 
-            // 4. Bento Form Card 3 — Live Conversion Preview
             TradePreviewBentoCard(
                 input = input,
                 product = product,
@@ -261,14 +293,6 @@ internal fun TradeEditor(
                 fx = fx,
                 hidden = hidden
             )
-
-            FormFeedback(error, operation.busy)
-
-            if (initialAccount != null && selectedAccount == null) {
-                Meta("原账户已归档或不可用。请恢复原账户或明确选择其他账户。", MaterialTheme.colorScheme.error)
-            } else if (accounts.isEmpty() || candidates.isEmpty()) {
-                Meta("请先在新增或设置中添加投资账户并登记标的。")
-            }
 
             if (request.trade != null) {
                 BentoOutlinedButton(
@@ -292,11 +316,16 @@ internal fun TradeEditor(
                 .imePadding()
         ) {
             HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                if (error != null) {
+                    StatusBanner(error.orEmpty(), warn = true, onDismiss = { error = null })
+                    Spacer(Modifier.height(8.dp))
+                }
                 PrimaryButton(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !operation.busy && selectedAccount != null && candidates.isNotEmpty(),
                     onClick = {
+                        focus.clearFocus()
                         error = input.validationError(repository.today)
                         if (error == null) operation.run(
                             { repository.save(context, input, request.trade?.id, request.trade?.recorded_at, requestId) },
@@ -306,7 +335,7 @@ internal fun TradeEditor(
                     }
                 ) {
                     Text(
-                        if (request.trade == null) "保存${effectiveKind.label}记录" else "保存更正",
+                        if (operation.busy) "处理中…" else if (request.trade == null) "保存${effectiveKind.label}记录" else "保存更正",
                         style = NumericTextStyles.Amount
                     )
                 }
@@ -336,6 +365,36 @@ internal fun TradeEditor(
             }
         )
     }
+}
+
+@Composable
+private fun BusinessDatePicker(date: String, today: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    // Material 日期选择器使用 UTC 零点，避免本地时区导致日期偏移。
+    val format = remember {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+    }
+    val last = remember(today) { format.parse(today)!!.time }
+    val allowed = remember(last) {
+        object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= last
+        }
+    }
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = if (validBusinessDate(date) && date <= today) format.parse(date)!!.time else last,
+        yearRange = 1900..today.take(4).toInt(),
+        selectableDates = allowed
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(enabled = state.selectedDateMillis != null, onClick = {
+                state.selectedDateMillis?.let { onPick(format.format(java.util.Date(it))) }
+            }) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    ) { DatePicker(state = state, title = null) }
 }
 
 @Composable
@@ -371,7 +430,7 @@ private fun TradePreviewBentoCard(
             .animateContentSize(VestioMotion.reveal())
             .clip(MaterialTheme.shapes.large)
             .background(colors.surface)
-            .border(1.dp, colors.onSurface.copy(alpha = 0.22f), MaterialTheme.shapes.large)
+            .border(1.dp, colors.outlineVariant, MaterialTheme.shapes.large)
     ) {
         Row(
             Modifier
@@ -381,7 +440,7 @@ private fun TradePreviewBentoCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("实时折算预览", style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
+            SectionTitle("录入预览")
             if (product != null && product.currency != "CNY") {
                 Meta("参考汇率 ${formatAmount(fx, hidden, digits = 4)}")
             }
@@ -434,7 +493,8 @@ internal fun ledgerFieldColors() = OutlinedTextFieldDefaults.colors(
 @Composable
 internal fun InputField(
     label: String, value: String, onValue: (String) -> Unit,
-    keyboard: KeyboardType = KeyboardType.Text, obscure: Boolean = false
+    keyboard: KeyboardType = KeyboardType.Text, obscure: Boolean = false,
+    imeAction: ImeAction = ImeAction.Default, trailingIcon: (@Composable () -> Unit)? = null
 ) {
     OutlinedTextField(
         value = value,
@@ -443,7 +503,8 @@ internal fun InputField(
         label = { Text(label, style = NumericTextStyles.Meta) },
         singleLine = true,
         textStyle = NumericTextStyles.Body,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        trailingIcon = trailingIcon,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = imeAction),
         visualTransformation = if (obscure) androidx.compose.ui.text.input.PasswordVisualTransformation() else VisualTransformation.None,
         colors = ledgerFieldColors(),
         shape = MaterialTheme.shapes.small

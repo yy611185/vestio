@@ -1,5 +1,8 @@
 package com.example.myapplication.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -10,6 +13,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,12 +22,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.ui.theme.LocalLedgerColors
 import com.example.myapplication.ui.theme.NumericTextStyles
 
 internal enum class Page(val label: String, val icon: VestioIcon) {
-    Assets("资产", VestioIcon.Overview),
-    Analysis("分析", VestioIcon.Analysis),
-    Activity("账务", VestioIcon.History),
+    Assets("总览", VestioIcon.Overview),
+    Analysis("收益", VestioIcon.Analysis),
+    Activity("财务", VestioIcon.History),
     Settings("设置", VestioIcon.Settings)
 }
 
@@ -42,7 +47,9 @@ internal fun VestioBottomBar(
     onAdd: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val extended = LocalLedgerColors.current
     val slots = bottomNavSlots(Page.entries, canRecord)
+    val thumb = remember(canRecord) { SelectionThumb() }
     Column(
         Modifier
             .fillMaxWidth()
@@ -54,12 +61,15 @@ internal fun VestioBottomBar(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .height(BottomBarHeight)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 8.dp)
+                .then(thumb.background(extended.infoBg, radius = 12.dp, maxWidth = 58.dp, inset = 6.dp)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             slots.forEach { target ->
                 if (target == null) {
                     val source = remember { MutableInteractionSource() }
+                    val pressed by source.collectIsPressedAsState()
+                    val turn = animateFloatAsState(if (pressed) 45f else 0f, VestioMotion.switch(), label = "Add action")
                     Box(
                         Modifier
                             .weight(1f)
@@ -68,9 +78,9 @@ internal fun VestioBottomBar(
                     ) {
                         Box(
                             Modifier
-                                .size(42.dp)
-                                .graphicsLayer { alpha = if (ready) 1f else 0.42f }
-                                .pressFeedback(source)
+                                .size(48.dp)
+                                .graphicsLayer { alpha = if (ready && !busy) 1f else 0.42f }
+                                .pressFeedback(source, pressedScale = .93f)
                                 .clip(CircleShape)
                                 .background(colors.primary)
                                 .clickable(
@@ -84,6 +94,7 @@ internal fun VestioBottomBar(
                         ) {
                             AppIcon(
                                 icon = VestioIcon.Plus,
+                                modifier = Modifier.graphicsLayer { rotationZ = turn.value },
                                 tier = IconTier.Lg,
                                 tint = colors.onPrimary,
                                 contentDescription = "新增记录"
@@ -92,11 +103,15 @@ internal fun VestioBottomBar(
                     }
                 } else {
                     val active = target == page
-                    val tint = if (active) colors.onSurface else colors.onSurfaceVariant
+                    val tint by animateColorAsState(
+                        if (active) extended.info else colors.onSurfaceVariant,
+                        VestioMotion.switch(), label = "Navigation tint"
+                    )
                     Column(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .then(thumb.anchor(active))
                             .clip(MaterialTheme.shapes.small)
                             .selectable(
                                 selected = active,

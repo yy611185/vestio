@@ -124,6 +124,7 @@ internal fun VestioTopBar(
                     }
                 }
             } else {
+                BrandMark(compact = true)
                 Column(
                     Modifier
                         .weight(1f)

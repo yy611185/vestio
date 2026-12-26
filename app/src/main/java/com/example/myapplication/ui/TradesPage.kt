@@ -8,12 +8,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.myapplication.data.*
 import com.example.myapplication.ui.theme.*
 
@@ -55,6 +56,13 @@ internal fun TradesPage(
     var productId by rememberSaveable { mutableStateOf<Int?>(null) }
     var showMoreTypes by rememberSaveable { mutableStateOf(false) }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
+    var showProductSheet by rememberSaveable { mutableStateOf(false) }
+
+    fun resetFilters() {
+        filter = TradeFilter.All
+        accountId = null
+        productId = null
+    }
 
     val visible = remember(trades, productId, filter, accountId) {
         trades.filter {
@@ -63,8 +71,9 @@ internal fun TradesPage(
                 (accountId == null || it.input.account_id == accountId)
         }
     }
-    val accountNames = remember(accounts) { accounts.associate { it.id to it.name } }
-    val accountPlatforms = remember(accounts) { accounts.associate { it.id to it.platform } }
+    val accountLabels = remember(accounts) {
+        accounts.associate { it.id to accountLabel(it.platform, it.name) }
+    }
     val productNames = remember(products) { products.associateBy { it.id } }
     val colors = MaterialTheme.colorScheme
     val extended = LocalLedgerColors.current
@@ -95,7 +104,7 @@ internal fun TradesPage(
                                 color = colors.onSurface
                             )
                             Text(
-                                "‹ 返回全部交易",
+                                "返回交易历史",
                                 style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                 color = colors.onSurfaceVariant,
                                 modifier = Modifier.tapTarget { showClosed = false }
@@ -141,7 +150,7 @@ internal fun TradesPage(
                                     }
                                 )
                                 Text(
-                                    "核对标的",
+                                    "查看详情",
                                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                     color = colors.onSurface,
                                     modifier = Modifier.tapTarget { onInspect(p.product_id) }
@@ -170,75 +179,61 @@ internal fun TradesPage(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ActivitySwitch(false, onFunds)
                         if (trades.isNotEmpty()) {
-                            // 5-slot segmented type bar ("全部 / 买入 / 卖出 / 分红 / 更多 ▾") + Right "账户 ▾"
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val extraActive = filter in ExtraTradeFilters
-                                val selectedSlot: TradeFilter? = if (extraActive) null else filter
-                                val slots: List<TradeFilter?> = PrimaryTradeTabs + listOf(null)
                                 BentoSegmentedBar(
-                                    options = slots,
-                                    selected = selectedSlot,
-                                    label = { slot ->
-                                        if (slot == null) {
-                                            if (extraActive) "${filter.shortLabel}▾" else "更多▾"
-                                        } else slot.shortLabel
-                                    },
-                                    onSelect = { slot ->
-                                        if (slot == null) showMoreTypes = true
-                                        else filter = slot
-                                    },
+                                    options = PrimaryTradeTabs,
+                                    selected = filter,
+                                    label = { it.shortLabel },
+                                    onSelect = { filter = it },
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (accounts.size > 1) {
-                                    BentoDropdownButton(
-                                        text = accountId?.let { accountNames[it]?.take(4) } ?: "账户",
-                                        active = accountId != null,
-                                        onClick = { showAccountSheet = true }
-                                    )
-                                }
+                                BentoDropdownButton(
+                                    text = if (extraActive) filter.label else "更多类型",
+                                    active = extraActive,
+                                    onClick = { showMoreTypes = true }
+                                )
                             }
-
-                            if (productId != null) {
-                                val productLabel = productNames[productId]?.let { "${it.name} (${it.code})" } ?: "标的 #$productId"
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.small)
-                                        .background(colors.surface)
-                                        .border(1.dp, colors.outlineVariant, MaterialTheme.shapes.small)
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("已按标的筛选：$productLabel", style = NumericTextStyles.Meta, color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        "清除",
-                                        style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.SemiBold),
-                                        color = extended.info,
-                                        modifier = Modifier.tapTarget { productId = null }
-                                    )
-                                }
-                            }
-
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("共 ${visible.size} 笔流水", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
-                                    if (hasFilter) {
-                                        Text(
-                                            "重置筛选",
-                                            style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
-                                            color = extended.info,
-                                            modifier = Modifier.tapTarget { filter = TradeFilter.All; accountId = null; productId = null }
-                                        )
-                                    }
+                                BentoDropdownButton(
+                                    text = productNames[productId]?.name ?: "全部标的",
+                                    active = productId != null,
+                                    onClick = { showProductSheet = true },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                BentoDropdownButton(
+                                    text = accountLabels[accountId] ?: "全部账户",
+                                    active = accountId != null,
+                                    onClick = { showAccountSheet = true },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    if (hasFilter) "筛选结果共 ${visible.size} 笔" else "共 ${visible.size} 笔交易 · 最新在前",
+                                    style = NumericTextStyles.Meta,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (hasFilter && visible.isNotEmpty()) {
+                                    Text(
+                                        "重置筛选",
+                                        style = NumericTextStyles.Label,
+                                        color = extended.info,
+                                        modifier = Modifier.tapTarget { resetFilters() }
+                                    )
                                 }
                                 if (closed.isNotEmpty()) {
                                     Text(
@@ -262,7 +257,7 @@ internal fun TradesPage(
                                 color = colors.onSurface
                             )
                             if (hasFilter) {
-                                BentoOutlinedButton(onClick = { filter = TradeFilter.All; accountId = null; productId = null }) {
+                                BentoOutlinedButton(onClick = ::resetFilters, modifier = Modifier.fillMaxWidth(), minHeight = 44.dp) {
                                     Text("重置筛选", style = NumericTextStyles.Label)
                                 }
                             } else if (context.permits(LedgerAction.Record)) {
@@ -287,7 +282,7 @@ internal fun TradesPage(
                         TransactionBentoCard(
                             trade = trade,
                             product = productNames[trade.input.product_id],
-                            accountLabel = accountPlatforms[trade.input.account_id] ?: accountNames[trade.input.account_id].orEmpty(),
+                            accountLabel = accountLabels[trade.input.account_id] ?: "账户 #${trade.input.account_id}",
                             context = context,
                             hidden = hidden,
                             onInspect = { onInspect(trade.input.product_id) },
@@ -300,76 +295,65 @@ internal fun TradesPage(
     }
 
     if (showMoreTypes) {
-        BentoSheet(onDismissRequest = { showMoreTypes = false }) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("更多交易类型", style = NumericTextStyles.Section, color = colors.onSurface)
-                Spacer(Modifier.height(4.dp))
-                ExtraTradeFilters.forEachIndexed { idx, opt ->
-                    val selected = filter == opt
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(if (selected) colors.background else Color.Transparent)
-                            .clickable {
-                                filter = opt
-                                showMoreTypes = false
-                            }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(opt.label, style = NumericTextStyles.Amount, color = colors.onSurface)
-                        RadioButton(selected = selected, onClick = null)
-                    }
-                    if (idx < ExtraTradeFilters.lastIndex) BentoDivider()
-                }
-            }
-        }
+        TradeFilterSheet(
+            title = "更多交易类型",
+            options = ExtraTradeFilters,
+            selected = filter,
+            label = { it.label },
+            onDismiss = { showMoreTypes = false },
+            onSelect = { filter = it; showMoreTypes = false }
+        )
     }
-
     if (showAccountSheet) {
-        BentoSheet(onDismissRequest = { showAccountSheet = false }) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("按投资账户筛选", style = NumericTextStyles.Section, color = colors.onSurface)
-                Spacer(Modifier.height(4.dp))
-                val choices = listOf<Account?>(null) + accounts
-                choices.forEachIndexed { idx, acc ->
-                    val selected = acc?.id == accountId
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(if (selected) colors.background else Color.Transparent)
-                            .clickable {
-                                accountId = acc?.id
-                                showAccountSheet = false
-                            }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(acc?.name ?: "全部账户", style = NumericTextStyles.Amount, color = colors.onSurface)
-                            acc?.let { Meta(it.platform) }
-                        }
-                        RadioButton(selected = selected, onClick = null)
+        TradeFilterSheet(
+            title = "按投资账户筛选",
+            options = listOf(null) + accounts,
+            selected = accounts.firstOrNull { it.id == accountId },
+            label = { it?.let { account -> accountLabel(account.platform, account.name) } ?: "全部账户" },
+            onDismiss = { showAccountSheet = false },
+            onSelect = { accountId = it?.id; showAccountSheet = false }
+        )
+    }
+    if (showProductSheet) {
+        TradeFilterSheet(
+            title = "按标的筛选",
+            options = listOf(null) + products,
+            selected = productNames[productId],
+            label = { it?.name ?: "全部标的" },
+            subtitle = { it?.let { p -> "${p.code} · ${p.kind.label}" } },
+            onDismiss = { showProductSheet = false },
+            onSelect = { productId = it?.id; showProductSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun <T> TradeFilterSheet(
+    title: String, options: List<T>, selected: T, label: (T) -> String,
+    subtitle: (T) -> String? = { null }, onDismiss: () -> Unit, onSelect: (T) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    BentoSheet(onDismissRequest = onDismiss) {
+        Text(title, style = NumericTextStyles.Section, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().selectableGroup().navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)
+        ) {
+            items(options) { option ->
+                val active = selected == option
+                Row(
+                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                        .background(if (active) colors.background else Color.Transparent)
+                        .selectable(selected = active, role = Role.RadioButton) { onSelect(option) }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(label(option), style = NumericTextStyles.Amount, color = colors.onSurface)
+                        subtitle(option)?.let { Meta(it) }
                     }
-                    if (idx < choices.lastIndex) BentoDivider()
+                    RadioButton(selected = active, onClick = null)
                 }
             }
         }
@@ -391,10 +375,9 @@ private fun TransactionBentoCard(
     val extended = LocalLedgerColors.current
     val note = input.note.trim()
     val longNote = note.length > 36
-    var expanded by rememberSaveable(trade.id, note) { mutableStateOf(false) }
 
     val (badgeInk, badgeBg) = tradeKindColors(input.kind, extended)
-    val headlineRight: Pair<String, Color> = when (input.kind) {
+    val headline: Pair<String, Color> = when (input.kind) {
         TradeKind.sell -> "已实现 ${formatAmount(trade.realized_cny, hidden, "CNY", signed = true)}" to
             if (hidden) colors.onSurfaceVariant else pnlColor(trade.realized_cny).takeOrElse { colors.onSurface }
         TradeKind.split -> "${formatQuantity(input.ratio ?: "0", hidden)}×" to colors.onSurface
@@ -407,10 +390,10 @@ private fun TransactionBentoCard(
     val col1: Pair<String, String>
     val col2: Pair<String, String>
     val col3: Pair<String, String>
-    val shortDate = input.date.takeLast(5)
+    val shortDate = input.date
     val fxSuffix = if (trade.currency == "CNY") shortDate
     else "$shortDate · ${formatAmount(trade.fx_rate, hidden, digits = 4)}" +
-        if (trade.business_fx.status == "stale_fallback") " 沿" else ""
+        if (trade.business_fx.status == "stale_fallback") "（沿用）" else ""
 
     when (input.kind) {
         TradeKind.money_update -> {
@@ -452,116 +435,115 @@ private fun TransactionBentoCard(
         padding = PaddingValues(16.dp),
         spacing = 10.dp
     ) {
-        // Top Row
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Badge(input.kind.label, badgeInk, badgeBg)
             Text(
-                text = product?.let { "${it.name} ${it.code}" } ?: "标的 #${input.product_id}",
-                style = NumericTextStyles.Amount,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            if (accountLabel.isNotBlank()) {
-                Text(
-                    accountLabel,
-                    style = NumericTextStyles.Micro,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            NumberText(
-                text = headlineRight.first,
-                style = NumericTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
-                color = headlineRight.second
+                headline.first,
+                style = NumericTextStyles.Section.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                color = headline.second,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.End
             )
         }
-
-        BentoDivider()
-
-        // Strict 3-Column Bottom Row
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(col1.first, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, maxLines = 1)
-                Text(col1.second, style = NumericTextStyles.Meta, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Column(Modifier.weight(1.15f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(col2.first, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, maxLines = 1)
-                Text(
-                    col2.second,
-                    style = NumericTextStyles.Meta,
-                    color = if (input.kind == TradeKind.money_update && !hidden) pnlColor(input.income).takeOrElse { colors.onSurface } else colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-            Column(Modifier.weight(0.95f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(col3.first, style = NumericTextStyles.Micro, color = colors.onSurfaceVariant, maxLines = 1)
-                Text(col3.second, style = NumericTextStyles.Meta, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
-            }
-        }
-
-        // Footer: Note + Inline Actions
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (note.isNotEmpty()) {
-                Row(
-                    Modifier.weight(1f).padding(end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = formatTradeNote(note, hidden),
-                        style = NumericTextStyles.Micro,
-                        color = colors.onSurfaceVariant,
-                        maxLines = if (!hidden && longNote && !expanded) 1 else if (hidden) 1 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (!hidden && longNote) {
-                        Text(
-                            if (expanded) "收起" else "展开",
-                            style = NumericTextStyles.Micro.copy(fontWeight = FontWeight.Medium),
-                            color = extended.info,
-                            modifier = Modifier.tapTarget { expanded = !expanded }
-                        )
-                    }
-                }
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            product?.let { AssetMonogram(it.kind, size = 32.dp) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "核对标的",
-                    style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
-                    color = colors.onSurface,
-                    modifier = Modifier.tapTarget(onClick = onInspect)
+                    text = product?.name ?: "标的 #${input.product_id}",
+                    style = NumericTextStyles.Amount,
+                    color = colors.onSurface
                 )
-                if (context.permits(LedgerAction.Correct)) {
-                    Text(
-                        "更正",
-                        style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
-                        color = colors.onSurface,
-                        modifier = Modifier.tapTarget(onClick = onEdit)
-                    )
-                }
+                val metadata = listOfNotNull(product?.code, accountLabel).filter { it.isNotBlank() }
+                if (metadata.isNotEmpty()) Meta(metadata.joinToString(" · "))
             }
         }
+        BentoDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            TradeMetric(col1)
+            val incomeColor = if (input.kind == TradeKind.money_update && !hidden) {
+                pnlColor(input.income).takeOrElse { colors.onSurface }
+            } else colors.onSurface
+            TradeMetric(col2, incomeColor)
+            TradeMetric(col3)
+        }
+
+        if (note.isNotEmpty()) TradeNote(trade, hidden)
+        BentoDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "查看详情",
+                style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                color = colors.onSurface,
+                modifier = Modifier.tapTarget(onClick = onInspect)
+            )
+            if (context.permits(LedgerAction.Correct)) {
+                Text(
+                    "更正",
+                    style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                    modifier = Modifier.tapTarget(onClick = onEdit)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TradeNote(trade: Trade, hidden: Boolean) {
+    val note = trade.input.note.trim()
+    var expanded by rememberSaveable(trade.id, note) { mutableStateOf(false) }
+    val canExpand = !hidden && note.length > 36
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = formatTradeNote(note, hidden),
+            style = NumericTextStyles.Meta,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (canExpand && !expanded) 1 else Int.MAX_VALUE,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (canExpand) {
+            Text(
+                if (expanded) "收起" else "展开",
+                style = NumericTextStyles.Label,
+                color = LocalLedgerColors.current.info,
+                modifier = Modifier.tapTarget { expanded = !expanded }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TradeMetric(metric: Pair<String, String>, ink: Color = MaterialTheme.colorScheme.onSurface) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Meta(metric.first)
+        Text(
+            metric.second,
+            modifier = Modifier.weight(1f),
+            style = NumericTextStyles.Label,
+            color = ink,
+            textAlign = TextAlign.End
+        )
     }
 }
 

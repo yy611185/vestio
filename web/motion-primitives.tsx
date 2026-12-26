@@ -235,12 +235,27 @@ export function Collapsible({
   )
 }
 
+// Replace the label immediately so assistive technology only sees the new action.
+export function ActionLabel({ children }: { children: string }) {
+  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)')
+  if (reduced) return <span>{children}</span>
+  return (
+    <AnimatePresence initial={false}>
+      <motion.span key={children} initial={{ opacity: 0.4, y: 3 }} animate={{ opacity: 1, y: 0 }}
+        transition={TRANSITION_SWITCH}>
+        {children}
+      </motion.span>
+    </AnimatePresence>
+  )
+}
+
 function ModalDialogSurface({
   title,
   locked,
   hubTabs,
   variant,
   headerTabs,
+  panelIndex,
   close,
   children,
 }: {
@@ -249,6 +264,7 @@ function ModalDialogSurface({
   hubTabs?: ReactNode
   variant?: 'trade' | 'alerts'
   headerTabs?: ReactNode
+  panelIndex?: number
   close: () => void | false
   children: ReactNode
 }) {
@@ -256,7 +272,7 @@ function ModalDialogSurface({
   const closing = !useIsPresent()
   // Switching the y motion value mid-exit can leave an invisible native modal open.
   const isMobile = useMediaQuery('(max-width: 767px)', !closing)
-  const reduced = useReducedMotion()
+  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)', !closing)
   const dragY = useMotionValue(0)
   const gesture = useRef<{
     id: number
@@ -274,20 +290,43 @@ function ModalDialogSurface({
     ref.current?.style.setProperty('--backdrop-alpha', alpha.toFixed(3))
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current
     if (el && !el.open) el.showModal()
-    setBackdropAlpha(shade)
     return () => {
       gesture.current = null
+      // Let the native dialog restore the opener's focus after the exit animation.
+      el?.close()
     }
-  }, [shade])
+  }, [])
+
+  useLayoutEffect(() => { setBackdropAlpha(shade) }, [shade])
+
+  // Only animate the newly selected panel. An outgoing form must never
+  // linger in the DOM with stale inputs, focus targets or submit handlers.
+  const lastPanel = useRef(panelIndex)
+  useLayoutEffect(() => {
+    const previous = lastPanel.current
+    lastPanel.current = panelIndex
+    if (closing || reduced || previous == null || panelIndex == null || panelIndex === previous) return
+    const body = ref.current?.querySelector('.dialog-body')
+    if (!body) return
+    const shift = panelIndex > previous ? 12 : -12
+    const entrance = body.animate([
+      { opacity: .55, translate: `${shift}px 0` },
+      { opacity: 1, translate: '0 0' },
+    ], { duration: 180, easing: 'cubic-bezier(.22, 1, .36, 1)' })
+    return () => entrance.cancel()
+  }, [panelIndex, reduced, closing])
 
   const requestClose = () => {
     if (locked || closing) return
-    setBackdropAlpha(shade)
-    if (dragY.get()) animate(dragY, 0, SPRING_SHEET)
-    close()
+    // A dirty form stays open for confirmation. Otherwise exit from the drag
+    // position instead of springing back before sliding off the screen.
+    if (close() === false) {
+      setBackdropAlpha(shade)
+      if (dragY.get()) animate(dragY, 0, SPRING_SHEET)
+    }
   }
 
   const atTop = (el: HTMLDialogElement) =>
@@ -322,6 +361,7 @@ function ModalDialogSurface({
       g.decided = true
       if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.15 && atTop(el)) {
         dragY.stop()
+        el.classList.add('dragging')
         g.active = true
         try { el.setPointerCapture(e.pointerId) } catch {}
       } else {
@@ -357,6 +397,7 @@ function ModalDialogSurface({
       try { el.releasePointerCapture(e.pointerId) } catch {}
     }
     if (!g.active) return
+    el?.classList.remove('dragging')
     const currentY = dragY.get()
     if (!cancelled && !locked && (currentY > 92 || (performance.now() - g.lastTime < 80 && g.velocityY > 520))) {
       requestClose()
@@ -371,9 +412,9 @@ function ModalDialogSurface({
     animate: { opacity: 1, transition: TRANSITION_MICRO },
     exit: { opacity: 0, transition: { duration: 0.08 } },
   } : isMobile ? {
-    initial: { opacity: 0.92, y: '100%' },
-    animate: { opacity: 1, y: 0, transition: SPRING_SHEET },
-    exit: { opacity: 0, y: '100%', transition: { duration: 0.16, ease: EASE_EXIT } },
+    initial: { opacity: .94, y: '100%', scale: .96 },
+    animate: { opacity: 1, y: 0, scale: 1, transition: SPRING_SHEET },
+    exit: { opacity: .7, y: '100%', scale: .96, transition: { duration: .18, ease: EASE_EXIT } },
   } : variant === 'alerts' ? {
     initial: { opacity: 0, x: '100%' },
     animate: { opacity: 1, x: 0, transition: TRANSITION_ENTER },
@@ -428,6 +469,7 @@ export function AnimatedDialog({
   hubTabs,
   variant,
   headerTabs,
+  panelIndex,
   close,
   children,
 }: {
@@ -437,13 +479,14 @@ export function AnimatedDialog({
   hubTabs?: ReactNode
   variant?: 'trade' | 'alerts'
   headerTabs?: ReactNode
+  panelIndex?: number
   close: () => void | false
   children: ReactNode
 }) {
   return (
     <AnimatePresence>
       {open && (
-        <ModalDialogSurface key="modal-drawer" title={title} locked={locked} hubTabs={hubTabs} variant={variant} headerTabs={headerTabs} close={close}>
+        <ModalDialogSurface key="modal-drawer" title={title} locked={locked} hubTabs={hubTabs} variant={variant} headerTabs={headerTabs} panelIndex={panelIndex} close={close}>
           {children}
         </ModalDialogSurface>
       )}
@@ -469,7 +512,7 @@ function ConfirmDialogSurface({
   onCancel: () => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const reduced = useReducedMotion()
+  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)')
   const closing = !useIsPresent()
 
   useLayoutEffect(() => {
@@ -493,7 +536,7 @@ function ConfirmDialogSurface({
       animate={{ opacity: 1, scale: 1, y: 0, transition: TRANSITION_SWITCH }}
       exit={reduced ? { opacity: 0, transition: { duration: 0.08 } } : { opacity: 0, scale: 0.96, y: 4, transition: { duration: 0.12, ease: EASE_EXIT } }}
       onClick={e => {
-        if (busy) return
+        if (busy || e.target !== ref.current) return
         const rect = ref.current?.getBoundingClientRect()
         if (!rect) return
         const outside = e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom
@@ -510,7 +553,7 @@ function ConfirmDialogSurface({
         <button type="button" disabled={busy} onClick={requestCancel}>取消</button>
         <button type="button" className={danger ? 'danger-primary' : 'primary'} disabled={busy || closing} onClick={onConfirm}>
           {busy && <AppIcon name="refresh" tier="xs" className="spin" />}
-          <span>{busy ? '处理中…' : confirmLabel}</span>
+          <ActionLabel>{busy ? '处理中…' : confirmLabel}</ActionLabel>
         </button>
       </div>
     </motion.dialog>

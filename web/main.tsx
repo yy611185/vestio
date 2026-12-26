@@ -15,7 +15,7 @@ import { ImportTrades, type UncertainImport } from './import-trades'
 import { Security } from './security'
 import { FundsForm, MoneyDesk, MaintenanceTools, type PendingFundsEntry } from './funds'
 import { AppIcon, BrandMark, type IconName } from './icons'
-import { AnimatedDialog, Segmented, Banner, ConfirmDialog, EASE_EXIT, IconSwap, QuietSkeleton, SpinIcon, SPRING_SWITCH, TRANSITION_ENTER, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
+import { ActionLabel, AnimatedDialog, Segmented, Banner, ConfirmDialog, EASE_EXIT, IconSwap, QuietSkeleton, SpinIcon, SPRING_SWITCH, TRANSITION_ENTER, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null }
@@ -208,10 +208,14 @@ function App() {
         <>
           <Workspace key={auth.user_id} client={client} auth={auth} signOut={s => { setNotice(s); authenticate(null) }} hidden={privacy === 'hidden'}
             toggleHidden={() => setPrivacy(privacy === 'hidden' ? 'visible' : 'hidden')} settings={<>
-              <CustomSelect label="主题" value={theme} options={labelOptions({ light: '浅色', dark: '暗色' })}
-                onChange={next => setTheme(next === 'dark' ? 'dark' : 'light')} />
-              <CustomSelect label="涨跌配色" value={scheme} options={labelOptions({ cn: '红涨绿跌', us: '绿涨红跌' })}
-                onChange={next => setScheme(next === 'us' ? 'us' : 'cn')} />
+              <div className="split">外观主题
+                <Segmented<'light' | 'dark'> ariaLabel="外观主题" value={theme} onChange={setTheme}
+                  options={[{ value: 'light', label: '浅色' }, { value: 'dark', label: '暗色' }]} />
+              </div>
+              <div className="split">涨跌配色
+                <Segmented<'cn' | 'us'> ariaLabel="涨跌配色" value={scheme} onChange={setScheme}
+                  options={[{ value: 'cn', label: '红涨绿跌' }, { value: 'us', label: '绿涨红跌' }]} />
+              </div>
             </>} logout={<button type="button" className="danger-subtle" onClick={() => setConfirmLogout(true)}>退出登录</button>} />
           <ConfirmDialog
             open={confirmLogout}
@@ -518,7 +522,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
     </div>
   })()
   const valuation = owner && <button type="button" className="icon-btn valuation-button" onClick={startValuation} disabled={busy} aria-busy={busy}>
-    <SpinIcon spinning={busy} tier="xs" />{busy ? '估值中…' : '更新估值'}
+    <SpinIcon spinning={busy} tier="xs" /><ActionLabel>{busy ? '估值中…' : '更新估值'}</ActionLabel>
   </button>
   const firstAlert = alerts.visible[0]
   const pendingCount = alerts.visible.filter(item => item.pending).length
@@ -661,14 +665,20 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
               animate={{ opacity: 1, y: 0 }}
               transition={TRANSITION_SWITCH}
             >
-              <div className="split"><h2>{groups[group][0]}</h2><small>{group < 2 ? auth.username : group === 5 ? '服务器' : family ? '家庭总览' : ledger?.name}</small></div>
+              <div className="split"><h2>{group === 0 ? '显示偏好' : groups[group][0]}</h2><small>{group < 2 ? auth.username : group === 5 ? '服务器' : family ? '家庭总览' : ledger?.name}</small></div>
               {group === 0 && <div className="settings display-settings">{settings}
-                <CustomSelect label="金额和份额" value={hidden ? 'hidden' : 'visible'} onChange={toggleHidden}
-                  options={labelOptions({ visible: '显示', hidden: '隐藏' })} />
+                <h3>隐私与提示</h3>
+                <button type="button" role="switch" aria-checked={hidden} className="privacy-setting" onClick={toggleHidden}>
+                  隐藏金额与份额<span aria-hidden="true" />
+                </button>
+                <div className="split">
+                  <span>估值提示<small>当前视角已忽略 {alerts.ignored.length} 项</small></span>
+                  <button disabled={!alerts.ignored.length} onClick={alerts.restoreAll}>恢复已忽略</button>
+                </div>
+                <h3>桌面默认布局</h3>
                 {['wealth.layout', 'wealth.historyLayout'].map((key, i) => <CustomSelect key={key}
-                  label={(i ? '交易历史' : '持仓') + '默认布局（桌面）'} defaultValue={localStorage.getItem(key) ?? (i ? 'months' : 'cards')}
+                  label={i ? '交易历史' : '持仓'} defaultValue={localStorage.getItem(key) ?? (i ? 'months' : 'cards')}
                   onChange={next => localStorage.setItem(key, next)} options={labelOptions({ ...(i ? { months: '按月' } : {}), cards: '卡片', table: '紧凑对账表' })} />)}
-                <div className="split"><span>估值提示 · 已忽略 {alerts.ignored.length} 项</span><button disabled={!alerts.ignored.length} onClick={alerts.restoreAll}>恢复已忽略</button></div>
               </div>}
               {group === 2 && <>
                 <div className="actions">
@@ -707,6 +717,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
       const renderedTitle = renderedDrawer?.type === 'delete' ? '删除交易' : renderedDrawer?.type === 'trade' && renderedDrawer.seed.trade ? '更正交易' : entry ? '记一笔' : '新建中心'
       return (
     <AnimatedDialog open={actionDrawerOpen} locked={committing} hubTabs={hubTabs} variant={entry ? 'trade' : undefined} headerTabs={entryTabs}
+      panelIndex={entry ? ['trade', 'fundEntry', 'money'].indexOf(renderedDrawer.type) : undefined}
       title={renderedTitle} close={() => changeAction('close')}>
       {renderedDrawer?.type === 'import' && <ImportTrades ledgerName={ledger?.name} onDirty={setDirty} client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting}
         uncertainBatch={currentUncertainImport}

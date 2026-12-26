@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import type { Account, Amount, AssetKind, Client, Portfolio, Position, Quote } from './api'
 import { assetLabels, Exact, money, numberText, sessionLabels, sign, sourceLabel } from './format'
-import { MaskedValue, PillStrip, Segmented } from './motion-primitives'
+import { ActionLabel, MaskedValue, PillStrip, Segmented } from './motion-primitives'
 import { useResource } from './pages'
 import { AssetTag, Pnl, priceDigits, Status, tags } from './portfolio'
 import { AssetTrend, PriceTrend, useCardPreview, type TrendDay, type TrendRange } from './trend'
@@ -61,7 +61,9 @@ export function AllocationBand({ slices, selected, onSelect }: {
 
 function NetAssets({ value }: { value: string }) {
   const [, lead, integer, fraction = ''] = /^(-?¥)([\d,]+)(\.\d+)?$/.exec(money(value, false)) ?? []
-  return <><span className="net-currency">{lead}</span>{integer}<span className="net-fraction">{fraction}</span></>
+  // Reserve room for the currency sign and cents on narrow screens.
+  const size = integer.length > 8 ? `clamp(22px, ${145 / (integer.length + 3)}cqw, 1em)` : undefined
+  return <span style={{ fontSize: size }}><span className="net-currency">{lead}</span>{integer}<span className="net-fraction">{fraction}</span></span>
 }
 
 function quoteNote(quote: Quote) {
@@ -216,15 +218,24 @@ export function Overview({ report, client, path, version, hidden, history, funds
       <div className="overview-heading">
         <h2><AppIcon name="layers" tier="md" />收益构成</h2>
         {onAnalysis && <button className="link overview-analysis" type="button" onClick={onAnalysis}>查看收益 <ChevronRight size={14} /></button>}
-        <button className="link composition-toggle" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '展开明细'}</button>
+        {!expanded && <span className="composition-total tnum">
+          <span className="sr-only">累计盈亏</span>
+          <MaskedValue hidden={hidden}><Pnl value={totals.net_pnl_cny} hidden={hidden} /></MaskedValue>
+        </span>}
+        <button className="link composition-toggle" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <ActionLabel>{expanded ? '收起' : '展开明细'}</ActionLabel>
+          <AppIcon name="chevronDown" tier="xs" />
+        </button>
       </div>
-      <dl className="breakdown" aria-label="收益构成">
-        <div><dt>未实现盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.unrealized_cny} hidden={hidden} /></MaskedValue>{heldRate && <Rate value={heldRate} />}</dd></div>
-        <div><dt>已实现盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.realized_cny} hidden={hidden} /></MaskedValue></dd></div>
-        <div><dt>累计净分红</dt><dd><MaskedValue hidden={hidden}>{money(totals.dividends_cny, hidden)}</MaskedValue></dd></div>
-        {hasCash && <div title="利息减独立费用及税费，已计入累计盈亏，不含现金汇兑"><dt>现金净收益</dt><dd><MaskedValue hidden={hidden}>{money(totals.cash_income_cny, hidden)}</MaskedValue></dd></div>}
-        <div><dt>累计盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.net_pnl_cny} hidden={hidden} /></MaskedValue></dd></div>
-      </dl>
+      <div className="breakdown-reveal">
+        <dl className="breakdown" aria-label="收益构成">
+          <div><dt>未实现盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.unrealized_cny} hidden={hidden} /></MaskedValue>{heldRate && <Rate value={heldRate} />}</dd></div>
+          <div><dt>已实现盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.realized_cny} hidden={hidden} /></MaskedValue></dd></div>
+          <div><dt>累计净分红</dt><dd><MaskedValue hidden={hidden}>{money(totals.dividends_cny, hidden)}</MaskedValue></dd></div>
+          {hasCash && <div title="利息减独立费用及税费，已计入累计盈亏，不含现金汇兑"><dt>现金净收益</dt><dd><MaskedValue hidden={hidden}>{money(totals.cash_income_cny, hidden)}</MaskedValue></dd></div>}
+          <div><dt>累计盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.net_pnl_cny} hidden={hidden} /></MaskedValue></dd></div>
+        </dl>
+      </div>
     </section>
     {present.length > 0 && <section className="allocation overview-card" aria-label="资产分布">
       <h2><AppIcon name="overview" tier="md" />资产配置</h2>

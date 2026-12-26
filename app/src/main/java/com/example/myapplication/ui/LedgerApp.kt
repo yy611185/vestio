@@ -101,11 +101,16 @@ fun LedgerApp(
     var funds by rememberSaveable { mutableStateOf(false) }
     var historyClosed by rememberSaveable { mutableStateOf(false) }
     val alertsPrefKey = "dismissed_alerts_$sessionKey"
-    var dismissedAlerts by rememberSaveable(sessionKey) {
-        mutableStateOf(settings.getStringSet(alertsPrefKey, emptySet())?.toList().orEmpty())
+    val savedAlerts = remember(alertsPrefKey) { settings.getStringSet(alertsPrefKey, emptySet()).orEmpty() }
+    var dismissedAlerts by remember(alertsPrefKey) {
+        mutableStateOf(normalizeDismissedAlerts(savedAlerts))
     }
-    LaunchedEffect(alertsPrefKey, dismissedAlerts) {
-        settings.edit().putStringSet(alertsPrefKey, dismissedAlerts.toSet()).apply()
+    fun saveDismissedAlerts(keys: Set<String>) {
+        dismissedAlerts = keys
+        settings.edit().putStringSet(alertsPrefKey, keys).apply()
+    }
+    LaunchedEffect(alertsPrefKey) {
+        if (savedAlerts != dismissedAlerts) saveDismissedAlerts(dismissedAlerts)
     }
     var switching by rememberSaveable { mutableStateOf(false) }
     var showQuickAdd by rememberSaveable { mutableStateOf(false) }
@@ -185,8 +190,12 @@ fun LedgerApp(
     }
 
     var showAlerts by remember(context.ledgerId) { mutableStateOf(false) }
-    val alerts = remember(data) { valuationAlerts(data?.portfolio?.positions.orEmpty(), context.ledgerId) }
-    val visibleAlerts = filterAlerts(alerts, dismissedAlerts.toSet())
+    val alerts = remember(data, context.ledgerId, dismissedAlerts) {
+        valuationAlerts(
+            data?.portfolio?.positions.orEmpty(), context.ledgerId, dismissedAlerts, data?.portfolio?.closed_positions.orEmpty()
+        )
+    }
+    fun restoreAlerts(keys: List<String>) = saveDismissedAlerts(dismissedAlerts - keys.toSet())
     var valuing by remember(repository, context.ledgerId) { mutableStateOf(false) }
     LaunchedEffect(repository, context.ledgerId, valuing) {
         if (!valuing || !canRecord) return@LaunchedEffect
@@ -327,7 +336,7 @@ fun LedgerApp(
                         subtitle = topSubtitle,
                         readOnly = data != null && !canRecord,
                         hidden = hidden,
-                        alertCount = visibleAlerts.size,
+                        alertCount = alerts.visible.size,
                         canSwitch = contexts.isNotEmpty() && !operation.busy,
                         canBack = !operation.busy,
                         onBack = ::goBack,
@@ -388,6 +397,9 @@ fun LedgerApp(
                                                 hidden = hidden,
                                                 compact = compact,
                                                 remote = repository is RemoteLedgerRepository,
+                                                trend = if (hidden) null else rememberOverviewTrend(
+                                                    repository, context.ledgerId, flowStore.revision, ::handleFailure
+                                                ),
                                                 valuing = valuing,
                                                 onValue = if (canRecord) ({ valuing = true }) else null,
                                                 onHistory = { historyClosed = true; funds = false; page = Page.Activity },
@@ -474,8 +486,9 @@ fun LedgerApp(
                                                 modeLabel = modeLabel,
                                                 onConnection = onConnection,
                                                 onExpired = onExpired,
+                                                ignoredAlertCount = alerts.ignored.size,
                                                 onRestoreAlerts = {
-                                                    dismissedAlerts = emptyList()
+                                                    restoreAlerts(alerts.ignored.map { it.key })
                                                     flowStore.pendingNotice = "提示已恢复"
                                                 },
                                                 onCreateLedger = {
@@ -663,10 +676,9 @@ fun LedgerApp(
 
             if (showAlerts && data != null) {
                 AlertCenter(
-                    visible = visibleAlerts,
-                    ignored = alerts.size - visibleAlerts.size,
-                    dismiss = { dismissedAlerts = dismissedAlerts + it },
-                    restore = { dismissedAlerts = dismissedAlerts - alerts.map { it.key }.toSet() },
+                    alerts = alerts,
+                    dismiss = { saveDismissedAlerts(dismissedAlerts + it) },
+                    restore = ::restoreAlerts,
                     inspect = ::inspect,
                     close = { showAlerts = false }
                 )
