@@ -388,7 +388,7 @@ internal fun BatchImportPage(
                             row.errors.isNotEmpty() -> Triple("错误", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer)
                             row.willSkip -> Triple("将跳过", colors.muted, MaterialTheme.colorScheme.surfaceVariant)
                             row.warnings.isNotEmpty() -> Triple("警告", colors.warn, colors.warnBg)
-                            else -> Triple("待导入", colors.money, colors.money.copy(alpha = 0.14f))
+                            else -> Triple("待导入", colors.success, colors.successBg)
                         }
                         Badge(badgeText, ink, bg)
                     }

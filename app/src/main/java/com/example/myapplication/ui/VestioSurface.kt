@@ -52,6 +52,14 @@ internal fun bentoDialogRim(): Modifier = Modifier.border(
     MaterialTheme.shapes.extraLarge
 )
 
+/** 文字操作保持原有外观，占位与可触区域不小于 48dp。 */
+@Composable
+internal fun Modifier.tapTarget(enabled: Boolean = true, onClick: () -> Unit): Modifier = this
+    .minimumInteractiveComponentSize()
+    .clip(RoundedCornerShape(6.dp))
+    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    .padding(horizontal = 4.dp, vertical = 2.dp)
+
 @Composable
 internal fun BentoCard(
     modifier: Modifier = Modifier,
@@ -135,7 +143,7 @@ internal fun <T> BentoSegmentedBar(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     scrollable: Boolean = false,
-    itemHeight: Dp = 30.dp
+    itemHeight: Dp = 40.dp
 ) {
     val colors = MaterialTheme.colorScheme
     val extended = LocalLedgerColors.current
@@ -185,7 +193,7 @@ internal fun ActivitySwitch(funds: Boolean, change: () -> Unit) {
         label = { if (it) "资金与对账" else "交易历史" },
         onSelect = { if (it != funds) change() },
         modifier = Modifier.fillMaxWidth(),
-        itemHeight = 32.dp
+        itemHeight = 40.dp
     )
 }
 
@@ -201,7 +209,7 @@ internal fun BentoDropdownButton(
     val borderColor = if (active) colors.primary else colors.outlineVariant
     Row(
         modifier
-            .height(38.dp)
+            .height(48.dp)
             .clip(shape)
             .background(if (active) colors.primary else colors.surface)
             .border(1.dp, borderColor, shape)
@@ -261,12 +269,14 @@ internal fun AssetMonogram(
     size: Dp = 32.dp
 ) {
     val ext = LocalLedgerColors.current
-    val (code, bg, ink) = when (kind) {
-        AssetKind.us_stock -> Triple("US", ext.monoUsBg, ext.monoUsInk)
-        AssetKind.hk_stock -> Triple("HK", ext.monoHkBg, ext.monoHkInk)
-        AssetKind.qdii -> Triple("QD", ext.monoQdBg, ext.monoQdInk)
-        AssetKind.fund -> Triple("公", ext.monoFundBg, ext.monoFundInk)
-        AssetKind.money -> Triple("¥", ext.monoMmfBg, ext.monoMmfInk)
+    val bg = ext.monoBg
+    val ink = ext.monoInk
+    val code = when (kind) {
+        AssetKind.us_stock -> "US"
+        AssetKind.hk_stock -> "HK"
+        AssetKind.qdii -> "QD"
+        AssetKind.fund -> "公"
+        AssetKind.money -> "¥"
     }
     Box(
         modifier

@@ -40,7 +40,16 @@ def exercise(browser, origin, root, invite):
     page.reload(wait_until="networkidle")
     expect(page.locator(".hero")).to_be_visible()
     expect(page.locator("main")).not_to_contain_text("收益分析")
-    assert not requests
+    # The overview draws the same series and derives the day change from it.
+    trend = page.get_by_role("slider", name="净资产走势")
+    expect(trend).to_have_attribute("aria-valuetext", str(today()) + " ¥512.50")
+    trend.press("Home")
+    expect(trend).to_have_attribute("aria-valuetext", str(today()-timedelta(days=15)) + " ¥500.00")
+    expect(page.locator(".net")).to_have_text("¥512.50")
+    expect(page.locator(".facts")).to_contain_text("较前一日")
+    page.get_by_role("button", name="1 月", exact=True).click()
+    expect(trend).to_have_attribute("aria-valuemax", "15")
+    assert len(requests) == 1, requests
     nav = page.get_by_role("button", name="收益分析", exact=True)
     expect(nav.locator("svg")).to_be_visible()
     nav.click()

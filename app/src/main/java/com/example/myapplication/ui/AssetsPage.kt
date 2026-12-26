@@ -115,7 +115,7 @@ internal fun AssetsPage(
                     }
 
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -133,7 +133,7 @@ internal fun AssetsPage(
                                     text = "重置筛选",
                                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                     color = extended.info,
-                                    modifier = Modifier.clickable { platform = null; category = null }
+                                    modifier = Modifier.tapTarget { platform = null; category = null }
                                 )
                             }
                         }
@@ -142,10 +142,7 @@ internal fun AssetsPage(
                                 text = "已清仓 ${portfolio.closed_positions.size} ›",
                                 style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                 color = colors.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clip(MaterialTheme.shapes.extraSmall)
-                                    .clickable(onClick = onHistory)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                modifier = Modifier.tapTarget(onClick = onHistory)
                             )
                         }
                     }
@@ -428,9 +425,9 @@ private fun BentoOverviewZone(
                         Meta("暂无有效持仓")
                     }
                 } else {
-                    val slices = byKind.map { (kind, value) ->
+                    val slices = byKind.mapIndexed { index, (_, value) ->
                         val fraction = value.divide(totalDecimal, 6, RoundingMode.HALF_UP).toFloat()
-                        assetColor(kind, extended) to fraction
+                        extended.series[index] to fraction
                     }
                     Row(
                         Modifier.fillMaxWidth(),
@@ -442,7 +439,7 @@ private fun BentoOverviewZone(
                             Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            byKind.forEach { (kind, value) ->
+                            byKind.forEachIndexed { index, (kind, value) ->
                                 val pct = value.multiply(BigDecimal("100"))
                                     .divide(totalDecimal, 0, RoundingMode.HALF_UP)
                                     .toPlainString()
@@ -461,7 +458,7 @@ private fun BentoOverviewZone(
                                         Modifier
                                             .size(6.dp)
                                             .clip(CircleShape)
-                                            .background(assetColor(kind, extended))
+                                            .background(extended.series[index])
                                     )
                                     Text(
                                         text = "${kind.label} $pct%",
@@ -504,7 +501,6 @@ private fun PnlSummaryRow(label: String, value: String?, hidden: Boolean, signed
     val colors = MaterialTheme.colorScheme
     val ink = if (hidden) colors.onSurfaceVariant
     else if (signed) pnlColor(value).takeOrElse { colors.onSurface }
-    else if ((value?.toBigDecimalOrNull()?.signum() ?: 0) > 0) LocalLedgerColors.current.pnlPositive
     else colors.onSurface
 
     Row(
@@ -579,6 +575,7 @@ private fun HoldingBentoCard(
                 position.kind == AssetKind.money && context.permits(LedgerAction.UpdateBalance) -> {
                     Box(
                         Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(MaterialTheme.shapes.extraSmall)
                             .background(extended.infoBg)
                             .clickable(onClick = onUpdateBalance)
@@ -734,29 +731,21 @@ private fun pnlPercent(values: Metrics): String? {
 @Composable
 internal fun AssetTag(kind: AssetKind) {
     val ext = LocalLedgerColors.current
-    val (label, bg, ink) = when (kind) {
-        AssetKind.us_stock -> Triple("美股", ext.monoUsBg, ext.monoUsInk)
-        AssetKind.hk_stock -> Triple("港股", ext.monoHkBg, ext.monoHkInk)
-        AssetKind.fund -> Triple("公募", ext.monoFundBg, ext.monoFundInk)
-        AssetKind.qdii -> Triple("QDII", ext.monoQdBg, ext.monoQdInk)
-        AssetKind.money -> Triple("货基", ext.monoMmfBg, ext.monoMmfInk)
+    val label = when (kind) {
+        AssetKind.us_stock -> "美股"
+        AssetKind.hk_stock -> "港股"
+        AssetKind.fund -> "公募"
+        AssetKind.qdii -> "QDII"
+        AssetKind.money -> "货基"
     }
     Box(
         Modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(bg)
+            .background(ext.monoBg)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
-        Text(label, style = NumericTextStyles.Micro, color = ink, maxLines = 1)
+        Text(label, style = NumericTextStyles.Micro, color = ext.monoInk, maxLines = 1)
     }
-}
-
-internal fun assetColor(kind: AssetKind, colors: LedgerExtendedColors): Color = when (kind) {
-    AssetKind.us_stock -> colors.usStock
-    AssetKind.hk_stock -> colors.hkStock
-    AssetKind.fund -> colors.fund
-    AssetKind.qdii -> colors.qdii
-    AssetKind.money -> colors.money
 }
 
 internal fun priceDigits(kind: AssetKind) = when (kind) {

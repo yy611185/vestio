@@ -224,7 +224,7 @@ private fun PerformanceContent(
             AnalysisKpiCard(
                 label = "最大回撤",
                 value = ddDisplay,
-                valueColor = if (ddRaw.toBigDecimalOrNull()?.signum()?.let { it != 0 } == true) extended.pnlNegative else colors.onSurface,
+                valueColor = colors.onSurface,
                 caption = "区间峰值至谷底",
                 modifier = Modifier.weight(1f).fillMaxHeight()
             )
@@ -232,8 +232,8 @@ private fun PerformanceContent(
             val fxRaw = r.optString("fx_total")
             AnalysisKpiCard(
                 label = "累计净分红",
-                value = formatAmount(divRaw, false, "CNY", signed = true),
-                valueColor = pnlColor(divRaw).takeOrElse { colors.onSurface },
+                value = formatAmount(divRaw, false, "CNY"),
+                valueColor = colors.onSurface,
                 caption = "持仓汇兑 ${formatAmount(fxRaw, false, "CNY", signed = true)}",
                 modifier = Modifier.weight(1f).fillMaxHeight()
             )
@@ -321,17 +321,17 @@ private fun PerformanceContent(
         SectionTitle("当前资产配置 · 人民币")
         val allocation = r.getJSONObject("allocation")
         val labelSpecs = listOf(
-            Triple("us_stock", "美股", extended.usStock),
-            Triple("qdii", "QDII", extended.qdii),
-            Triple("money", "货基", extended.money),
-            Triple("hk_stock", "港股", extended.hkStock),
-            Triple("fund", "公募", extended.fund),
-            Triple("cash", "现金", extended.cashDot)
+            "us_stock" to "美股",
+            "qdii" to "QDII",
+            "money" to "货基",
+            "hk_stock" to "港股",
+            "fund" to "公募",
+            "cash" to "现金"
         )
-        val entries = labelSpecs.mapNotNull { (key, label, dotColor) ->
+        val entries = labelSpecs.mapNotNull { (key, label) ->
             val a = allocation.optJSONObject(key) ?: return@mapNotNull null
             val weight = a.optString("weight").takeIf { !a.isNull("weight") }?.toBigDecimalOrNull()?.toFloat()
-            Triple(label to dotColor, a.optString("value"), a.display("weight", true) to weight)
+            Triple(label, a.optString("value"), a.display("weight", true) to weight)
         }.sortedByDescending { it.third.second ?: Float.NEGATIVE_INFINITY }
 
         if (entries.isEmpty()) {
@@ -346,20 +346,19 @@ private fun PerformanceContent(
             ) {
                 if (validDonut) {
                     DonutChart(
-                        slices = entries.map { it.first.second to (it.third.second ?: 0f) },
+                        slices = entries.mapIndexed { index, entry -> extended.series[index] to (entry.third.second ?: 0f) },
                         size = 88.dp,
                         strokeWidth = 10.dp
                     )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    entries.forEach { (meta, amountRaw, weightPair) ->
-                        val (label, dotColor) = meta
+                    entries.forEachIndexed { index, (label, amountRaw, weightPair) ->
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(extended.series[index]))
                             Text(label, style = NumericTextStyles.Meta, color = colors.onSurface, modifier = Modifier.weight(1f))
                             NumberText(
                                 formatAmount(amountRaw, false, "CNY"),

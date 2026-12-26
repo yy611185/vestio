@@ -69,7 +69,7 @@ internal fun AlertCenter(
                         Text("${p.code} ${p.name}", Modifier.weight(1f))
                         IconButton(
                             onClick = { dismiss(listOf(alert.key)) },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             AppIcon(
                                 VestioIcon.Close,

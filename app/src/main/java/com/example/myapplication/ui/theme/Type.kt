@@ -13,7 +13,7 @@ object NumericTextStyles {
     val Amount = Body.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
     val Label = Body.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
     val Meta = Body.copy(fontSize = 12.sp, lineHeight = 16.sp)
-    val Micro = Body.copy(fontSize = 11.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+    val Micro = Body.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
 }
 
 internal val LedgerTypography = Typography(

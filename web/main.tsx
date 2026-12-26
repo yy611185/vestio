@@ -7,7 +7,8 @@ import { ApiError, ledgerPath, makeClient, type Account, type Auth, type Ledger,
 import { Form, Maintenance, TradeForm, type TradeSeed } from './forms'
 import { Authentication, Family, Trades, useResource } from './pages'
 import { runValuation } from './valuation'
-import { AlertCenter, useAlerts, Detail, Overview, Status } from './portfolio'
+import { AlertCenter, useAlerts, Detail, Status } from './portfolio'
+import { Overview } from './overview'
 import { errorText, money, numberText, tradeLabels } from './format'
 import { ImportTrades, type UncertainImport } from './import-trades'
 import { Security } from './security'
@@ -450,9 +451,9 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
       { value: 'family', label: '家庭总览', badge: '只读' },
     ]} />
   const privacyTitle = hidden ? '显示金额' : '隐藏金额'
-  const privacyButton = <button type="button" className="icon-btn" title={privacyTitle} aria-label={privacyTitle}
+  const privacyButton = <button type="button" className="icon-btn privacy-toggle" title={privacyTitle} aria-label={privacyTitle}
     aria-pressed={hidden} onClick={toggleHidden}>
-    <IconSwap name={hidden ? 'eye' : 'eyeOff'} tier="sm" />
+    <IconSwap name={hidden ? 'eyeOff' : 'eye'} tier="sm" />
     <span>{privacyTitle.slice(0, 2)}</span>
   </button>
   const alertButton = <button type="button" className="icon-btn" onClick={() => setDrawer({ type: 'alerts' })} title="提示中心">
@@ -497,12 +498,12 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
           {ledgerSwitch}
         </div>
         <div className="actions top-actions">
-          {(view !== 'overview' || !report.data) && privacyButton}
+          {privacyButton}
           {alertButton}
         </div>
       </div>}</header>
       <main>
-        <div className="split page-heading">
+        <div className={'split page-heading' + (view === 'overview' ? ' quiet' : '')}>
           <div className="heading-title-wrap">
             <h1>{tabs[current].title}</h1>
             {view === 'overview' && report.data && (() => {
@@ -593,8 +594,8 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
               <button type="button" className="link" onClick={() => { setGroup(3); go('settings') }}>想查看家人账本？填写家人邀请码</button>
             </div>
           </section>}
-          {view === 'overview' && report.data && <Overview key={context} report={report.data} accounts={accounts} hidden={hidden} toggleHidden={toggleHidden}
-            history={() => go('history', true)} open={openProduct} update={canRecord ? record : undefined} hideEmptyHoldings={showOnboarding} />}
+          {view === 'overview' && report.data && <Overview key={context} report={report.data} client={client} path={path} version={version} hidden={hidden}
+            history={() => go('history', true)} funds={() => go('funds')} open={openProduct} update={canRecord ? record : undefined} onboarding={showOnboarding} />}
           {view === 'analysis' && report.data && (hidden
             ? <div className="panel empty">
                 <p>已隐藏收益分析，保护屏幕隐私。</p>
@@ -648,7 +649,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
                   options={labelOptions({ visible: '显示', hidden: '隐藏' })} />
                 {['wealth.layout', 'wealth.historyLayout'].map((key, i) => <CustomSelect key={key}
                   label={(i ? '交易历史' : '持仓') + '默认布局（桌面）'} defaultValue={localStorage.getItem(key) ?? 'cards'}
-                  onChange={next => localStorage.setItem(key, next)} options={labelOptions({ cards: '卡片', table: '紧凑对账表' })} />)}
+                  onChange={next => localStorage.setItem(key, next)} options={labelOptions({ cards: i ? '卡片' : '列表', table: '紧凑对账表' })} />)}
                 <div className="split"><span>估值提示 · 已忽略 {alerts.ignored} 项</span><button disabled={!alerts.ignored} onClick={alerts.restore}>恢复提示</button></div>
               </div>}
               {group === 2 && <>

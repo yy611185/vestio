@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Client, AssetKind } from './api'
 import { assetLabels, Exact, money, numberText, sign } from './format'
 import { useResource } from './pages'
+import { AllocationBand } from './overview'
 import { Metrics } from './portfolio'
 import { QuietSkeleton, Segmented, TRANSITION_DATA, TRANSITION_SWITCH } from './motion-primitives'
 
@@ -239,7 +240,8 @@ export function Performance({ client, path, version }: { client: Client; path: s
   if (!r.days.length) return <p className="panel empty">暂无历史记录。账本有交易或资金流水后可查看收益分析。</p>
   const rows = r[period]
   const end = rows.length - page * 10
-  const allocation = Object.entries(r.allocation)
+  const allocation = Object.entries(r.allocation).sort(([, a], [, b]) =>
+    a.value == null || b.value == null ? Number(a.value == null) - Number(b.value == null) : new Exact(b.value).comparedTo(a.value))
   return <div className="performance">
     <section className="panel">
       <div className="trends">
@@ -249,7 +251,7 @@ export function Performance({ client, path, version }: { client: Client; path: s
       <Metrics items={[
         ['时间加权收益率 (TWR)', <>{signedPercent(r.twr)}<small>剔除出入金影响</small></>],
         ['年化内部收益率 (XIRR)', <>{signedPercent(r.xirr)}<small>综合资金进出时间</small></>],
-        ['最大回撤', <>{percent(r.drawdown)}<small>高点至低点最大跌幅</small></>],
+        ['最大回撤', <>{percent(r.drawdown == null || sign(r.drawdown) === 0 ? r.drawdown : new Exact(r.drawdown).abs().neg().toFixed())}<small>高点至低点最大跌幅</small></>],
         ['累计净分红', money(r.dividend_total, false)],
         ['累计持仓汇兑', signedCell(r.fx_total)],
       ]} />
@@ -276,10 +278,10 @@ export function Performance({ client, path, version }: { client: Client; path: s
           transition={TRANSITION_SWITCH}
           style={{ overflowX: 'auto' }}
         >
-          <table><thead><tr><th>期间</th><th>净收益</th><th>持仓汇兑</th><th>净分红</th></tr></thead>
+          <table><thead><tr><th>期间</th><th className="num">净收益</th><th className="num">持仓汇兑</th><th className="num">净分红</th></tr></thead>
             <tbody>{rows.slice(Math.max(0, end - 10), end).reverse().map(d => <tr key={d.date}>
               <td>{d.date}{d.stale && <small>沿用前值</small>}</td>
-              <td>{signedCell(d.gain)}</td><td>{signedCell(d.fx)}</td><td>{amount(d.dividend)}</td></tr>)}</tbody></table>
+              <td className="num">{signedCell(d.gain)}</td><td className="num">{signedCell(d.fx)}</td><td className="num">{amount(d.dividend)}</td></tr>)}</tbody></table>
         </motion.div>
         {rows.length > 10 && <div className="split">
           <button disabled={!page} onClick={() => setPage(page - 1)}>较新</button>
@@ -291,64 +293,21 @@ export function Performance({ client, path, version }: { client: Client; path: s
         <h2>当前资产配置 <small>人民币</small></h2>
         {!allocation.length && <p className="muted">暂无持仓或现金余额</p>}
         {allocation.length > 0 && (() => {
-          const colorMap: Record<string, string> = {
-            us_stock: 'var(--us)', hk_stock: 'var(--hk)', qdii: 'var(--qdii)',
-            fund: 'var(--fund)', money: 'var(--money)', cash: 'var(--cash)',
-          }
           const weights = allocation.map(([, a]) => a.weight == null ? null : new Exact(a.weight))
           const totalWeight = weights.every((w): w is InstanceType<typeof Exact> => w != null)
             ? weights.reduce((s, w) => s.plus(w), new Exact(0))
             : null
           const canDrawChart = weights.every((w): w is InstanceType<typeof Exact> => w != null && w.gte(0) && w.lte(1))
             && totalWeight != null && totalWeight.gt(0) && totalWeight.lte('1.005')
-          const r = 27
-          const c = 2 * Math.PI * r
-          let offset = 0
           return <>
-            {canDrawChart ? (
-              <div className="donut-layout" style={{ paddingBottom: 4 }}>
-                <svg className="donut-svg" viewBox="0 0 76 76" aria-hidden="true">
-                  <circle cx="38" cy="38" r={r} fill="none" stroke="var(--track)" strokeWidth="11" />
-                  <g transform="rotate(-90 38 38)">
-                    {allocation.map(([k], idx) => {
-                      const ratio = weights[idx]!.toNumber()
-                      const segLen = ratio * c
-                      const dashOffset = -offset
-                      offset += segLen
-                      return segLen > 0 ? <circle key={k} cx="38" cy="38" r={r} fill="none" stroke={colorMap[k] ?? 'var(--muted)'}
-                        strokeWidth="11" strokeDasharray={`${segLen} ${c}`} strokeDashoffset={dashOffset} /> : null
-                    })}
-                  </g>
-                </svg>
-                <div className="donut-legend">
-                  {allocation.map(([k, a]) => <div key={k} className="profit-row">
-                    <span className="donut-legend-left"><i className={'donut-dot ' + k + '-dot'} aria-hidden="true" /><span>{k === 'cash' ? '现金' : assetLabels[k as AssetKind]}</span></span>
-                    <strong className="tnum">{percent(a.weight)}</strong>
-                  </div>)}
-                </div>
-              </div>
-            ) : (
-              <p className="muted">含缺值或负余额，暂不绘制占比图，仅列示各项数值。</p>
-            )}
-            {allocation.map(([k, a], idx) => {
-              const w = weights[idx]
-              return (
-                <div key={k} className="allocation-item">
-                  <div className="split">
-                    <span className="donut-legend-left">
-                      <i className={'donut-dot ' + k + '-dot'} aria-hidden="true" />
-                      <span>{k === 'cash' ? '现金' : assetLabels[k as AssetKind]}</span>
-                    </span>
-                    <span className="tnum">{amount(a.value)}　{percent(a.weight)}</span>
-                  </div>
-                  {canDrawChart && w && (
-                    <div className="allocation-track" aria-hidden="true">
-                      <div className={'allocation-fill ' + k} style={{ width: w.times(100).toFixed(2) + '%' }} />
-                    </div>
-                  )}
-                </div>
-              )
-            })}
+            {canDrawChart
+              ? <AllocationBand slices={allocation.map(([key], i) => ({ key, share: weights[i]! }))} />
+              : <p className="muted">含缺值或负余额，暂不绘制占比图，仅列示各项数值。</p>}
+            <div>{allocation.map(([key, a], i) => <div key={key} className="allocation-row tnum">
+              <i style={{ background: canDrawChart ? `var(--k${i + 1})` : 'var(--border)' }} aria-hidden="true" />
+              <span>{key === 'cash' ? '现金' : assetLabels[key as AssetKind]}</span>
+              <span>{amount(a.value)}</span><strong>{percent(a.weight)}</strong>
+            </div>)}</div>
           </>
         })()}
       </section>

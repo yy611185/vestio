@@ -1,6 +1,5 @@
 package com.example.myapplication.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
@@ -423,7 +422,7 @@ internal fun FundsPage(
                                     "撤销",
                                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                     color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.clickable(enabled = ready) { cancel = row }
+                                    modifier = Modifier.tapTarget(enabled = ready) { cancel = row }
                                 )
                             }
                         }

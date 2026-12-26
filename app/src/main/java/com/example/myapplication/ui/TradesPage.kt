@@ -98,10 +98,7 @@ internal fun TradesPage(
                                 "‹ 返回全部交易",
                                 style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                 color = colors.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clip(MaterialTheme.shapes.extraSmall)
-                                    .clickable { showClosed = false }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                modifier = Modifier.tapTarget { showClosed = false }
                             )
                         }
                     }
@@ -136,7 +133,7 @@ internal fun TradesPage(
                                     "筛选交易",
                                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                     color = colors.onSurface,
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier.tapTarget {
                                         accountId = null
                                         filter = TradeFilter.All
                                         productId = p.product_id
@@ -147,7 +144,7 @@ internal fun TradesPage(
                                     "核对标的",
                                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                     color = colors.onSurface,
-                                    modifier = Modifier.clickable { onInspect(p.product_id) }
+                                    modifier = Modifier.tapTarget { onInspect(p.product_id) }
                                 )
                             }
                         }
@@ -222,7 +219,7 @@ internal fun TradesPage(
                                         "清除",
                                         style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.SemiBold),
                                         color = extended.info,
-                                        modifier = Modifier.clickable { productId = null }
+                                        modifier = Modifier.tapTarget { productId = null }
                                     )
                                 }
                             }
@@ -239,7 +236,7 @@ internal fun TradesPage(
                                             "重置筛选",
                                             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                             color = extended.info,
-                                            modifier = Modifier.clickable { filter = TradeFilter.All; accountId = null; productId = null }
+                                            modifier = Modifier.tapTarget { filter = TradeFilter.All; accountId = null; productId = null }
                                         )
                                     }
                                 }
@@ -248,10 +245,7 @@ internal fun TradesPage(
                                         "已清仓标的 ${closed.size} ›",
                                         style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                         color = colors.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .clip(MaterialTheme.shapes.extraSmall)
-                                            .clickable { showClosed = true }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        modifier = Modifier.tapTarget { showClosed = true }
                                     )
                                 }
                             }
@@ -403,10 +397,10 @@ private fun TransactionBentoCard(
     val headlineRight: Pair<String, Color> = when (input.kind) {
         TradeKind.sell -> "已实现 ${formatAmount(trade.realized_cny, hidden, "CNY", signed = true)}" to
             if (hidden) colors.onSurfaceVariant else pnlColor(trade.realized_cny).takeOrElse { colors.onSurface }
-        TradeKind.split -> "${formatQuantity(input.ratio ?: "0", hidden)}×" to extended.warn
+        TradeKind.split -> "${formatQuantity(input.ratio ?: "0", hidden)}×" to colors.onSurface
         TradeKind.money_update -> formatAmount(input.balance, hidden, trade.currency) to colors.onSurface
         TradeKind.dividend -> formatAmount(trade.cash_cny ?: trade.cash, hidden, if (trade.cash_cny != null) "CNY" else trade.currency, signed = true) to
-            if (hidden) colors.onSurfaceVariant else extended.pnlPositive
+            if (hidden) colors.onSurfaceVariant else colors.onSurface
         else -> formatAmount(trade.cash_cny ?: trade.cash, hidden, if (trade.cash_cny != null) "CNY" else trade.currency) to colors.onSurface
     }
 
@@ -544,7 +538,7 @@ private fun TransactionBentoCard(
                             if (expanded) "收起" else "展开",
                             style = NumericTextStyles.Micro.copy(fontWeight = FontWeight.Medium),
                             color = extended.info,
-                            modifier = Modifier.clickable { expanded = !expanded }
+                            modifier = Modifier.tapTarget { expanded = !expanded }
                         )
                     }
                 }
@@ -556,14 +550,14 @@ private fun TransactionBentoCard(
                     "核对标的",
                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                     color = colors.onSurface,
-                    modifier = Modifier.clickable(onClick = onInspect)
+                    modifier = Modifier.tapTarget(onClick = onInspect)
                 )
                 if (context.permits(LedgerAction.Correct)) {
                     Text(
                         "更正",
                         style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                         color = colors.onSurface,
-                        modifier = Modifier.clickable(onClick = onEdit)
+                        modifier = Modifier.tapTarget(onClick = onEdit)
                     )
                 }
             }

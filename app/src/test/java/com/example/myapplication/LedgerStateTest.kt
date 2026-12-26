@@ -18,6 +18,7 @@ import com.example.myapplication.ui.resolveInitialServerAddress
 import com.example.myapplication.ui.settingsCapabilities
 import com.example.myapplication.ui.shouldPromptInitialConnection
 import com.example.myapplication.ui.visibleStatusRows
+import com.example.myapplication.ui.tradeKindColors
 import com.example.myapplication.ui.theme.ledgerColors
 import org.junit.Assert.*
 import org.junit.Test
@@ -132,13 +133,18 @@ class LedgerStateTest {
             assertEquals(redUp.pnlNegativeBg, greenUp.pnlPositiveBg)
             assertEquals(redUp.warn, greenUp.warn)
             assertEquals(redUp.infoBg, greenUp.infoBg)
+            TradeKind.entries.forEach { kind ->
+                val badge = tradeKindColors(kind, redUp)
+                assertEquals(badge, tradeKindColors(kind, greenUp))
+                assertFalse(badge.first in listOf(redUp.pnlPositive, redUp.pnlNegative))
+            }
         }
-        assertEquals(Color(0xFF007A51), ledgerColors(false, true).pnlNegative)
-        assertEquals(Color(0xFF18C389), ledgerColors(true, true).pnlNegative)
-        assertEquals(Color(0xFFEEEEEA), ledgerColors(false, true).heroDivider)
-        assertEquals(Color(0xFF22221F), ledgerColors(true, true).heroDivider)
-        assertEquals(Color(0xFFC5221F), ledgerColors(false, true).pnlPositive)
-        assertEquals(Color(0xFFF25555), ledgerColors(true, true).pnlPositive)
+        assertEquals(Color(0xFF16734F), ledgerColors(false, true).pnlNegative)
+        assertEquals(Color(0xFF45B98B), ledgerColors(true, true).pnlNegative)
+        assertEquals(Color(0xFFE1E6EB), ledgerColors(false, true).heroDivider)
+        assertEquals(Color(0xFF232D39), ledgerColors(true, true).heroDivider)
+        assertEquals(Color(0xFFBE2F2B), ledgerColors(false, true).pnlPositive)
+        assertEquals(Color(0xFFF0706A), ledgerColors(true, true).pnlPositive)
     }
 
     @Test fun onlyOwnerSeesMutatingAndExportActions() {

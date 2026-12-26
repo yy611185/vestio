@@ -256,10 +256,7 @@ internal fun VerifyPage(
                             text = if (showLots) "收起批次 ▴" else "展开批次 ▾",
                             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                             color = colors.onSurfaceVariant,
-                            modifier = Modifier
-                                .clip(MaterialTheme.shapes.extraSmall)
-                                .clickable { showLots = !showLots }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                            modifier = Modifier.tapTarget { showLots = !showLots }
                         )
                     }
                 }
@@ -556,12 +553,12 @@ private fun ProvenanceRow(label: String, value: String) {
     }
 }
 
+/** 交易类型的颜色与涨跌配色无关，避免卖出或分红被误读为盈亏。 */
 internal fun tradeKindColors(kind: TradeKind, extended: LedgerExtendedColors): Pair<Color, Color> = when (kind) {
-    TradeKind.sell -> extended.pnlPositive to extended.pnlPositiveBg
-    TradeKind.buy, TradeKind.opening -> extended.monoUsInk to extended.monoUsBg
-    TradeKind.dividend, TradeKind.reinvest -> extended.pnlNegative to extended.pnlNegativeBg
-    TradeKind.money_update -> extended.monoHkInk to extended.monoHkBg
-    TradeKind.split -> extended.warn to extended.warnBg
+    TradeKind.sell, TradeKind.money_update -> extended.monoInk to extended.monoBg
+    TradeKind.buy, TradeKind.opening -> extended.info to extended.infoBg
+    TradeKind.dividend, TradeKind.reinvest -> extended.dividend to extended.dividendBg
+    TradeKind.split -> extended.split to extended.splitBg
 }
 
 private val timeZoneSuffix = Regex("(Z|[+-][0-9]{2}:[0-9]{2})$")

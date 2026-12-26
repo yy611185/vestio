@@ -166,14 +166,15 @@ def check_history(browser, origin, root, invite):
     page.reload(wait_until="networkidle")
     page.locator(".sidebar").get_by_text("交易历史").click()
     expect(page.locator("tbody tr")).to_have_count(13)
-    page.get_by_text("Bento 卡片", exact=True).click()
+    page.get_by_text("卡片", exact=True).click()
     page.set_viewport_size({"width": 360, "height": 800})
     for tab in ("历史", "资金", "设置", "资产"):
         page.locator(".mobile-nav").get_by_text(tab).click()
         expect(page.locator("h1")).to_contain_text(tab)
         page.wait_for_load_state("networkidle")
         check_widths()
-    choose(page.get_by_label("切换账本"), "family")
+    # The desktop switcher is replaced by this one after the last resize.
+    choose(page.locator(".topbar").get_by_label("切换账本"), "family")
     expect(page.locator("main")).to_contain_text("当前为只读视角")
     page.get_by_role("button", name=name, exact=True).click()
     expect(rows).to_have_count(3)

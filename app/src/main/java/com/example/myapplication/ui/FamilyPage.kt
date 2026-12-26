@@ -131,7 +131,7 @@ internal fun SettingsPage(
                                 BentoSegmentedBar(
                                     options = listOf(false, true),
                                     selected = dark,
-                                    label = { if (it) "石墨黑" else "浅色" },
+                                    label = { if (it) "暗色" else "浅色" },
                                     onSelect = onDark,
                                     modifier = Modifier.width(136.dp),
                                     itemHeight = 28.dp
@@ -159,6 +159,7 @@ internal fun SettingsPage(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable(onClick = onRestoreAlerts)
                                     .padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -290,9 +291,7 @@ internal fun SettingsPage(
                                                     "撤销",
                                                     style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                                     color = extended.danger,
-                                                    modifier = Modifier
-                                                        .clickable(enabled = ready) { revoke = grant }
-                                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                    modifier = Modifier.tapTarget(enabled = ready) { revoke = grant }
                                                 )
                                             }
                                         }
@@ -333,7 +332,7 @@ internal fun SettingsPage(
                                             if (ledger == context) "当前账本" else "切换查看 ›",
                                             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
                                             color = if (ledger == context) colors.onSurfaceVariant else colors.onSurface,
-                                            modifier = Modifier.clickable(enabled = ledger != context && !operation.busy) { onSwitch(ledger) }
+                                            modifier = Modifier.tapTarget(enabled = ledger != context && !operation.busy) { onSwitch(ledger) }
                                         )
                                     }
                                     if (idx < viewers.lastIndex) BentoDivider()

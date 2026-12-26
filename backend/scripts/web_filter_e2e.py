@@ -54,8 +54,10 @@ def exercise(browser, origin, root, invite):
         })
     }""")
     baseline = page.evaluate("measure()")
-    for label, count in [("平台乙", 1), ("全部平台", 8), ("QDII", 1), ("全部类别", 8)] * 3:
-        button = page.locator(".pill-strip").get_by_role("button", name=label, exact=True)
+    platforms = page.get_by_label("平台筛选")
+    qdii = page.locator(".band-legend").get_by_role("button", name="QDII")
+    for button, count in [(platforms.get_by_text("平台乙", exact=True), 1), (platforms.get_by_text("全部", exact=True), 8),
+                          (qdii, 1), (qdii, 8)] * 3:
         button.click()
         expect(page.locator(".holding")).to_have_count(count, timeout=500)
         if count == 1:
@@ -67,7 +69,13 @@ def exercise(browser, origin, root, invite):
                 !getComputedStyle(el).transitionProperty.includes('transform') &&
                 getComputedStyle(el).transform === 'none')""")
             page.wait_for_timeout(30)
-        assert page.evaluate("document.documentElement.scrollHeight > innerHeight") == (count == 8)
+    values = page.locator(".holding-value")
+    platforms.get_by_text("全部", exact=True).click()
+    header = page.get_by_role("columnheader", name="人民币市值")
+    expect(header).to_have_attribute("aria-sort", "descending")
+    header.get_by_role("button").click()
+    expect(header).to_have_attribute("aria-sort", "ascending")
+    expect(values).to_have_count(8)
     print("12 switches, zero horizontal change", baseline)
     page.get_by_role("button", name="收益分析", exact=True).click()
     expect(page.get_by_role("button", name="刷新估值")).to_be_visible()

@@ -90,9 +90,7 @@ function DateFilters({ start, end, onStart, onEnd }: { start: string; end: strin
     <Input type="date" name="end" label="结束日期" value={end} onChange={e => onEnd(e.target.value)} /></>
 }
 function tradeTone(kind: TradeKind) {
-  if (kind === 'sell' || kind === 'split') return 'badge warn'
-  if (kind === 'dividend' || kind === 'reinvest') return 'badge info'
-  return 'badge'
+  return 'badge kind-' + kind
 }
 function TradeNote({ note, longNote }: { note: string; longNote: boolean }) {
   const [expanded, setExpanded] = useState(false)
@@ -166,7 +164,7 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
   return (
     <article className="panel trade-card">
       <div className="split trade-header">
-        <div className="holding-card-id">
+        <div className="asset-id">
           {p && <AssetMonogram kind={p.kind} size="sm" />}
           <div style={{ minWidth: 0 }}>
             <div className="trade-title">
@@ -254,7 +252,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
                 if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.historyLayout', value ? 'table' : 'cards')
               }}
               options={[
-                { value: false, label: 'Bento 卡片', icon: 'grid' },
+                { value: false, label: '卡片', icon: 'grid' },
                 { value: true, label: '紧凑对账表', icon: 'table' },
               ]}
             />
@@ -273,7 +271,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         {!closed.length && <p className="panel empty">暂无已清仓标的</p>}
         {closed.map(p => <article key={p.product_id} className="panel holding">
           <div className="split">
-            <div className="holding-card-id">
+            <div className="asset-id">
               <AssetMonogram kind={p.kind} size="sm" />
               <div>
                 <h3>{p.name} · {p.code}</h3>
@@ -333,7 +331,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         transition={TRANSITION_SWITCH}
       >
         <table><thead><tr>
-          <th>业务日期</th><th>账户 / 标的</th><th>交易类型</th><th>原币金额 / 费用</th><th>业务日汇率</th><th>人民币折算</th><th>人民币已实现盈亏</th>{owner && <th>操作</th>}
+          <th>业务日期</th><th>账户 / 标的</th><th>交易类型</th><th className="num">原币金额 / 费用</th><th className="num">业务日汇率</th><th className="num">人民币折算</th><th className="num">人民币已实现盈亏</th>{owner && <th className="num">操作</th>}
         </tr></thead><tbody>{visible.map(t => {
           const a = accounts.find(item => item.id === t.account_id)
           const p = products.find(item => item.id === t.product_id)
@@ -341,12 +339,12 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
             <td>{a ? `${a.platform} · ${a.name}` : t.account_id} / {p?.name ?? t.product_id}<small>{p?.code}{!hidden && t.note ? ' · ' + t.note : ''}</small></td>
             <td>{tradeLabels[t.kind]}{t.quantity != null && <small>{numberText(t.quantity, hidden)} {p?.kind.endsWith('_stock') ? '股' : '份'}{t.price != null ? ' @ ' + money(t.price, hidden, t.currency, false, priceDigits(p?.kind ?? 'fund')) : ''}</small>}
               {t.ratio != null && <small>拆股 {numberText(t.ratio, hidden)} 倍</small>}</td>
-            <td>{t.kind === 'split' ? '—' : <>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}</>}
+            <td className="num">{t.kind === 'split' ? '—' : <>{t.currency} {money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}</>}
               {t.kind !== 'split' && t.kind !== 'money_update' && <small>费用 {money(t.fee, hidden, t.currency)}</small>}
               {t.kind === 'money_update' && <small>{t.income_mode === 'incremental' ? '新增收益' : '累计收益'} {money(t.income, hidden, t.currency)}</small>}</td>
-            <td>{t.kind === 'split' ? '—' : <>{numberText(t.fx_rate, hidden, 4)}<small>{t.business_fx.business_date ?? '—'} · {sourceLabel(t.business_fx)}</small><Status quote={t.business_fx} /></>}</td>
-            <td>{t.kind === 'split' || t.kind === 'money_update' ? '—' : money(t.cash_cny, hidden)}</td>
-            <td>{t.kind === 'sell' ? <Pnl value={t.realized_cny} hidden={hidden} /> : '—'}</td>
+            <td className="num">{t.kind === 'split' ? '—' : <>{numberText(t.fx_rate, hidden, 4)}<small>{t.business_fx.business_date ?? '—'} · {sourceLabel(t.business_fx)}</small><Status quote={t.business_fx} /></>}</td>
+            <td className="num">{t.kind === 'split' || t.kind === 'money_update' ? '—' : money(t.cash_cny, hidden)}</td>
+            <td className="num">{t.kind === 'sell' ? <Pnl value={t.realized_cny} hidden={hidden} /> : '—'}</td>
             {owner && <td><div className="actions"><button onClick={() => edit(t)}>更正</button><button className="danger-subtle" onClick={() => remove(t)}>删除</button></div></td>}
           </tr>
         })}</tbody></table>

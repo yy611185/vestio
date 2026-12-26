@@ -17,6 +17,9 @@ from ledger.db import write
 
 
 def choose(trigger, value):
+    # Scrolling closes an open list, so let the click's auto-scroll settle first.
+    trigger.scroll_into_view_if_needed()
+    trigger.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     trigger.click()
     list_id = trigger.get_attribute("aria-controls")
     trigger.page.locator(f'[id="{list_id}"] [role="option"][data-value="{value}"]').click()
@@ -96,7 +99,7 @@ def exercise(browser, origin, root, invite):
     page.get_by_role("button", name="紧凑对账表", exact=True).click()
     expect(page.locator("tbody tr")).to_have_count(1)
     expect(page.locator("tbody")).to_contain_text("长期 / 海外基金")
-    page.get_by_role("button", name="Bento 卡片", exact=True).click()
+    page.get_by_role("button", name="卡片", exact=True).click()
     page.locator(".sidebar").get_by_text("资产总览").click()
     expect(page.locator("main")).to_contain_text("海外基金")
     page.locator(".sidebar").get_by_text("设置").click()

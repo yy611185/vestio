@@ -172,7 +172,7 @@ internal fun VestioTopBar(
                 ) {
                     IconButton(
                         onClick = onTogglePrivacy,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Crossfade(hidden, animationSpec = VestioMotion.micro(), label = "TopPrivacyIcon") { masked ->
                             AppIcon(
@@ -183,10 +183,10 @@ internal fun VestioTopBar(
                             )
                         }
                     }
-                    Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         IconButton(
                             onClick = onShowAlerts,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             AppIcon(
                                 icon = VestioIcon.Bell,
@@ -199,10 +199,10 @@ internal fun VestioTopBar(
                             Box(
                                 Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 3.dp, end = 2.dp)
+                                    .padding(top = 7.dp, end = 5.dp)
                                     .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
                                     .clip(CircleShape)
-                                    .background(extended.danger)
+                                    .background(extended.warn)
                                     .padding(horizontal = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {

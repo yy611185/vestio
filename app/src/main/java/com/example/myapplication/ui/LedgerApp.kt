@@ -838,7 +838,7 @@ internal fun StatusBanner(
             ) { Text("查看溯源", style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium)) }
             if (onDismiss != null) IconButton(
                 onDismiss,
-                modifier = Modifier.size(34.dp).semantics { contentDescription = "关闭提示" }
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "关闭提示" }
             ) {
                 AppIcon(VestioIcon.Close, tier = IconTier.Sm, tint = ink)
             }
@@ -868,6 +868,7 @@ internal fun <T> Chips(options: List<T>, selected: T, label: (T) -> String, onSe
             val shape = RoundedCornerShape(999.dp)
             Box(
                 Modifier
+                    .minimumInteractiveComponentSize()
                     .height(34.dp)
                     .clip(shape)
                     .background(if (active) colors.primary else colors.surface)

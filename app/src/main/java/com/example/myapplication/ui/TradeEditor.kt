@@ -188,7 +188,7 @@ internal fun TradeEditor(
                             "全部卖出",
                             style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.SemiBold),
                             color = LocalLedgerColors.current.info,
-                            modifier = Modifier.clickable { fields[Field.Shares] = current.metrics.quantity }
+                            modifier = Modifier.tapTarget { fields[Field.Shares] = current.metrics.quantity }
                         )
                     }
                 }
