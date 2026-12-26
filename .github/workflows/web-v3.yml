@@ -40,13 +40,14 @@ jobs:
           tar czf - -C web/dist . | "${remote[@]}" "cd '$DIR' && mkdir -p '$tag/dist' && tar xzf - -C '$tag/dist'"
           "${remote[@]}" "cd '$DIR' && bash -se -- '$tag'" <<'REMOTE'
           set -euo pipefail
+          {
           tag=$1
           export IMAGE_PREFIX=$(sed -n 's/^IMAGE_PREFIX=//p' .last-release)
           export IMAGE_TAG=$(sed -n 's/^IMAGE_TAG=//p' .last-release)
           [[ "$IMAGE_TAG" == sha-e3951b415d1e || "$IMAGE_TAG" == v1.0.6 ]]
           compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml)
           audit() {
-            "${compose[@]}" exec -T db psql -X -v ON_ERROR_STOP=1 -U ledger -d ledger -c 'BEGIN READ ONLY; SELECT count(*) AS ledgers, count(distinct owner_id) AS owners, (SELECT count(*) FROM accounts) AS accounts, (SELECT count(*) FROM trades) AS trades FROM ledgers; COMMIT;'
+            "${compose[@]}" exec -T db psql -X -v ON_ERROR_STOP=1 -U ledger -d ledger -c 'BEGIN READ ONLY; SELECT count(*) AS ledgers, count(distinct owner_id) AS owners, (SELECT count(*) FROM accounts) AS accounts, (SELECT count(*) FROM trades) AS trades FROM ledgers; SELECT l.archived, count(distinct a.id) AS account_count, count(t.id) AS trade_count, EXISTS (SELECT 1 FROM login_sessions s WHERE s.user_id=l.owner_id AND s.expires>now()) AS has_session FROM ledgers l LEFT JOIN accounts a ON a.ledger_id=l.id LEFT JOIN trades t ON t.account_id=a.id GROUP BY l.id ORDER BY l.id; COMMIT;'
             "${compose[@]}" ps -q db api | xargs docker inspect -f '{{.Name}} {{.State.StartedAt}} {{range .Mounts}}{{.Name}} {{end}}'
           }
           audit
@@ -64,4 +65,5 @@ jobs:
           audit
           trap - ERR
           echo "$tag" > .last-web-release
+          } </dev/null
           REMOTE
