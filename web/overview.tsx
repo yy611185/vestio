@@ -1,10 +1,13 @@
-import { useState, type ReactNode } from 'react'
-import type { Amount, AssetKind, Client, Portfolio, Position, Quote } from './api'
+import { useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
+import type { Account, Amount, AssetKind, Client, Portfolio, Position, Quote } from './api'
 import { assetLabels, Exact, money, numberText, sessionLabels, sign, sourceLabel } from './format'
 import { MaskedValue, PillStrip, Segmented } from './motion-primitives'
 import { useResource } from './pages'
 import { AssetTag, Pnl, priceDigits, Status, tags } from './portfolio'
-import { AssetTrend, type TrendDay } from './trend'
+import { AssetTrend, PriceTrend, useCardPreview, type TrendDay, type TrendRange } from './trend'
+import { AppIcon } from './icons'
+import { ArrowUpDown, ArrowUpRight, ChevronRight, Coins, Wallet } from 'lucide-react'
+import './overview.css'
 
 type Category = AssetKind | 'cash'
 type SortKey = 'value' | 'pnl'
@@ -52,7 +55,7 @@ export function AllocationBand({ slices, selected, onSelect }: {
   return <div className="band" aria-hidden="true">
     {slices.map((item, i) => <i key={item.key} onClick={onSelect && (() => onSelect(item.key))}
       className={(selected && selected !== item.key ? 'dimmed' : '') + (onSelect ? ' selectable' : '')}
-      style={{ flexGrow: item.share.toNumber(), background: `var(--k${i + 1})` }} />)}
+      style={{ flexGrow: item.share.toNumber(), background: item.key === 'cash' ? 'var(--cash-fill)' : `var(--k${i + 1})` }} />)}
   </div>
 }
 
@@ -66,15 +69,57 @@ function quoteNote(quote: Quote) {
   return [quote.session && sessionLabels[quote.session], date].filter(Boolean).join(' ') || sourceLabel(quote)
 }
 
-export function Overview({ report, client, path, version, hidden, history, funds, open, update, onboarding }: {
+export type OverviewSnapshot = {
+  path: string; category: Category | ''; platform: string; compact: boolean; range: TrendRange
+  sort: { key: SortKey; ascending: boolean }; scroll: number; expanded: boolean; tableScroll: number
+}
+
+type CashBalance = { account_id: number; currency: string; amount: string; fx: Quote }
+const cashBalances = (data: { balances: CashBalance[] }) =>
+  data.balances.filter(b => !new Exact(b.amount).eq(0))
+
+function CashPreview({ client, path, accounts }: { client: Client; path: string; accounts: Account[] }) {
+  const { element, result } = useCardPreview(client, path + '/funds', cashBalances)
+  return <div className="cash-preview" ref={element}>
+    {result?.slice(0, 3).map(b => {
+      const account = accounts.find(a => a.id === b.account_id)
+      return <div key={b.account_id + b.currency}>
+        <span title={account?.name}>{account?.platform ?? account?.name ?? '账户 ' + b.account_id} · {b.currency}</span>
+        <span>{b.currency !== 'CNY' && b.fx.status !== 'fresh' && <Status quote={b.fx} />} {money(b.amount, false, b.currency)}</span>
+      </div>
+    })}
+    {result && result.length > 3 && <small>另有 {result.length - 3} 项余额</small>}
+  </div>
+}
+
+export function Overview({ report, client, path, version, hidden, history, funds, open: openProduct, update, onboarding,
+  accounts = [], restore, valuation, alertNote, fx, onAnalysis }: {
   report: Portfolio; client: Client; path: string; version: number; hidden: boolean
   history: () => void; funds: () => void; open: (id: number) => void
   update?: (id: number, accountId?: number) => void; onboarding?: boolean
+  accounts?: Account[]; restore?: MutableRefObject<OverviewSnapshot | null>
+  valuation?: ReactNode; alertNote?: ReactNode; fx?: ReactNode; onAnalysis?: () => void
 }) {
-  const [platform, setPlatform] = useState('')
-  const [category, setCategory] = useState<Category | ''>('')
-  const [compact, setCompact] = useState(() => !window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.layout') === 'table')
-  const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: 'value', ascending: false })
+  const [saved] = useState(() => restore?.current?.path === path ? restore.current : null)
+  const [platform, setPlatform] = useState(saved?.platform ?? '')
+  const [category, setCategory] = useState<Category | ''>(saved?.category ?? '')
+  const [compact, setCompact] = useState(() => saved?.compact ??
+    (!window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.layout') === 'table'))
+  const [sort, setSort] = useState<OverviewSnapshot['sort']>(saved?.sort ?? { key: 'value', ascending: false })
+  const [range, setRange] = useState<TrendRange>(saved?.range ?? 'all')
+  const [expanded, setExpanded] = useState(saved?.expanded ?? false)
+  const table = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!saved) return
+    if (restore) restore.current = null
+    window.scrollTo(0, saved.scroll)
+    if (table.current) table.current.scrollLeft = saved.tableScroll
+  }, [restore, saved])
+  const open = (id: number) => {
+    if (restore) restore.current = { path, platform, category, compact, sort, range, expanded,
+      scroll: window.scrollY, tableScroll: table.current?.scrollLeft ?? 0 }
+    openProduct(id)
+  }
   const [retry, setRetry] = useState(0)
   const { totals, positions } = report
   const closedCount = report.closed_positions?.length ?? 0
@@ -87,6 +132,9 @@ export function Overview({ report, client, path, version, hidden, history, funds
   const days = analysis.data?.days
   const latest = days && days.length > 1 ? days[days.length - 1] : undefined
 
+  const quoteDate = positions.filter(p => p.kind !== 'money').flatMap(p => p.accounts)
+    .map(a => (a.valuation.business_date ?? a.valuation.as_of)?.slice(0, 10)).filter(Boolean).sort().at(-1)
+
   const negativeCash = totals.cash_cny != null && new Exact(totals.cash_cny).lt(0)
   const unvalued = positions.flatMap(p => p.accounts).filter(a => a.market_value_cny == null).length
   const { slices, total } = allocate(report)
@@ -95,7 +143,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
   const legend = hidden ? present : [...slices.map(s => s.key), ...present.filter(key => !slices.some(s => s.key === key))]
   const color = (key: Category) => {
     const rank = hidden ? -1 : slices.findIndex(s => s.key === key)
-    return rank < 0 ? 'var(--border)' : `var(--k${rank + 1})`
+    return rank < 0 ? 'var(--border)' : key === 'cash' ? 'var(--cash-fill)' : `var(--k${rank + 1})`
   }
   const share = (value: Amount) => hidden ? '****' : value == null || !total.gt(0) || new Exact(value).lt(0) ? '—'
     : new Exact(value).div(total).times(100).toFixed(1) + '%'
@@ -134,38 +182,52 @@ export function Overview({ report, client, path, version, hidden, history, funds
     </th>
   }
   const updateButton = (p: Position, accountId?: number) => <button type="button" className="link"
-    onClick={e => { e.stopPropagation(); update!(p.product_id, accountId) }}>更新余额</button>
+    onClick={e => { e.stopPropagation(); update!(p.product_id, accountId) }}><AppIcon name="penLine" tier="xs" /> 更新余额</button>
 
-  return <>
-    <section className="hero" aria-label="资产总览指标">
+  return <div className="overview-page">
+    <div className="overview-summary">
+    <section className="hero overview-card" aria-label="资产总览指标">
       <div className="hero-main">
-        <span className="hero-label">净资产</span>
+        <div className="hero-label"><span>净资产</span>
+          <small>人民币{quoteDate && ' · 行情截至 ' + quoteDate.slice(5, 7) + '月' + quoteDate.slice(8) + '日'}</small>
+          {valuation}
+        </div>
         <strong className={'net' + (totals.net_assets_cny === null ? ' pending' : '')}>
           <MaskedValue hidden={hidden}>
             {hidden ? '****' : totals.net_assets_cny === null ? '部分资产待估值' : <NetAssets value={totals.net_assets_cny} />}
           </MaskedValue>
         </strong>
         {totals.market_value_cny === null && <p className="muted tnum">已估值持仓 {money(totals.known_market_value_cny, hidden)}，另有 {unvalued} 项待估值</p>}
-        {cashUnknown && <p className="warn">部分现金缺少汇率，暂无法折算，请在资金与对账中查看。</p>}
+        {cashUnknown && <p className="warn">部分现金缺少汇率，暂无法折算，请在「财务 → 现金」中查看。</p>}
         <dl className="facts">
-          {!empty && <div><dt>较前一日</dt><dd><MaskedValue hidden={hidden}>
+          {!empty && <div><dt title="较前一日，已扣除资金进出">当日净收益<span className="sr-only">（较前一日）</span></dt><dd><MaskedValue hidden={hidden}>
             {hidden ? '****' : analysis.loading && !days ? <span className="muted">计算中</span> : latest?.gain == null ? '—' : <Pnl value={latest.gain} hidden={false} />}
           </MaskedValue></dd></div>}
           <div><dt>累计盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.net_pnl_cny} hidden={hidden} /></MaskedValue></dd></div>
           {hasCash && <div><dt>其中现金</dt><dd><MaskedValue hidden={hidden}>{money(totals.cash_cny, hidden)}</MaskedValue></dd></div>}
         </dl>
       </div>
+      {!empty && !hidden && <AssetTrend days={days} range={range} setRange={setRange} loading={analysis.loading}
+        error={analysis.error} retry={() => setRetry(n => n + 1)} />}
+      {hidden && !empty && <div className="trend-hidden"><AppIcon name="eyeOff" tier="lg" />金额已隐藏</div>}
+    </section>
+    <div className="overview-aside">
+      <section className={'overview-card composition' + (expanded ? ' expanded' : '')}>
+      <div className="overview-heading">
+        <h2><AppIcon name="layers" tier="md" />收益构成</h2>
+        {onAnalysis && <button className="link overview-analysis" type="button" onClick={onAnalysis}>查看收益 <ChevronRight size={14} /></button>}
+        <button className="link composition-toggle" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '展开明细'}</button>
+      </div>
       <dl className="breakdown" aria-label="收益构成">
         <div><dt>未实现盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.unrealized_cny} hidden={hidden} /></MaskedValue>{heldRate && <Rate value={heldRate} />}</dd></div>
         <div><dt>已实现盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.realized_cny} hidden={hidden} /></MaskedValue></dd></div>
         <div><dt>累计净分红</dt><dd><MaskedValue hidden={hidden}>{money(totals.dividends_cny, hidden)}</MaskedValue></dd></div>
         {hasCash && <div title="利息减独立费用及税费，已计入累计盈亏，不含现金汇兑"><dt>现金净收益</dt><dd><MaskedValue hidden={hidden}>{money(totals.cash_income_cny, hidden)}</MaskedValue></dd></div>}
+        <div><dt>累计盈亏</dt><dd><MaskedValue hidden={hidden}><Pnl value={totals.net_pnl_cny} hidden={hidden} /></MaskedValue></dd></div>
       </dl>
     </section>
-
-    {!empty && !hidden && <AssetTrend days={days} loading={analysis.loading} error={analysis.error} retry={() => setRetry(n => n + 1)} />}
-
-    {present.length > 0 && <section className="allocation" aria-label="资产分布">
+    {present.length > 0 && <section className="allocation overview-card" aria-label="资产分布">
+      <h2><AppIcon name="overview" tier="md" />资产配置</h2>
       {!hidden && total.gt(0) && <AllocationBand selected={activeCategory} onSelect={selectCategory}
         slices={slices.map(s => ({ key: s.key, share: s.amount.div(total) }))} />}
       <div className="band-legend">
@@ -184,20 +246,33 @@ export function Overview({ report, client, path, version, hidden, history, funds
       </small>}
     </section>}
 
+    </div>
+    </div>
+    {alertNote}
     {!empty && <section className="holdings">
       <div className="holdings-bar">
-        <h2>持仓 <small className="tnum">{rows.length} 项</small></h2>
-        {platforms.length > 1 && <PillStrip className="scrollable" ariaLabel="平台筛选" value={activePlatform}
+        <h2><AppIcon name="candlestick" tier="lg" />持仓</h2>
+        {!!present.length && <PillStrip<Category | ''> className="scrollable category-filter" ariaLabel="类别筛选" value={activeCategory}
+          onChange={selectCategory} options={[{ value: '', label: '全部' }, ...present.map(value => ({ value, label: categoryLabel(value) }))]} />}
+        {platforms.length > 1 && <PillStrip className="scrollable platform-filter" ariaLabel="平台筛选" value={activePlatform}
           onChange={value => setPlatform(prev => prev === value ? '' : value)}
           options={['', ...platforms].map(value => ({ value, label: value || '全部' }))} />}
         <div className="holdings-tools">
           {closedCount > 0 && <button type="button" className="link" onClick={history}>已清仓 {closedCount}</button>}
+          {!hidden && !compact && positions.length > 1 && <label className="card-sort" title="持仓排序">
+            <ArrowUpDown size={16} />
+            <select aria-label="持仓排序" value={sort.key + (sort.ascending ? '-asc' : '-desc')}
+              onChange={e => setSort({ key: e.target.value.startsWith('value') ? 'value' : 'pnl', ascending: e.target.value.endsWith('asc') })}>
+              <option value="value-desc">市值从高到低</option><option value="value-asc">市值从低到高</option>
+              <option value="pnl-desc">盈亏从高到低</option><option value="pnl-asc">盈亏从低到高</option>
+            </select>
+          </label>}
           {positions.length > 0 && <Segmented ariaLabel="持仓布局" value={compact}
             onChange={value => {
               setCompact(value)
               if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.layout', value ? 'table' : 'cards')
             }}
-            options={[{ value: false, label: '列表' }, { value: true, label: '紧凑对账表' }]} />}
+            options={[{ value: false, label: '卡片', icon: 'grid' }, { value: true, label: '对账表', icon: 'table' }]} />}
         </div>
       </div>
 
@@ -207,7 +282,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
           : activePlatform || activeCategory
             ? <><p>当前筛选下没有持仓记录</p><button type="button" onClick={() => { setPlatform(''); setCategory('') }}>重置筛选</button></>
             : <p>当前账本还没有持仓</p>}
-      </div> : compact ? <div className="table-wrap" role="region" aria-label="紧凑对账表" tabIndex={0}>
+      </div> : compact ? <div className="table-wrap overview-card" ref={table} role="region" aria-label="紧凑对账表" tabIndex={0}>
         <table className="reconcile-table">
           <thead><tr><th>标的与账户</th><th>估值来源与状态</th><th className="num">原币市值与份额</th>
             {sortHeader('value', '人民币市值')}{sortHeader('pnl', '未实现盈亏')}<th className="num">操作</th></tr></thead>
@@ -234,45 +309,61 @@ export function Overview({ report, client, path, version, hidden, history, funds
                   : <button type="button" className="link" onClick={() => open(p.product_id)}>核对</button>}</td>
               </tr>
             }))}
+            {showCash && <tr className="cash-row">
+              <td>现金<small>各账户折合人民币</small></td>
+              <td>{totals.cash_cny === null ? '待汇率' : '账户余额'}</td><td className="num">—</td>
+              <td className="num"><strong>{totals.cash_cny === null ? '待汇率' : money(totals.cash_cny, hidden)}</strong></td>
+              <td className="num"><Pnl value={totals.cash_income_cny} hidden={hidden} /><small>现金净收益</small></td>
+              <td className="num"><button className="link" type="button" onClick={funds}>核对现金</button></td>
+            </tr>}
           </tbody>
         </table>
-      </div> : <div className="holding-scroll"><table className="holding-list">
-        <thead><tr><th>标的</th><th className="num">占比</th><th className="num">现价或净值</th>{sortHeader('value', '人民币市值')}{sortHeader('pnl', '未实现盈亏')}</tr></thead>
-        <tbody>
+      </div> : <div className="holding-grid">
           {rows.map(({ p, accounts, value, quantity, cost, pnl }) => {
             const isMoney = p.kind === 'money'
             const lead = (accounts.find(a => a.valuation.status !== 'fresh') ?? accounts[0]).valuation
             const price = accounts.find(a => a.valuation.value != null)?.valuation.value
             const fx = p.currency === 'CNY' ? undefined : accounts.find(a => a.fx.status !== 'fresh')?.fx
             const rate = hidden || isMoney ? null : returnRate(cost, pnl)
-            const degraded: ReactNode = <>{lead.status !== 'fresh' && <Status quote={lead} />}{fx && <> 汇率 <Status quote={fx} /></>}</>
-            const profit = pnl == null ? isMoney ? '—' : '待估值' : <Pnl value={pnl} hidden={hidden} />
-            return <tr className="holding" key={p.product_id} onClick={() => open(p.product_id)}>
-              <td><div className="asset-cell"><i style={{ background: color(p.kind) }} aria-hidden="true" /><div>
-                <button type="button" className="link asset-name" onClick={e => { e.stopPropagation(); open(p.product_id) }}>{p.name}</button>
-                <small><AssetTag kind={p.kind} />{!isMoney && ' · ' + p.code} · {[...new Set(accounts.map(a => a.platform))].join('、')}{accounts.length > 1 && ` ${accounts.length} 个账户`}</small>
-                <small className="narrow-only">{degraded}{isMoney && update && <> {updateButton(p, accounts.length === 1 ? accounts[0].account_id : undefined)}</>}</small>
-              </div></div></td>
-              <td className="num wide-only">{share(value)}</td>
-              <td className="num wide-only">{isMoney
-                ? <>{update ? updateButton(p, accounts.length === 1 ? accounts[0].account_id : undefined) : '手填余额'}<small>{lead.status === 'fresh' ? '校对 ' + ((lead.business_date ?? lead.as_of)?.slice(5, 10) ?? '—') : <Status quote={lead} />}</small></>
-                : <>{price == null ? '待估值' : money(price, hidden, p.currency, false, priceDigits(p.kind))}
-                  <small title={'来源 ' + sourceLabel(lead)}>{lead.status === 'fresh' ? quoteNote(lead) : lead.status === 'stale_fallback' ? <><Status quote={lead} /> {sourceLabel(lead)}</> : null}{fx && <> 汇率 <Status quote={fx} /></>}</small></>}</td>
-              <td className="num"><strong className="holding-value">{value == null ? '待估值' : money(value, hidden)}</strong>
-                {!isMoney && <small className="wide-only">{numberText(quantity, hidden)}{p.kind.endsWith('_stock') ? ' 股' : ' 份'}</small>}
-                <small className="narrow-only">{profit} {rate && <Rate value={rate} />}</small></td>
-              <td className="num wide-only">{profit}<small>{isMoney ? '累计收益' : rate && <Rate value={rate} />}</small></td>
-            </tr>
+            const stock = p.kind.endsWith('_stock')
+            // The API supports a whole product or one account. Never mix in other platforms.
+            const preview = !hidden && !isMoney && price != null && (!activePlatform || accounts.length === 1)
+              ? path + '/products/' + p.product_id + '/chart' + (activePlatform ? '?account_id=' + accounts[0].account_id : '') : null
+            return <article className="holding overview-card" key={p.product_id} onClick={() => open(p.product_id)}>
+              <div className="holding-head">
+                <button type="button" className="link asset-name">
+                  {isMoney ? <Coins size={16} /> : <AppIcon name={stock ? 'candlestick' : 'layers'} />}{p.name}
+                </button>
+                {rate && <Rate value={rate} />}
+              </div>
+              <div className="holding-meta"><AssetTag kind={p.kind} />{!isMoney && ' · ' + p.code} · {[...new Set(accounts.map(a => a.platform))].join('、')}{accounts.length > 1 && ` · ${accounts.length} 个账户`}</div>
+              <strong className="holding-value">{value == null ? '待估值' : money(value, hidden)}</strong>
+              <div className="holding-income">{isMoney && '累计收益 '}{pnl == null ? isMoney ? '—' : '待估值' : <Pnl value={pnl} hidden={hidden} />}
+                {!hidden && <small>占比 {share(value)}</small>}
+              </div>
+              {preview && <PriceTrend key={preview + ':' + version} path={preview} client={client} />}
+              <div className="holding-foot">
+                <span title={'来源 ' + sourceLabel(lead)}>
+                  {!isMoney && (price == null ? '待估值' : money(price, hidden, p.currency, false, priceDigits(p.kind)))}
+                  {lead.status !== 'fresh' ? <Status quote={lead} /> : <span>{isMoney ? '校对 ' : ''}{quoteNote(lead)}</span>}
+                  {fx && <> 汇率 <Status quote={fx} /></>}
+                </span>
+                {isMoney ? update ? updateButton(p, accounts.length === 1 ? accounts[0].account_id : undefined) : '手填余额'
+                  : <span>{numberText(quantity, hidden)}{stock ? ' 股' : ' 份'}</span>}
+              </div>
+            </article>
           })}
-          {showCash && <tr className="cash-row" onClick={funds}>
-            <td><div className="asset-cell"><i style={{ background: color('cash') }} aria-hidden="true" /><div>
-              <button type="button" className="link asset-name" onClick={e => { e.stopPropagation(); funds() }}>现金</button><small>各账户折合人民币</small></div></div></td>
-            <td className="num wide-only">{share(totals.cash_cny)}</td><td className="wide-only" />
-            <td className="num"><strong className="holding-value">{totals.cash_cny === null ? '待汇率' : money(totals.cash_cny, hidden)}</strong></td>
-            <td className="wide-only" />
-          </tr>}
-        </tbody>
-      </table></div>}
+          {showCash && <article className="cash-row overview-card" onClick={funds}>
+            <div className="holding-head">
+              <button type="button" className="link asset-name"><Wallet size={16} />现金</button>
+              <ArrowUpRight size={16} />
+            </div>
+            <div className="holding-meta">各账户折合人民币{!hidden && ' · 占比 ' + share(totals.cash_cny)}</div>
+            <strong className="holding-value">{totals.cash_cny === null ? '待汇率' : money(totals.cash_cny, hidden)}</strong>
+            {!hidden && <CashPreview key={path + ':' + version} client={client} path={path} accounts={accounts} />}
+          </article>}
+      </div>}
     </section>}
-  </>
+    {fx}
+  </div>
 }

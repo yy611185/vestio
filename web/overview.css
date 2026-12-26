@@ -1,0 +1,192 @@
+/* Shared by the overview and the allocation summary in performance. */
+.band {
+  --cash-fill: repeating-linear-gradient(130deg, transparent 0 3px, var(--trend-gold, #997844) 3px 4px);
+  display: flex; gap: 3px; height: 11px; border-radius: 6px; overflow: hidden;
+}
+.band i { flex: 0 1 0; min-width: 2px; border-radius: 1px; transition: opacity var(--dur-switch) var(--ease-enter); }
+.band i.selectable { cursor: pointer; }
+.band:hover i.selectable:not(:hover), .band .dimmed, .band-legend .dimmed { opacity: .4; }
+
+.overview-page {
+  --trend-gold: #a28253;
+  --trend-shade: #a28b6b;
+  --cash-fill: repeating-linear-gradient(130deg, transparent 0 3px, var(--trend-gold) 3px 4px);
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;
+}
+.overview-summary { display: grid; grid-template-columns: minmax(0, 2.04fr) minmax(325px, 1fr); gap: 16px; }
+.overview-card {
+  min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 3px 12px rgb(63 48 28 / 2%);
+}
+.overview-page h2 {
+  display: flex; align-items: center; gap: 9px; font-weight: 650; font-size: 19px;
+  font-family: var(--serif, "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif);
+}
+.overview-page h2 svg, .holding-head .asset-name svg { color: var(--secondary); flex: none; }
+.overview-heading { display: flex; align-items: center; justify-content: space-between; }
+.overview-heading button.link { display: inline-flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 13px; }
+.overview-heading .composition-toggle.link { display: none; }
+
+/* Net assets and the full-bleed daily series. */
+.overview-summary .hero {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap;
+  overflow: hidden; gap: 10px; justify-content: center; container-type: inline-size;
+}
+.hero-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 22px 31px 0; }
+.hero-main:only-child { padding-bottom: 24px; }
+.hero-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; color: var(--ink); font-size: 16px; }
+.hero:has(.asset-trend) .hero-label { padding-right: 238px; }
+.hero-label small { color: var(--secondary); font-size: 13px; }
+.hero-label .valuation-button {
+  height: 31px; min-height: 0; font-size: 13px; background: transparent; color: var(--secondary);
+  border: 1px solid var(--border); border-radius: 9px; padding: 0 10px; gap: 6px;
+}
+.hero-label .valuation-button:hover { background: var(--subtle); }
+.hero-main .net {
+  overflow-wrap: anywhere; font-weight: 325; font-size: clamp(38px, 8.6cqw, 72px);
+  letter-spacing: -.055em; line-height: 1.13; font-variant-numeric: proportional-nums;
+}
+.hero-main .net > span { max-width: 100%; }
+.hero-main .net.pending { font-size: 24px; letter-spacing: 0; line-height: 1.5; }
+.net-currency { font-size: .56em; color: var(--secondary); vertical-align: .34em; margin-right: 7px; }
+.net-fraction { font-size: .54em; color: var(--muted); letter-spacing: -.036em; }
+.facts { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 24px; margin-top: 2px; }
+.facts > div { display: flex; align-items: baseline; gap: 8px; }
+.facts dt, .breakdown dt { color: var(--secondary); }
+.facts dd { font-weight: 500; }
+.trend-hidden { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 110px; flex: 1; color: var(--muted); }
+.hero .asset-trend { display: flex; flex-direction: column; gap: 0; min-width: 0; flex: 1; margin: 0; padding-bottom: 10px; }
+.asset-trend > .pill-strip { position: absolute; right: 22px; top: 20px; background: transparent; }
+.asset-trend > .pill-strip button { height: 34px; font-size: 13px; padding: 0 10px; }
+.asset-trend > .pill-strip .pill-strip-bg { background: var(--track); }
+.asset-trend-frame { position: relative; flex: 1; min-height: 208px; min-width: 0; color: var(--ink); display: grid; align-items: center; }
+.asset-trend-frame svg { position: absolute; inset: 0; display: block; touch-action: pan-y; cursor: crosshair; }
+.asset-trend-frame > p { text-align: center; padding: 12px; }
+.trend-readout {
+  position: absolute; top: 4px; width: 176px; pointer-events: none; display: grid; justify-items: center;
+  padding: 7px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+  box-shadow: var(--shadow-float); color: var(--ink); line-height: 1.4;
+}
+.trend-readout span { font-size: 12px; color: var(--muted); }
+.asset-trend-axis { display: flex; align-items: center; justify-content: space-between; padding: 5px 22px 0; font-size: 11px; color: var(--muted); }
+.asset-trend > small { padding: 0 22px; }
+
+/* Composition and interactive allocation legend. */
+.overview-aside { min-width: 0; display: grid; gap: 16px; }
+.overview-aside .overview-card { padding: 23px 26px; display: flex; flex-direction: column; gap: 16px; }
+.breakdown { display: grid; gap: 12px; min-width: 0; flex: 1; }
+.breakdown > div { display: flex; align-items: baseline; gap: 12px; justify-content: space-between; }
+.breakdown dt { flex: none; }
+.breakdown dd { display: flex; justify-content: flex-end; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; text-align: right; overflow-wrap: anywhere; font-size: 15px; }
+.breakdown dd > span { max-width: 100%; }
+.breakdown .return-rate { font-size: 12px; }
+.breakdown > div:last-child { padding-top: 14px; margin-top: 3px; border-top: 1px solid var(--divider); }
+.breakdown > div:last-child dd { font-size: 17px; }
+.overview-aside .allocation { margin: 0; }
+.band-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px 10px; margin: 0 -5px; }
+.band-legend button {
+  display: grid; grid-template-columns: 8px auto; align-items: center; gap: 1px 6px; text-align: left;
+  background: transparent; color: var(--secondary); font-weight: 400; font-size: 13px; padding: 2px 5px; height: auto;
+}
+.band-legend button:hover, .band-legend button[aria-pressed="true"] { background: var(--subtle); color: var(--ink); opacity: 1; }
+.band-legend i { width: 8px; height: 8px; border-radius: 2px; }
+.band-legend strong { grid-column: 2; font-size: 15px; font-weight: 500; color: var(--ink); }
+
+/* Holdings. */
+.holdings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; margin-top: 16px; }
+.holdings-bar { display: flex; align-items: center; gap: 8px 20px; flex-wrap: wrap; min-width: 0; }
+.holdings-bar h2 { font-size: 24px; }
+.holdings-tools { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.holdings-tools .segments button { height: 33px; font-size: 13px; }
+.holdings-tools .segments { border: 1px solid var(--border); }
+.holdings-tools .segment-pill { box-shadow: 0 1px 4px rgb(65 47 17 / 7%); }
+.card-sort { position: relative; width: 32px; height: 32px; display: grid; place-items: center; color: var(--secondary); border-radius: 8px; }
+.card-sort:hover { background: var(--track); }
+.card-sort:focus-within { outline: 2px solid var(--focus-ring); }
+.card-sort select { position: absolute; inset: 0; opacity: 0; min-width: 0; width: 100%; height: 100%; cursor: pointer; }
+.holdings .category-filter { padding: 0; background: transparent; }
+.holdings .category-filter button { border-radius: 0; height: 36px; font-size: 14px; }
+.category-filter .pill-strip-bg { inset: auto 11px 1px; height: 1px; background: var(--ink); }
+.holdings .platform-filter { max-width: min(100%, 305px); }
+.holding-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.holding-grid article {
+  position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: 214px; cursor: pointer;
+  padding: 20px 23px 13px; overflow: hidden; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  transition: border-color .14s, box-shadow .14s;
+}
+.holding-grid article:hover { border-color: var(--control-border); box-shadow: 0 6px 18px rgb(62 42 16 / 5%); }
+.holding-grid article:has(.asset-name:focus-visible) { outline: 2px solid var(--focus-ring); }
+.holding-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.holding-head .asset-name.link {
+  display: inline-flex; align-items: center; gap: 7px; text-align: left; font-size: 16px; font-weight: 600;
+  white-space: normal; min-width: 0; line-height: 1.45;
+}
+.holding-head .return-rate { font-size: 15px; flex: none; }
+.holding-meta { color: var(--secondary); font-size: 12px; margin-top: 3px; }
+.holding-grid .holding-value { font-size: 28px; font-weight: 370; letter-spacing: -.04em; line-height: 1.2; margin-top: 14px; }
+.holding-income { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font-size: 13px; margin-top: 4px; color: var(--secondary); }
+.holding-income small { color: var(--muted); margin-left: auto; }
+.price-trend { margin: 0 -23px; height: 76px; position: absolute; inset: auto 23px 0; z-index: -1; color: var(--trend-gold); }
+.price-trend svg { display: block; width: 100%; height: 100%; }
+.price-trend:has(svg) { background: linear-gradient(transparent 55%, color-mix(in srgb, var(--trend-shade) 13%, transparent) 56%, transparent 100%); }
+.holding-foot { margin-top: auto; padding-top: 37px; color: var(--secondary); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; font-size: 12px; }
+.holding-foot > span { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.holding-foot button.link { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.cash-preview { display: grid; gap: 2px; margin-top: auto; padding-top: 12px; font-size: 12px; color: var(--secondary); }
+.cash-preview > div { display: flex; gap: 8px; justify-content: space-between; }
+.cash-preview > div > span:last-child { flex: none; }
+.holdings .table-wrap { padding: 4px 20px; }
+.reconcile-table { font-variant-numeric: tabular-nums; }
+.reconcile-table td, .reconcile-table th { padding-left: 20px; padding-right: 0; }
+.reconcile-table td:first-child, .reconcile-table th:first-child { padding-left: 0; }
+.reconcile-table .sort { height: 24px; padding: 0; background: transparent; font-size: 12px; font-weight: 400; color: var(--muted); }
+.reconcile-table .sort:hover, .reconcile-table th[aria-sort] .sort { color: var(--ink); }
+.reconcile-table .sort span:not(:empty) { margin-left: 4px; }
+.overview-page .header-fx-strip { flex-wrap: wrap; }
+
+@container (max-width: 630px) {
+  .hero:has(.asset-trend) .hero-label { padding-right: 0; }
+  .asset-trend > .pill-strip { position: static; align-self: center; }
+}
+@media (max-width: 1100px) {
+  .overview-summary { grid-template-columns: minmax(0, 1fr); }
+  .overview-aside { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-aside .overview-card:only-child { grid-column: 1 / -1; }
+  .holding-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .asset-trend-frame { min-height: 230px; }
+}
+@media (max-width: 767px) {
+  .overview-summary, .overview-aside, .overview-page, .holdings, .holding-grid { gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  .hero-main { padding: 17px 17px 0; gap: 8px; }
+  .hero-label { font-size: 14px; gap: 6px; }
+  .hero-label small { font-size: 11px; }
+  .hero-label .valuation-button { font-size: 12px; margin-left: auto; padding: 0 7px; gap: 4px; }
+  .hero-main .net { font-size: clamp(32px, 11cqw, 54px); }
+  .facts { gap: 4px 14px; font-size: 12px; }
+  .facts > div { gap: 4px; }
+  .asset-trend-frame { min-height: 154px; }
+  .asset-trend-axis { padding-inline: 16px; }
+  .asset-trend-axis > span:nth-child(even):not(:last-child) { display: none; }
+  .asset-trend > .pill-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; padding-inline: 12px; position: static; }
+  .overview-aside .overview-card { padding: 17px 18px; gap: 12px; }
+  .overview-heading .composition-toggle.link { display: inline-flex; }
+  .overview-heading .overview-analysis.link, .composition:not(.expanded) .breakdown { display: none; }
+  .band-legend { gap: 6px; }
+  .holdings { margin-top: 8px; }
+  .holdings-bar { gap: 6px; }
+  .holdings-bar h2 { font-size: 21px; gap: 5px; }
+  .holdings .holdings-tools { width: auto; margin-left: auto; gap: 6px; }
+  .holdings-tools .segments button { padding-inline: 8px; }
+  .holdings-tools button.link { font-size: 12px; }
+  .holdings .platform-filter { order: 4; max-width: 100%; }
+  .holdings .category-filter { order: 3; width: 100%; }
+  .holdings .category-filter button { padding-inline: 9px; }
+  .holding-grid article { padding: 17px 18px 12px; min-height: 204px; }
+  .holding-grid .holding-value { font-size: 26px; }
+}
+@media (max-width: 390px) {
+  .holdings-tools .segment-label svg { display: none; }
+  .hero-label small { order: 3; width: 100%; }
+  .holdings .category-filter button { padding-inline: 7px; font-size: 13px; }
+  .category-filter .pill-strip-bg { inset-inline: 7px; }
+}

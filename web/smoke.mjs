@@ -141,10 +141,22 @@ uvicorn.run(app, host="127.0.0.1", port=${port})
     { product_id: 1, currency: 'USD', accounts: [{ valuation: stale, fx: stale }] },
     { product_id: 2, currency: 'HKD', accounts: [{ valuation: stale, fx: pending }] },
   ]
-  const alerts = valuationAlerts(positions, 'owner')
+  const { visible: alerts } = valuationAlerts(positions, '1:1', new Set())
   assert.equal(alerts[0].position.product_id, 2)
   assert.equal(alerts[1].reasons.size, 2)
-  assert.notEqual(alerts[0].key, valuationAlerts(positions, 'family')[0].key)
+  const dismissed = new Set(alerts.map(item => item.key))
+  for (const scope of ['1:family', '1:10', '2:1']) {
+    assert.equal(valuationAlerts(positions, scope, dismissed).visible.length, 2)
+  }
+  const changed = [
+    { ...positions[0], accounts: [{ valuation: pending, fx: { ...stale, business_date: '2025-01-01' } }] },
+    { ...positions[1], accounts: [{ valuation: { status: 'fresh' }, fx: { status: 'fresh' } }] },
+    { ...positions[1], product_id: 3 },
+  ]
+  const after = valuationAlerts(changed, '1:1', dismissed)
+  assert.deepEqual(after.visible.map(item => item.position.product_id), [3])
+  assert.deepEqual(after.ignored.map(item => item.reasons.size), [2, 0])
+  assert.equal(valuationAlerts([], '1:1', dismissed).ignored.length, 2)
   const history = await guest.request(path + '/trades' + query({ product_id: stock.id }))
   assert.deepEqual(history.map(t => t.kind), ['buy', 'split', 'sell', 'buy', 'opening'])
   assert.equal(history[0].quantity, stockSecond.quantity)

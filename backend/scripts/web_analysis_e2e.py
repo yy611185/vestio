@@ -50,33 +50,35 @@ def exercise(browser, origin, root, invite):
     page.get_by_role("button", name="1 月", exact=True).click()
     expect(trend).to_have_attribute("aria-valuemax", "15")
     assert len(requests) == 1, requests
-    nav = page.get_by_role("button", name="收益分析", exact=True)
+    nav = page.get_by_role("button", name="收益", exact=True)
     expect(nav.locator("svg")).to_be_visible()
     nav.click()
     expect(nav).to_have_attribute("aria-current", "page")
     expect(page.locator("h1")).to_have_text("收益分析")
     expect(page.locator(".hero")).to_have_count(0)
-    expect(page.get_by_role("button", name="＋ 新增")).to_have_count(0)
+    expect(page.get_by_role("button", name="＋ 新增")).to_be_enabled()
     panel = page.locator(".performance")
     curves = panel.get_by_role("slider")
     expect(curves).to_have_count(2)
-    box = curves.first.bounding_box()
+    assets = panel.get_by_role("slider", name="含现金总资产")
+    assets.scroll_into_view_if_needed()
+    box = assets.bounding_box()
     assert box
     y = box["y"] + box["height"] / 2
     page.mouse.move(box["x"] + 1, y)
     page.mouse.down()
     page.mouse.move(box["x"] + box["width"] / 2, y, steps=12)
-    expect(curves.first).to_have_attribute("aria-valuenow", "8")
+    expect(assets).to_have_attribute("aria-valuenow", "8")
     page.mouse.up()
-    curves.first.press("Home")
-    expect(curves.first).to_have_attribute("aria-valuetext", str(today()-timedelta(days=15)) + " ¥500.00")
-    curves.first.press("End")
+    assets.press("Home")
+    expect(assets).to_have_attribute("aria-valuetext", str(today()-timedelta(days=15)) + " ¥500.00")
+    assets.press("End")
     expect(panel).to_contain_text("512.50")
     expect(panel.locator(".metrics > div").first).to_contain_text("2.50%")
     expect(panel).to_contain_text("累计净分红")
     expect(panel).to_contain_text("累计持仓汇兑")
     if os.getenv("VESTIO_SCREENSHOT"):
-        curves.first.blur()
+        assets.blur()
         page.wait_for_timeout(400)
         page.screenshot(path=os.environ["VESTIO_SCREENSHOT"], animations="disabled")
     choose(panel.get_by_label("年化基准"), "5")
@@ -94,9 +96,9 @@ def exercise(browser, origin, root, invite):
     page.get_by_role("button", name="隐藏金额", exact=True).click()
     expect(panel).to_have_count(0)
     count = len(requests)
-    page.locator(".mobile-nav").get_by_text("资产").click()
+    page.locator(".mobile-nav").get_by_text("总览").click()
     choose(page.get_by_label("切换账本"), "family")
-    page.locator(".mobile-nav").get_by_text("分析").click()
+    page.locator(".mobile-nav").get_by_text("收益").click()
     expect(page.locator("main")).to_contain_text("已隐藏收益分析")
     assert len(requests) == count
     page.get_by_role("button", name="显示金额").click()
@@ -104,7 +106,7 @@ def exercise(browser, origin, root, invite):
     assert "/family/analysis?" in requests[-1]
     expect(page.locator("main")).to_contain_text("只读")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.locator(".mobile-nav").get_by_text("资产").click()
+    page.locator(".mobile-nav").get_by_text("总览").click()
     expect(panel).to_have_count(0)
     # An imported holding may predate the first available observation by years.
     product = page.request.post(ledger + "/products", headers=headers,
@@ -113,7 +115,7 @@ def exercise(browser, origin, root, invite):
         data=dict(kind="buy", account_id=account["id"], product_id=product["id"],
                   date=str(today()-timedelta(days=15)), price="1", quantity="10")).ok
     choose(page.get_by_label("切换账本"), "1")
-    page.locator(".mobile-nav").get_by_text("分析").click()
+    page.locator(".mobile-nav").get_by_text("收益").click()
     expect(panel).to_contain_text("522.50")
     expect(panel).to_contain_text("15 天缺少估值或汇率")
     expect(curves).to_have_count(0)
@@ -123,7 +125,7 @@ def exercise(browser, origin, root, invite):
     assert page.request.post(ledger + "/accounts", headers=headers,
         data={"platform": "自选平台", "name": "备用"}).ok
     page.reload(wait_until="networkidle")
-    page.locator(".mobile-nav").get_by_text("历史").click()
+    page.locator(".mobile-nav").get_by_text("财务").click()
     page.get_by_role("button", name="更正").click()
     expect(page.locator("dialog")).to_contain_text("原账户已归档")
     expect(page.locator("dialog [name=account_id]")).to_have_value("")

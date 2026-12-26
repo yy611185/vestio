@@ -239,12 +239,16 @@ function ModalDialogSurface({
   title,
   locked,
   hubTabs,
+  variant,
+  headerTabs,
   close,
   children,
 }: {
   title: string
   locked?: boolean
   hubTabs?: ReactNode
+  variant?: 'trade' | 'alerts'
+  headerTabs?: ReactNode
   close: () => void | false
   children: ReactNode
 }) {
@@ -265,6 +269,7 @@ function ModalDialogSurface({
     decided: boolean
   } | null>(null)
 
+  const shade = variant === 'trade' ? 0.31 : 0.45
   const setBackdropAlpha = (alpha: number) => {
     ref.current?.style.setProperty('--backdrop-alpha', alpha.toFixed(3))
   }
@@ -272,15 +277,15 @@ function ModalDialogSurface({
   useEffect(() => {
     const el = ref.current
     if (el && !el.open) el.showModal()
-    setBackdropAlpha(0.55)
+    setBackdropAlpha(shade)
     return () => {
       gesture.current = null
     }
-  }, [])
+  }, [shade])
 
   const requestClose = () => {
     if (locked || closing) return
-    setBackdropAlpha(0.55)
+    setBackdropAlpha(shade)
     if (dragY.get()) animate(dragY, 0, SPRING_SHEET)
     close()
   }
@@ -339,7 +344,7 @@ function ModalDialogSurface({
     dragY.set(offset)
     if (!locked) {
       const progress = Math.min(1, Math.max(0, offset / 320))
-      setBackdropAlpha(0.55 * (1 - progress))
+      setBackdropAlpha(shade * (1 - progress))
     }
   }
 
@@ -357,7 +362,7 @@ function ModalDialogSurface({
       requestClose()
     } else {
       animate(dragY, 0, SPRING_SHEET)
-      setBackdropAlpha(0.55)
+      setBackdropAlpha(shade)
     }
   }
 
@@ -369,6 +374,10 @@ function ModalDialogSurface({
     initial: { opacity: 0.92, y: '100%' },
     animate: { opacity: 1, y: 0, transition: SPRING_SHEET },
     exit: { opacity: 0, y: '100%', transition: { duration: 0.16, ease: EASE_EXIT } },
+  } : variant === 'alerts' ? {
+    initial: { opacity: 0, x: '100%' },
+    animate: { opacity: 1, x: 0, transition: TRANSITION_ENTER },
+    exit: { opacity: 0, x: '100%', transition: TRANSITION_EXIT },
   } : {
     initial: { opacity: 0, scale: 0.96, y: 8 },
     animate: { opacity: 1, scale: 1, y: 0, transition: TRANSITION_ENTER },
@@ -379,7 +388,7 @@ function ModalDialogSurface({
     <motion.dialog
       ref={ref}
       inert={closing}
-      className={'modal-dialog' + (hubTabs ? ' create-hub' : '') + (closing ? ' is-closing' : '')}
+      className={'modal-dialog' + (variant ? ' ' + variant + '-dialog' : '') + (hubTabs ? ' create-hub' : '') + (closing ? ' is-closing' : '')}
       aria-labelledby="drawer-title"
       style={isMobile ? { y: dragY } : undefined}
       {...animation}
@@ -399,14 +408,15 @@ function ModalDialogSurface({
     >
       {isMobile && <div className="sheet-grabber" aria-hidden="true" />}
       <div className="split dialog-header">
-        <h2 id="drawer-title">{title}</h2>
+        <h2 id="drawer-title">{variant && <AppIcon name={variant === 'alerts' ? 'bell' : 'penLine'} tier="lg" />}{title}</h2>
+        {headerTabs}
         <button type="button" className="icon-btn" disabled={locked} onClick={requestClose}>
           <AppIcon name="close" tier="sm" size={15} />
-          <span>关闭</span>
+          <span className="sr-only">关闭</span>
         </button>
       </div>
       {hubTabs}
-      {hubTabs ? children : <div className="dialog-body">{children}</div>}
+      {hubTabs || variant === 'trade' ? children : <div className="dialog-body">{children}</div>}
     </motion.dialog>
   )
 }
@@ -416,6 +426,8 @@ export function AnimatedDialog({
   title,
   locked,
   hubTabs,
+  variant,
+  headerTabs,
   close,
   children,
 }: {
@@ -423,13 +435,15 @@ export function AnimatedDialog({
   title: string
   locked?: boolean
   hubTabs?: ReactNode
+  variant?: 'trade' | 'alerts'
+  headerTabs?: ReactNode
   close: () => void | false
   children: ReactNode
 }) {
   return (
     <AnimatePresence>
       {open && (
-        <ModalDialogSurface key="modal-drawer" title={title} locked={locked} hubTabs={hubTabs} close={close}>
+        <ModalDialogSurface key="modal-drawer" title={title} locked={locked} hubTabs={hubTabs} variant={variant} headerTabs={headerTabs} close={close}>
           {children}
         </ModalDialogSurface>
       )}

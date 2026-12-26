@@ -19,6 +19,12 @@ npm test
 
 生产镜像通过 `docker build -t vestio-web ./web` 构建。Nginx 提供 SPA 回退，并将 `/api/` 转发至同一 Docker 网络中名为 `api` 的服务（8000 端口）。Web 容器监听 8080，生产由 Caddy 提供 HTTPS，见 [部署手册](../DEPLOY.md)。登录凭证保存在当前标签页 sessionStorage，退出时请求注销当前会话。
 
+## Web 入口
+
+- 总览展示净资产走势、收益构成、配置和持仓。可从持仓进入标的详情，从页面顶部查看估值提示，在总览和收益页更新估值。
+- 财务包含交易、现金和对账。桌面交易默认按月分组，也可切换为卡片或紧凑对账表。
+- 所有者点击「＋ 新增」录入交易、资金或货基余额。旁边的菜单保留批量导入、登记标的、账户和账本入口。窄屏使用底部中央加号记账，其他操作在顶部更多菜单中。
+
 ## 浏览器验收
 
 先在 web 目录执行 `npm run build`。以下命令从项目根目录运行，需要已安装后端依赖与 Chrome。脚本启动临时 SQLite 和本地 FastAPI，挂载生产构建，使用独立浏览器会话验证品牌、模板下载、上传预检、异常筛选、跳过重复后的超卖拦截、入库刷新和只读权限。
@@ -28,12 +34,15 @@ backend/.venv/Scripts/python.exe -m pip install playwright
 Set-Location backend
 .venv/Scripts/python.exe -m scripts.web_import_e2e
 .venv/Scripts/python.exe -m scripts.web_security_e2e
+.venv/Scripts/python.exe -m scripts.web_alerts_e2e
 .venv/Scripts/python.exe -m scripts.web_funds_e2e
 .venv/Scripts/python.exe -m scripts.web_analysis_e2e
 .venv/Scripts/python.exe -m scripts.web_history_e2e
+.venv/Scripts/python.exe -m scripts.web_filter_e2e
+.venv/Scripts/python.exe -m scripts.web_entry_e2e
 .venv/Scripts/python.exe -m scripts.web_hk_e2e
 ```
 
-收益分析验收覆盖独立导航、键盘读图、年化基准、分页、家庭只读和隐私模式。
+记账验收覆盖平台搜索、账户匹配、原币预览、未保存确认、资金和货基录入。总览验收覆盖持仓筛选、排序和长序列读图。收益分析验收覆盖独立导航、键盘读图、年化基准、分页、家庭只读和隐私模式。
 
 可通过 `VESTIO_BROWSER=msedge` 使用 Edge。生产部署须同时更新 API 和 Web 镜像，Nginx 仅为预检与入库路径预留 6 MB 请求空间，后端文件限额为 5 MB。

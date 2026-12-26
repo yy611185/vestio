@@ -7,7 +7,8 @@ import { errorText, money, numberText, passwordChecks, sign, sourceLabel, tradeL
 import { useTrades } from './use-trades'
 import { AssetMonogram, AssetTag, Metrics, Pnl, priceDigits, Status } from './portfolio'
 import { AppIcon, BrandMark } from './icons'
-import { Banner, Collapsible, ConfirmDialog, EASE_EXIT, ExpandSection, IconSwap, Segmented, TRANSITION_ENTER, TRANSITION_EXIT, TRANSITION_MICRO, TRANSITION_SWITCH } from './motion-primitives'
+import { Banner, Collapsible, ConfirmDialog, EASE_EXIT, ExpandSection, IconSwap, Segmented, TRANSITION_ENTER, TRANSITION_EXIT, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
+import './finance.css'
 
 export function useResource<T>(client: Client, path: string | null, version = 0): { data?: T; error?: string; loading?: boolean } {
   const [state, setState] = useState<{ path: string; version: number; data?: T; error?: string }>()
@@ -131,8 +132,8 @@ function TradeNote({ note, longNote }: { note: string; longNote: boolean }) {
   )
 }
 
-function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit, remove }: {
-  trade: Trade; account?: Account; product?: Product; owner: boolean; hidden: boolean
+function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit, remove, slip }: {
+  trade: Trade; account?: Account; product?: Product; owner: boolean; hidden: boolean; slip: boolean
   open: (id: number) => void; edit: (trade: Trade) => void; remove: (trade: Trade) => void
 }) {
   const note = t.note?.trim() ?? ''
@@ -154,11 +155,18 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
          ['收益折算', money(t.cash_cny, hidden)]]
       : [
           [t.kind === 'reinvest' ? '净再投金额' : '原币发生额', <>{money(t.cash ?? t.amount, hidden, t.currency)}
-            {t.quantity != null && <small>{numberText(t.quantity, hidden)} 份{t.price != null ? ' · ' + money(t.price, hidden, t.currency, false, digits) : ''}</small>}</>],
+            {t.quantity != null && <small>{numberText(t.quantity, hidden)} {p?.kind.endsWith('_stock') ? '股' : '份'}{t.price != null ? ' · ' + money(t.price, hidden, t.currency, false, digits) : ''}</small>}</>],
           ['人民币折算', money(t.cash_cny, hidden)],
           ['费用 / 税费', <>{money(t.fee, hidden, t.currency)}
             {t.currency !== 'CNY' && <small>{t.currency}/CNY {numberText(t.fx_rate, hidden, 4)}</small>}</>],
         ]
+  if (slip && t.kind !== 'split') {
+    // The original-currency amount is already the headline in the desktop detail pane.
+    metrics.shift()
+    if (t.price != null) metrics.unshift(['成交单价', money(t.price, hidden, t.currency, false, digits)])
+    if (t.quantity != null) metrics.unshift(['数量', numberText(t.quantity, hidden) + (p?.kind.endsWith('_stock') ? ' 股' : ' 份')])
+    if (t.kind === 'sell') metrics.push(['人民币已实现盈亏', <Pnl value={t.realized_cny} hidden={hidden} />])
+  }
   const showFx = t.currency !== 'CNY' && t.kind !== 'split' && t.kind !== 'money_update'
   const showNote = !hidden && Boolean(note)
   return (
@@ -178,7 +186,10 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
             </small>
           </div>
         </div>
-        {headline}
+        {slip && t.kind !== 'split' ? <div className="trade-slip-amount">
+          <small>{t.kind === 'money_update' ? '平台余额' : t.kind === 'reinvest' ? '净再投金额' : '交易金额'} · {t.currency}</small>
+          <p className="tnum">{money(t.kind === 'money_update' ? t.balance : t.cash ?? t.amount, hidden, t.currency)}</p>
+        </div> : headline}
       </div>
       <Metrics items={metrics} />
       {(showFx || showNote || owner) && <div className="trade-footer">
@@ -198,6 +209,48 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
   )
 }
 
+type HistoryLayout = 'months' | 'cards' | 'table'
+
+function MonthlyTrades({ rows, nextMonth, accounts, products, hidden, renderCard }: {
+  rows: Trade[]; nextMonth?: string; accounts: Account[]; products: Product[]; hidden: boolean; renderCard: (trade: Trade) => ReactNode
+}) {
+  const [selectedId, select] = useState(rows[0].id)
+  const selected = rows.find(t => t.id === selectedId) ?? rows[0]
+  const months = new Map<string, Trade[]>()
+  for (const row of rows) {
+    const month = row.date.slice(0, 7)
+    if (!months.has(month)) months.set(month, [])
+    months.get(month)!.push(row)
+  }
+  return <div className="monthly-trades">
+    <div className="trade-months">
+      {Array.from(months, ([month, trades]) => <section className="panel trade-month" key={month}>
+        <div className="split"><h2>{month.slice(0, 4)} 年 {Number(month.slice(5))} 月</h2>
+          <small>{month === nextMonth && '已显示 '}{trades.length} 笔</small></div>
+        {trades.map(t => {
+          const account = accounts.find(a => a.id === t.account_id)
+          const product = products.find(p => p.id === t.product_id)
+          const amount = t.kind === 'money_update' ? money(t.balance, hidden, t.currency)
+            : t.kind === 'split' ? numberText(t.ratio, hidden) + ' 倍'
+            : t.cash_cny == null ? money(t.cash ?? t.amount, hidden, t.currency) : money(t.cash_cny, hidden)
+          return <button key={t.id} type="button" className="trade-row tnum" aria-pressed={selected === t}
+            onClick={() => select(t.id)}>
+            <time dateTime={t.date}>{t.date.slice(-2)} 日</time>
+            <span className={tradeTone(t.kind)}>{tradeLabels[t.kind]}</span>
+            <span><strong>{product?.name ?? '标的 #' + t.product_id}</strong>
+              <small>{account ? account.platform + ' · ' + account.name : '账户 #' + t.account_id}</small></span>
+            <span className="trade-row-price">{t.quantity != null && <>{numberText(t.quantity, hidden)}
+              {t.price != null && ' × ' + money(t.price, hidden, t.currency, false, priceDigits(product?.kind ?? 'fund'))}</>}</span>
+            <span className="trade-row-total"><strong>{amount}</strong>
+              {t.kind === 'sell' && <small>盈亏 <Pnl value={t.realized_cny} hidden={hidden} /></small>}</span>
+          </button>
+        })}
+      </section>)}
+    </div>
+    <aside aria-label="交易详情" className="trade-slip">{renderCard(selected)}</aside>
+  </div>
+}
+
 export function Trades({ report, open, initialClosed = false, client, ledgers, accounts, products, owner, hidden, version, edit, remove, onRecord, onImport, onRefresh }: {
   report?: Portfolio; open: (id: number) => void; initialClosed?: boolean
   client: Client; ledgers: Ledger[]; accounts: Account[]; products: Product[]; owner: boolean; hidden: boolean; version: number
@@ -209,7 +262,13 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const [end, setEnd] = useState('')
   const [product, setProduct] = useState('')
   const [showClosed, setShowClosed] = useState(initialClosed)
-  const [compact, setCompact] = useState(() => !window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.historyLayout') === 'table')
+  const mobile = useMediaQuery('(max-width: 767px)')
+  const [layout, setLayout] = useState<HistoryLayout>(() => {
+    const saved = localStorage.getItem('wealth.historyLayout')
+    return saved === 'cards' || saved === 'table' ? saved : 'months'
+  })
+  const [mobileLayout, setMobileLayout] = useState<HistoryLayout>('cards')
+  const activeLayout = mobile ? mobileLayout : layout
   const selector = useRef<HTMLButtonElement>(null)
   const closed = report?.closed_positions ?? []
   const held = new Set(report?.positions.map(p => p.product_id))
@@ -224,7 +283,11 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const [windowState, setWindowState] = useState({ filters, count: batchSize })
   const count = filters === windowState.filters ? windowState.count : batchSize
   const visible = current?.rows?.slice(0, count) ?? []
-  return <>
+  const renderCard = (trade: Trade) => <TradeCard key={trade.id} trade={trade}
+    account={accounts.find(item => item.id === trade.account_id)}
+    product={products.find(item => item.id === trade.product_id)}
+    owner={owner} hidden={hidden} open={open} edit={edit} remove={remove} slip={activeLayout === 'months'} />
+  return <div className="finance-history">
     <div className="split history-bar">
       <Segmented
         value={showClosed}
@@ -243,17 +306,20 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
             animate={{ opacity: 1, scale: 1, transition: TRANSITION_MICRO }}
             exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.09, ease: EASE_EXIT } }}
           >
-            {onRefresh && <button type="button" onClick={onRefresh}>刷新</button>}
-            <Segmented
+            {onImport && !!current?.rows?.length && <button type="button" className="icon-btn" onClick={onImport}><AppIcon name="fileUp" tier="sm" />批量导入</button>}
+            {onRefresh && <button type="button" className="icon-btn" onClick={onRefresh}><AppIcon name="refresh" tier="sm" />刷新</button>}
+            <Segmented<HistoryLayout>
               ariaLabel="交易历史布局"
-              value={compact}
+              value={activeLayout}
               onChange={value => {
-                setCompact(value)
-                if (!window.matchMedia('(max-width: 767px)').matches) localStorage.setItem('wealth.historyLayout', value ? 'table' : 'cards')
+                if (mobile) return setMobileLayout(value)
+                setLayout(value)
+                localStorage.setItem('wealth.historyLayout', value)
               }}
               options={[
-                { value: false, label: '卡片', icon: 'grid' },
-                { value: true, label: '紧凑对账表', icon: 'table' },
+                ...mobile ? [] : [{ value: 'months', label: '按月', icon: 'history' } as const],
+                { value: 'cards', label: '卡片', icon: 'grid' },
+                { value: 'table', label: '紧凑对账表', icon: 'table' },
               ]}
             />
           </motion.div>
@@ -322,7 +388,10 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
             {onImport && <button type="button" onClick={onImport}>批量导入</button>}
           </>}
         </div>
-      </div> : compact ?
+      </div> : activeLayout === 'months' ?
+      <MonthlyTrades key={filters} rows={visible} nextMonth={current.rows[count]?.date.slice(0, 7)}
+        accounts={accounts} products={products} hidden={hidden} renderCard={renderCard} />
+      : activeLayout === 'table' ?
       <motion.div
         key="trades-table"
         className="table-wrap panel"
@@ -356,19 +425,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         animate={{ opacity: 1 }}
         transition={TRANSITION_SWITCH}
       >
-        {visible.map(t => (
-          <TradeCard
-            key={t.id}
-            trade={t}
-            account={accounts.find(item => item.id === t.account_id)}
-            product={products.find(item => item.id === t.product_id)}
-            owner={owner}
-            hidden={hidden}
-            open={open}
-            edit={edit}
-            remove={remove}
-          />
-        ))}
+        {visible.map(renderCard)}
       </motion.div>}
     {current?.rows && count < current.rows.length && (
       <button type="button" className="link" onClick={() => setWindowState({ filters, count: count + batchSize })}>
@@ -376,7 +433,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
       </button>
     )}
     </>}
-  </>
+  </div>
 }
 
 export function Family({ dataOnly, openImport, client, ledger, owner, accounts, shared, selectLedger, onRedeem }: {

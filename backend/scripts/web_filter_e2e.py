@@ -45,10 +45,10 @@ def exercise(browser, origin, root, invite):
     page.evaluate("a => sessionStorage.setItem('wealth.auth', JSON.stringify(a))", auth)
     page.reload(wait_until="networkidle")
     expect(page.locator(".holding")).to_have_count(8)
-    expect(page.locator(".topbar")).to_be_hidden()
-    expect(page.locator(".sidebar-dock")).to_be_visible()
+    expect(page.locator(".topbar")).to_be_visible()
+    expect(page.locator(".topbar nav button")).to_have_count(4)
     page.evaluate("""() => {
-        window.measure = () => ['html', '#root', '.sidebar-dock', '.page-heading', 'main', '.hero'].map(s => {
+        window.measure = () => ['html', '#root', '.top-inner', '.top-actions', 'main', '.hero'].map(s => {
             const {left, width} = document.querySelector(s).getBoundingClientRect()
             return [left, width]
         })
@@ -71,14 +71,20 @@ def exercise(browser, origin, root, invite):
             page.wait_for_timeout(30)
     values = page.locator(".holding-value")
     platforms.get_by_text("全部", exact=True).click()
+    expect(values).to_have_count(8)
+    sort = page.get_by_label("持仓排序")
+    sort.select_option("value-asc")
+    expect(sort).to_have_value("value-asc")
+    sort.select_option("value-desc")
+    page.get_by_role("button", name="对账表", exact=True).click()
     header = page.get_by_role("columnheader", name="人民币市值")
     expect(header).to_have_attribute("aria-sort", "descending")
     header.get_by_role("button").click()
     expect(header).to_have_attribute("aria-sort", "ascending")
-    expect(values).to_have_count(8)
+    expect(page.locator(".reconcile-table tbody tr")).to_have_count(8)
     print("12 switches, zero horizontal change", baseline)
-    page.get_by_role("button", name="收益分析", exact=True).click()
-    expect(page.get_by_role("button", name="刷新估值")).to_be_visible()
+    page.get_by_role("button", name="收益", exact=True).click()
+    expect(page.get_by_role("button", name="更新估值")).to_be_visible()
     slider = page.get_by_role("slider").first
     expect(slider).to_have_attribute("aria-valuemax", "1100")
     box = slider.bounding_box()
@@ -96,7 +102,7 @@ def exercise(browser, origin, root, invite):
     page.route("**/valuations", lambda route: route.fulfill(json={
         "status": "completed", "id": 1, "message": "补录历史行情/净值 1 条"}))
     with page.expect_response(lambda r: "/analysis?" in r.url):
-        page.get_by_role("button", name="刷新估值").click()
+        page.get_by_role("button", name="更新估值").click()
     expect(slider).to_have_attribute("aria-valuemax", "1100")
     print("1101-day scrub, period switching and valuation refresh passed")
 

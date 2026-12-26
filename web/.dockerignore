@@ -3,7 +3,7 @@
 !package-lock.json
 !*.ts
 !*.tsx
-!style.css
+!*.css
 !index.html
 !tsconfig.json
 !nginx.conf
