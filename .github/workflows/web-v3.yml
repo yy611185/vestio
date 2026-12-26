@@ -1,0 +1,67 @@
+name: Vestio Web V3
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-deploy-production
+  cancel-in-progress: false
+jobs:
+  web:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build web
+        working-directory: web
+        run: |
+          npm ci
+          VITE_APP_VERSION="v1.0.6-web.${GITHUB_SHA:0:8}" npm run build
+      - name: Deploy web only
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_SSH_KNOWN_HOSTS: ${{ secrets.SERVER_SSH_KNOWN_HOSTS }}
+          DIR: ${{ secrets.SERVER_DEPLOY_DIR || '/opt/vestio' }}
+        run: |
+          set -euo pipefail
+          [[ "$DIR" =~ ^/[a-zA-Z0-9._/-]+$ ]]
+          umask 077
+          printf '%s\n' "$SERVER_SSH_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$SERVER_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/hosts"
+          remote=(ssh -i "$RUNNER_TEMP/key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/hosts" -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST")
+          tag=web-${GITHUB_SHA:0:12}
+          tar czf - -C web/dist . | "${remote[@]}" "cd '$DIR' && mkdir -p '$tag/dist' && tar xzf - -C '$tag/dist'"
+          "${remote[@]}" "cd '$DIR' && bash -se -- '$tag'" <<'REMOTE'
+          set -euo pipefail
+          tag=$1
+          export IMAGE_PREFIX=$(sed -n 's/^IMAGE_PREFIX=//p' .last-release)
+          export IMAGE_TAG=$(sed -n 's/^IMAGE_TAG=//p' .last-release)
+          [[ "$IMAGE_TAG" == sha-e3951b415d1e || "$IMAGE_TAG" == v1.0.6 ]]
+          compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml)
+          audit() {
+            "${compose[@]}" exec -T db psql -X -v ON_ERROR_STOP=1 -U ledger -d ledger -c 'BEGIN READ ONLY; SELECT count(*) AS ledgers, count(distinct owner_id) AS owners, (SELECT count(*) FROM accounts) AS accounts, (SELECT count(*) FROM trades) AS trades FROM ledgers; COMMIT;'
+            "${compose[@]}" ps -q db api | xargs docker inspect -f '{{.Name}} {{.State.StartedAt}} {{range .Mounts}}{{.Name}} {{end}}'
+          }
+          audit
+          old=$("${compose[@]}" ps -q web)
+          base=$(docker inspect -f '{{.Config.Image}}' "$old")
+          [[ "$base" == "$IMAGE_PREFIX-web:$IMAGE_TAG" || "$base" == "$IMAGE_PREFIX-web:web-"* ]]
+          previous=${base##*:}
+          printf 'FROM %s\nCOPY dist/ /usr/share/nginx/html/\n' "$IMAGE_PREFIX-web:$IMAGE_TAG" > "$tag/Dockerfile"
+          docker build --pull=false -t "$IMAGE_PREFIX-web:$tag" "$tag"
+          deploy() { IMAGE_TAG="$1" "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 90 web; }
+          trap 'echo "Restoring previous Web"; deploy "$previous"' ERR
+          deploy "$tag"
+          curl -fsS --retry 3 --retry-all-errors "https://finance.0u0w0u0.com/?release=$tag" | cmp - "$tag/dist/index.html"
+          curl -fsS --retry 3 https://finance.0u0w0u0.com/api/v1/health
+          audit
+          trap - ERR
+          echo "$tag" > .last-web-release
+          REMOTE
