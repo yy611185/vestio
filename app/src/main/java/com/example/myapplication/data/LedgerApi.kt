@@ -23,16 +23,27 @@ fun interface LedgerApiTransport {
 data class LoginDevice(val id: String, val current: Boolean, val device: String, val createdAt: String)
 data class PendingInvite(val id: String, val expires: String)
 
+internal class LedgerScopeChanged : IllegalStateException("家庭账本范围已变更，请重新加载。")
+
+// Older servers omit ledger_ids on secondary reports.
+private fun JSONObject.inScope(expectedIds: List<Int>?): JSONObject {
+    val actual = optJSONArray("ledger_ids") ?: return this
+    if (expectedIds != null && expectedIds.toSet() != (0 until actual.length()).map(actual::getInt).toSet()) {
+        throw LedgerScopeChanged()
+    }
+    return this
+}
+
 /** Maps the API's flat wire objects to the grouped models shared with the demo. */
 class LedgerApi(private val transport: LedgerApiTransport) {
     fun appReleases() = parseReleases(obj("GET", "${LedgerPaths.ROOT}/app/releases"))
     fun downloadApk(version: String, targetFile: java.io.File, expectedSha256: String, onProgress: (Long, Long) -> Unit) =
         transport.downloadApk(version, targetFile, expectedSha256, onProgress)
 
-    fun productChart(ledgerId: Int?, productId: Int, accountId: Int? = null): JSONObject {
+    fun productChart(ledgerId: Int?, productId: Int, accountId: Int? = null, expectedIds: List<Int>? = null): JSONObject {
         val prefix = ledgerId?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family"
         val query = accountId?.let { "?account_id=$it" }.orEmpty()
-        return obj("GET", "$prefix/products/$productId/chart$query")
+        return obj("GET", "$prefix/products/$productId/chart$query").inScope(expectedIds)
     }
 
     fun logout() {
@@ -76,17 +87,29 @@ class LedgerApi(private val transport: LedgerApiTransport) {
             JSONObject().put("name", name).put("platform", platform))
     }
 
-    fun analysis(id: Int?, benchmark: Int): JSONObject = obj("GET",
-        (id?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family") + "/analysis?benchmark=$benchmark")
+    fun analysis(id: Int?, benchmark: Int, expectedIds: List<Int>? = null, compact: Boolean = false): JSONObject {
+        val prefix = id?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family"
+        val extra = if (compact) "&compact=true" else ""
+        return obj("GET", "$prefix/analysis?benchmark=$benchmark$extra").inScope(expectedIds)
+    }
 
-    fun funds(id: Int?): JSONObject = obj("GET",
-        (id?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family") + "/funds")
+    fun funds(id: Int?, expectedIds: List<Int>? = null): FundsReport = obj("GET",
+        (id?.let(LedgerPaths::ledger) ?: "${LedgerPaths.ROOT}/family") + "/funds").inScope(expectedIds).fundsReport()
 
     fun addEntry(id: Int, check: Boolean, request: String, body: JSONObject) =
         obj("POST", LedgerPaths.ledger(id) + (if (check) "/checks" else "/funds") + "?request_id=$request", body)
 
-    fun removeEntry(id: Int, entry: Int, revision: String) {
-        transport.request("DELETE", LedgerPaths.ledger(id) + "/funds/$entry" + version(revision), null)
+    fun removalPreview(id: Int, entry: Int, revision: String): RemovalPreview =
+        obj("GET", LedgerPaths.ledger(id) + "/funds/$entry/removal-preview" + version(revision)).run {
+            RemovalPreview(requireNotNull(string("token")?.takeIf { it.isNotBlank() }), getJSONArray("changes").objects {
+                RemovalImpact(getInt("account_id"), getString("currency"), string("old_start"), string("new_start"),
+                    decimal("before"), decimal("after"), getInt("excluded_trades"))
+            })
+        }
+
+    fun removeEntry(id: Int, entry: Int, revision: String, previewToken: String? = null) {
+        val token = previewToken?.let { "&preview_token=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
+        transport.request("DELETE", LedgerPaths.ledger(id) + "/funds/$entry" + version(revision) + token, null)
     }
 
     fun fundsCsv(id: Int) = transport.request("GET", LedgerPaths.ledger(id) + "/funds.csv", null)
@@ -338,17 +361,17 @@ internal fun parseImportPreviewFromError(rawBody: String?): ImportPreview? = raw
 
 private fun JSONArray.strings() = List(length()) { getString(it) }
 
-private fun JSONObject.string(name: String): String? {
+internal fun JSONObject.string(name: String): String? {
     if (isNull(name)) return null
     return get(name) as? String ?: error("API field $name must be a JSON string")
 }
 
-private fun JSONObject.decimal(name: String) = requireNotNull(string(name)) { "API field $name is required" }
+internal fun JSONObject.decimal(name: String) = requireNotNull(string(name)) { "API field $name is required" }
 
-private fun <T> JSONArray.objects(mapper: JSONObject.() -> T) =
+internal fun <T> JSONArray.objects(mapper: JSONObject.() -> T) =
     List(length()) { getJSONObject(it).mapper() }
 
-private fun JSONObject.quote() = Quote(
+internal fun JSONObject.quote() = Quote(
     string("value"), string("source"), string("currency"), string("as_of"),
     string("business_date"), string("session"), string("fetched_at"),
     getString("status"), string("annualized"), string("split_factor")
@@ -378,8 +401,8 @@ private fun JSONObject.position() = Position(
             },
             getJSONObject("valuation").quote(), getJSONObject("fx").quote(),
             optJSONObject("public_yield")?.quote(), getBoolean("snapshot_ready"), string("money_income"),
-            tradeCount(), string("last_trade_date"))
-    }, tradeCount(), string("last_trade_date")
+            tradeCount(), string("last_trade_date"), optInt("transfer_count"), string("last_transfer_date"))
+    }, tradeCount(), string("last_trade_date"), optInt("transfer_count"), string("last_transfer_date")
 )
 
 private fun JSONObject.trade(): Trade {

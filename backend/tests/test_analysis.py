@@ -69,6 +69,18 @@ def test_same_day_inflow_and_outflow(fx):
     amounts(r["days"][-1], assets=506, pnl=16)
 
 
+def test_exit_with_no_historical_fx_stays_unknown_even_after_later_quote(fx):
+    product = fx.product("us_stock", "AAPL")
+    fx.add(product, "buy", 0, price="100", quantity="1")
+    fx.add(product, "sell", 0, price="110", quantity="1")
+    fx.quote("FX", "USD", "fx", 1, "7")
+    for path in ("/analysis", "/analysis?compact=true"):
+        days = check(fx.ledger_call("GET", path))["days"]
+        amounts(days[0], assets=0)
+        assert days[0]["gain"] is None and days[1]["gain"] is None
+    assert fx.report()["totals"]["net_pnl_cny"] is None
+
+
 def test_shared_permissions_and_revocation(fx):
     empty = check(fx.ledger_call("GET", "/analysis"))
     assert empty["days"] == [] and empty["twr"] is None

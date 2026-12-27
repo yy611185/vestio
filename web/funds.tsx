@@ -5,7 +5,7 @@ import { type Account, type Client, type Ledger, type Product, type Quote, ledge
 import { Exact, localTimestamp, money, newRequestId, normalizeDecimal, numberText, today, errorText, exactPattern } from './format'
 import { Input, Form, field } from './forms'
 import { AppIcon } from './icons'
-import { useResource } from './pages'
+import { useResource } from './resources'
 import { Status } from './portfolio'
 import { Banner, Collapsible, ConfirmDialog, ExpandSection, QuietSkeleton, TRANSITION_ENTER, TRANSITION_EXIT } from './motion-primitives'
 
@@ -13,7 +13,16 @@ type Props = { client: Client; accounts: Account[]; done: (s: string) => void; o
 type Entry = { id: number; account_id: number; target_id?: number; product_id?: number; kind: string; currency: string;
   amount: string; received?: string; target_currency?: string; rate?: string; quantity?: string; date: string;
   recorded_at: string; origin: string; note: string }
-type Check = Entry & { metric: string; actual: string; expected: string; difference: string; sources: (Quote & { label: string })[] }
+type Check = Entry & {
+  metric: string; actual: string; expected: string; difference: string; sources: (Quote & { label: string })[]
+  original_ledger_id?: number | null; original_account_id?: number | null
+  original_platform?: string | null; original_account_name?: string | null
+}
+type RemovalPreview = {
+  token: string
+  changes: { account_id: number; currency: string; old_start: string | null; new_start: string | null
+    before: string; after: string; excluded_trades: number }[]
+}
 type Pocket = { account_id: number; currency: string; amount: string; amount_cny: string | null; start: string; fx: Quote }
 type Report = { balances: Pocket[]; entries: Entry[]; checks: Check[]; totals: { cash_cny: string | null; cash_income_cny: string | null } }
 const kinds: Record<string, string> = { opening:'期初现金', deposit:'入金', withdrawal:'出金', transfer:'账户转账', exchange:'换汇',
@@ -23,7 +32,9 @@ const metrics: Record<string, string> = { cash:'现金余额', quantity:'持仓�
 const currencies = ['CNY','USD','HKD']
 const currencyOptions = currencies.map(value => ({ value, label: value }))
 const accountLabel = (a: Account) => a.platform + ' · ' + a.name + (a.archived ? '（已归档）' : '')
-const accountOptions = (rows: Account[]) => rows.map(a => ({ value: String(a.id), label: accountLabel(a) }))
+const accountIdentity = (a: Account) => accountLabel(a) + ' #' + a.id
+const ledgerIdentity = (l: Ledger) => l.name + ' #' + l.id
+const accountOptions = (rows: Account[]) => rows.map(a => ({ value: String(a.id), label: accountIdentity(a) }))
 const validDecimal = new RegExp('^' + exactPattern + '$')
 
 function formatExchangeRate(fromCurrency: string, toCurrency: string | undefined, paidRaw: string, gotRaw: string | undefined, hidden: boolean) {
@@ -235,6 +246,7 @@ export function MoneyDesk(props: Props & PendingControls & {
   section: 'cash' | 'checks'
   path: string; products: Product[]; hidden: boolean; onRefresh?: () => void
   onRevoked?: (msg: string) => void
+  ledgerNames?: Record<number, string>
 }) {
   const reduced = useReducedMotion()
   const { client, path, accounts, owner, version, hidden, products, done, onRefresh, pendingEntry, onSubmitPending, onDiscardPending, onRevoked } = props
@@ -242,9 +254,31 @@ export function MoneyDesk(props: Props & PendingControls & {
   const [mode, setMode] = useState<'none'|'funds'|'checks'>('none')
   const [draftIds, setDraftIds] = useState(() => ({ funds: newRequestId(), checks: newRequestId() }))
   const [notice, notify] = useState('')
-  const [revoking, setRevoking] = useState<Entry | null>(null)
+  const [revoking, setRevoking] = useState<(Entry & { preview?: RemovalPreview }) | null>(null)
   const [busy, setBusy] = useState(false)
-  const account = (id: number) => { const a = accounts.find(a => a.id === id); return a ? accountLabel(a) : '账户 #' + id }
+  const account = (id: number) => {
+    const a = accounts.find(a => a.id === id)
+    if (!a) return '账户 #' + id
+    return path === '/family'
+      ? (props.ledgerNames?.[a.ledger_id] ?? '账本 #' + a.ledger_id) + ' · ' + accountIdentity(a)
+      : accountIdentity(a)
+  }
+  async function prepareRemoval(entry: Entry) {
+    if (!owner || busy || pendingEntry) return
+    notify('')
+    if (entry.kind === 'stock_transfer') return setRevoking(entry)
+    setBusy(true)
+    try {
+      const preview = await client.request<RemovalPreview>(
+        path + '/funds/' + entry.id + '/removal-preview' + query({ revision: entry.recorded_at }))
+      if (!preview.token || !preview.changes?.length) throw new Error('无法取得撤销影响，请刷新后重试')
+      setRevoking({ ...entry, preview })
+    } catch (e) {
+      notify(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   const productObj = (id?: number) => products.find(p => p.id === id)
   const product = (id?: number) => productObj(id)?.code
   const actionsLocked = Boolean(pendingEntry)
@@ -338,6 +372,10 @@ export function MoneyDesk(props: Props & PendingControls & {
         const fmt = (v: string, signed = false) => r.metric === 'quantity' ? numberText(v, hidden, undefined, '', signed) + (hidden ? '' : unit) : money(v, hidden, r.currency, signed)
         const matched = !hidden && /^-?0(\.0+)?$/.test(r.difference)
         return <div className="fund-line" key={r.id}><div>{account(r.account_id)}{prod ? ' · ' + prod.code : ''} · {metrics[r.metric]}
+          <small>核对时 · {r.original_ledger_id != null && '账本 #' + r.original_ledger_id + ' · '}
+            {r.original_platform && r.original_account_name
+              ? r.original_platform + ' · ' + r.original_account_name : '原账户待核实'}
+            {r.original_account_id != null && ' #' + r.original_account_id}</small>
           <small>{r.date} · 系统 {fmt(r.expected)} · 对账单 {fmt(r.actual)} {!hidden && r.note}</small>
           {!!r.sources?.length && (
             <Collapsible title={`估值依据 · ${r.sources.some(q => q.status === 'stale_fallback') ? '含沿用数据' : '当日数据'}`}>
@@ -360,23 +398,34 @@ export function MoneyDesk(props: Props & PendingControls & {
             <small>{r.date}{product(r.product_id) ? ' · ' + product(r.product_id) : ''} · {r.origin === 'trade' ? '交易联动' : '手工记录'} {!hidden && r.note}</small></div>
           <div>{r.kind === 'stock_transfer' ? numberText(r.quantity,hidden)+' 股' : money(displayAmount,hidden,r.currency)}
             {r.received && <small>到账 {money(r.received,hidden,r.target_currency)}{exchText ? ' · ' + exchText : ''}</small>}
-            {owner && r.origin === 'manual' && <button type="button" className="link danger" disabled={actionsLocked || busy} onClick={() => setRevoking(r)}>撤销</button>}
+            {owner && r.origin === 'manual' && <button type="button" className="link danger" disabled={actionsLocked || busy} onClick={() => prepareRemoval(r)}>撤销</button>}
           </div>
         </div>
       })}
     </section>}
     <ConfirmDialog
-      open={Boolean(revoking)}
+      open={owner && Boolean(revoking)}
       title="撤销资金或转仓流水？"
-      message={revoking && <p>将撤销 {revoking.date} 的「{kinds[revoking.kind] ?? revoking.kind}」（{revoking.kind === 'stock_transfer' ? numberText(revoking.quantity, hidden) + ' 股' : money(revoking.amount, hidden, revoking.currency)}），并重新计算余额和持仓。</p>}
+      message={revoking && <>
+        <p>将撤销 {revoking.date} 的「{kinds[revoking.kind] ?? revoking.kind}」（{revoking.kind === 'stock_transfer' ? numberText(revoking.quantity, hidden) + ' 股' : money(revoking.amount, hidden, revoking.currency)}）。</p>
+        {revoking.preview?.changes.map(c => <p key={c.account_id + c.currency}>
+          <strong>{account(c.account_id)} · {c.currency}</strong><br />
+          余额 {numberText(c.before, hidden)} → {c.new_start ? numberText(c.after, hidden) : '未启用'}<br />
+          结算起点 {c.old_start} → {c.new_start ?? '未启用'}<br />
+          {c.excluded_trades > 0 ? c.excluded_trades + ' 笔交易退出现金结算，交易记录保留。' : '没有交易退出现金结算。'}
+        </p>)}
+        {revoking.kind === 'stock_transfer' && <p>{account(revoking.account_id)} → {account(revoking.target_id!)}，撤销后重算双方持仓。</p>}
+      </>}
       confirmLabel="确认撤销"
       busy={busy}
       onCancel={() => setRevoking(null)}
       onConfirm={async () => {
-        if (!revoking || busy) return
+        if (!owner || !revoking || busy) return
         setBusy(true)
         try {
-          await client.request(path + '/funds/' + revoking.id + query({ revision: revoking.recorded_at }), 'DELETE')
+          await client.request(path + '/funds/' + revoking.id + query({
+            revision: revoking.recorded_at, preview_token: revoking.preview?.token,
+          }), 'DELETE')
           setRevoking(null)
           notify('')
           if (onRevoked) onRevoked('已撤销流水')
@@ -422,17 +471,22 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
   function requestAction(id: number, action: string) {
     if (busy) return
     if (action === 'restore') return void execute(id, action)
-    const label = book ? ledger?.name : account?.name
-    const choice = book ? others.find(l => l.id === Number(target))?.name : accounts.find(a => a.id === Number(target))?.name
+    if (!ledger || (!book && !account)) return
+    const label = book ? ledgerIdentity(ledger) : accountIdentity(account!)
+    const targetLedger = others.find(l => l.id === Number(target))
+    const targetAccount = accounts.find(a => a.id === Number(target))
+    const choice = book ? targetLedger && ledgerIdentity(targetLedger) : targetAccount && accountIdentity(targetAccount)
     if (action === 'archive') {
       setPendingAction({
         id, action, title: `归档${entity}「${label}」？`, danger: false, label: '确认归档',
         body: book ? '归档后将撤销此账本全部共享和邀请，并移出家庭汇总。之后可随时恢复。' : '历史资产仍计入总览，暂停新增交易和资金流水。之后可随时恢复。',
       })
     } else if (action === 'merge') {
+      if (!choice) return notify('目标已变化，请重新选择')
+      const scope = book ? '将迁移源账本的 ' + accounts.length + ' 个账户并撤销源账本共享与邀请。' : '将迁移源账户的交易和对账记录，保留原核对身份。'
       setPendingAction({
         id, action, title: `确认合并${entity}？`, danger: true, label: '确认合并',
-        body: `将「${label}」合并至「${choice}」？原${entity}将被移除，并按历史顺序重算持仓。此操作不可撤销。`,
+        body: `将「${label}」合并至「${choice}」？${scope}原${entity}将被移除。此操作不可撤销。`,
       })
     } else if (action === 'delete') {
       setPendingAction({
@@ -444,7 +498,7 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
   return <>
     {owner && ledger && <div className="settings">
       <CustomSelect label="管理对象" value={source} onChange={next => { setSource(next); setTarget(''); notify('') }}
-        options={[{ value: '', label: '当前账本 · ' + ledger.name },
+        options={[{ value: '', label: '当前账本 · ' + ledgerIdentity(ledger) },
           ...accounts.map(a => ({ value: String(a.id), label: accountLabel(a) + ' #' + a.id }))]} />
       {account && <Form key={account.id} label="保存账户" onSave={async data => {
           await client.request(ledgerPath(ledger.id) + '/accounts/' + account.id, 'PUT', { platform: field(data, 'platform'), name: field(data, 'name') })
@@ -463,7 +517,7 @@ export function MaintenanceTools({ client, accounts, owner, done, ledger, ledger
       {mergeTargets.length > 0 && <Collapsible title={`合并${entity}`}>
         <CustomSelect label="合并至" value={target} onChange={setTarget}
           options={[{ value: '', label: '请选择目标' + entity }, ...(book
-            ? others.map(l => ({ value: String(l.id), label: l.name }))
+            ? others.map(l => ({ value: String(l.id), label: ledgerIdentity(l) }))
             : accountOptions(accounts.filter(a => !a.archived && a.id !== account?.id)))]} />
         <button type="button" className="danger" disabled={busy || !target} onClick={() => requestAction(ledger.id,'merge')}>确认合并</button>
       </Collapsible>}

@@ -2,6 +2,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
+from time import perf_counter
 
 from sqlalchemy import delete, select, func
 
@@ -10,6 +11,7 @@ from .market import CN, latest, product_target, quote_data
 
 ZERO = Decimal(0)
 ONE = Decimal(1)
+TRANSFER_KINDS = ("transfer_out", "transfer_in")
 FIELDS = ("quantity", "cost", "cost_cny", "market_value", "market_value_cny",
           "realized", "realized_cny", "unrealized", "unrealized_cny",
           "dividends", "dividends_cny", "total_pnl", "total_pnl_cny")
@@ -19,10 +21,40 @@ def today():
     return now().astimezone(CN).date()
 
 
+def quote_cache(db):
+    # Only cache inside the API's immutable read transaction. Writes (including
+    # the market worker) must observe their own updates in the same session.
+    if not db.info.get("read_snapshot"):
+        return {}
+    return db.info.setdefault("quotes", {})
+
+
+def quote_for(db, target, day, live):
+    cache = quote_cache(db)
+    key = target, day, live
+    if key not in cache:
+        cache[key] = latest(db, *target, day, live=live)
+    return cache[key]
+
+
 def fx(db, currency, day, live=False):
     if currency == "CNY":
         return {"value": ONE, "status": "fresh", "source": "CNY", "currency": "CNY"}
-    return latest(db, "FX", currency, "fx", day, live=live)
+    return quote_for(db, ("FX", currency, "fx"), day, live)
+
+
+def historical_rates(db, currency, dates):
+    days = sorted(set(dates))
+    if currency == "CNY":
+        return {day: fx(db, currency, day) for day in days}
+    target = "FX", currency, "fx"
+    cache = quote_cache(db)
+    missing = [day for day in days if (target, day, False) not in cache]
+    if missing:
+        # A failed live probe must not mark a same-day historical trade stale.
+        for day, quote in daily_quotes(db, target, missing, None).items():
+            cache[target, day, False] = quote
+    return {day: cache[target, day, False] for day in days}
 
 
 def convert(amount, rate):
@@ -75,21 +107,26 @@ def transfer_batches(db, product, account_id):
     # Process the ledger chronologically so chained transfers and backdated edits
     # always derive cost from the original trades, without recursive replays.
     account = db.get(Account, account_id)
+    # Each destination needs portions from the same ledger-wide FIFO pass.
+    # A write transaction can still change its history before the next replay.
+    cache = db.info.setdefault("transfer_batches", {}) if db.info.get("read_snapshot") else None
+    key = account.ledger_id, product.id
+    if cache is not None and key in cache:
+        return cache[key]
     links = dict(db.execute(select(Movement.out_id, Movement.in_id).join(
         Account, Account.id == Movement.account_id).where(Account.ledger_id == account.ledger_id,
         Movement.product_id == product.id, Movement.kind == "stock_transfer")).all())
     history = db.scalars(select(Trade).join(Account).where(Account.ledger_id == account.ledger_id,
-        Trade.product_id == product.id).order_by(Trade.date, Trade.id))
+        Trade.product_id == product.id).order_by(Trade.date, Trade.id)).all()
     inventories = defaultdict(list)
     adjustments = defaultdict(list)
     moved = {}
-    rates = {}
+    rates = historical_rates(db, product.currency, (t.date for t in history
+                             if t.kind in ("opening", "buy", "reinvest")))
     for t in history:
         lots = inventories[t.account_id]
         if t.kind in ("opening", "buy", "reinvest"):
-            if t.date not in rates:
-                rates[t.date] = fx(db, product.currency, t.date)["value"]
-            lots.append(Lot(t.date, t.id, t.kind, t.quantity, acquisition_cost(t), rates[t.date]))
+            lots.append(Lot(t.date, t.id, t.kind, t.quantity, acquisition_cost(t), rates[t.date]["value"]))
         elif t.kind == "split":
             adjustments[t.account_id].append((t.date, t.ratio))
             for lot in lots:
@@ -105,6 +142,8 @@ def transfer_batches(db, product, account_id):
             parts = take_lots(lots, t.quantity)
             if t.kind == "transfer_out":
                 moved[links[t.id]] = parts, adjustments[t.account_id].copy()
+    if cache is not None:
+        cache[key] = moved
     return moved
 
 
@@ -115,9 +154,34 @@ def acquisition_cost(trade):
 
 
 def replay(db, product, trades, day, live=False, *, rates=None, on_oversell=None):
+    if rates is None:
+        rates = historical_rates(db, product.currency, (t.date for t in trades if t.date <= day))
     with localcontext() as context:
         context.prec = 180
         return next(calculate(db, product, trades, [day], live, rates, on_oversell))
+
+
+def can_reduce(trade, available, on_oversell):
+    if trade.quantity <= available:
+        return True
+    if on_oversell is None:
+        raise ValueError(f"卖出份额超过可用持仓（交易 {trade.id}）")
+    on_oversell(trade)
+    return False
+
+
+def check_quantities(trades, on_oversell):
+    """Validate an ordered import timeline without pricing or allocating FIFO lots."""
+    with localcontext() as context:
+        context.prec = 180
+        quantity = ZERO
+        for trade in trades:
+            if trade.kind in ("opening", "buy", "reinvest", "transfer_in"):
+                quantity += trade.quantity
+            elif trade.kind == "split":
+                quantity *= trade.ratio
+            elif trade.kind in ("sell", "transfer_out") and can_reduce(trade, quantity, on_oversell):
+                quantity -= trade.quantity
 
 
 def calculate(db, product, trades, days, live, rates, on_oversell, prices=None, splits_out=None):
@@ -148,7 +212,8 @@ def calculate(db, product, trades, days, live, rates, on_oversell, prices=None, 
                     moved = transfer_batches(db, product, trade.account_id)
                 parts, prior = moved[trade.id]
                 inherit_splits(splits, prior)
-                lots.extend(parts)
+                # Subsequent splits and sells mutate only this replay's lots.
+                lots.extend(Lot(**vars(part)) for part in parts)
                 lots.sort(key=lambda lot: (lot.date, lot.trade_id is None, lot.trade_id))
             elif kind == "split":
                 splits.append((trade.date, trade.ratio))
@@ -174,11 +239,8 @@ def calculate(db, product, trades, days, live, rates, on_oversell, prices=None, 
                         cash = -cost
             elif kind in {"sell", "transfer_out"}:
                 remaining = sum((lot.quantity for lot in lots), ZERO)
-                if trade.quantity > remaining:
-                    if on_oversell is not None:
-                        on_oversell(trade)
-                        continue
-                    raise ValueError(f"卖出份额超过可用持仓（交易 {trade.id}）")
+                if not can_reduce(trade, remaining, on_oversell):
+                    continue
                 parts = take_lots(lots, trade.quantity)
                 if kind == "transfer_out":
                     continue
@@ -203,11 +265,11 @@ def calculate(db, product, trades, days, live, rates, on_oversell, prices=None, 
                              as_of=last_money.date if last_money else None, session="manual",
                              fetched_at=last_money.recorded_at if last_money else None,
                              status=("fresh" if last_money.date == day else "stale_fallback") if last_money else "pending_valuation", currency=product.currency)
-            public_yield = prices[day] if prices is not None else latest(db, product.market, product.code, "money_yield", day, live=live)
+            public_yield = prices[day] if prices is not None else quote_for(db, product_target(product)[:3], day, live)
             value = balance
             cost = cost_cny = balance
         else:
-            valuation = prices[day] if prices is not None else latest(db, *product_target(product)[:3], day, live=live)
+            valuation = prices[day] if prices is not None else quote_for(db, product_target(product)[:3], day, live)
             price = valuation["value"]
             factor = ONE
             if price is not None:
@@ -259,8 +321,9 @@ def trades_for(db, account_id, product_id):
 def daily_quotes(db, target, days, current):
     """Pick one close per business date and carry it forward, including gaps."""
     market, code, kind = target
-    if days[0] == current:
-        return {current: latest(db, *target, current, live=True)}
+    if len(days) == 1:
+        day = days[0]
+        return {day: quote_for(db, target, day, day == current)}
     rank = func.row_number().over(partition_by=Quote.business_date, order_by=(
         Quote.as_of.desc(), Quote.fetched_at.desc(), Quote.id.desc()))
     keys = select(Quote.id, rank.label("rn")).where(
@@ -273,17 +336,28 @@ def daily_quotes(db, target, days, current):
     for day in days:
         while upcoming and upcoming.business_date <= day:
             previous, upcoming = upcoming, next(rows, None)
-        result[day] = (latest(db, *target, day, live=True) if day == current
+        result[day] = (quote_for(db, target, day, True) if day == current
                        else quote_data(previous, day))
     return result
 
 
-def rebuild(db, account_id, product_id, start, end=None):
+@dataclass
+class SnapshotTiming:
+    replay: float = 0.0
+    write: float = 0.0
+    rows: int = 0
+
+
+def rebuild(db, account_id, product_id, start, end=None, *, timing=None):
     current = today()
     end = end or current
     trades = trades_for(db, account_id, product_id)
+    if timing is not None:
+        started = perf_counter()
     db.execute(delete(Snapshot).where(Snapshot.account_id == account_id, Snapshot.product_id == product_id,
                                      Snapshot.date >= start, Snapshot.date <= end))
+    if timing is not None:
+        timing.write += perf_counter() - started
     if not trades:
         return
     first = max(start, trades[0].date)
@@ -299,10 +373,19 @@ def rebuild(db, account_id, product_id, start, end=None):
     with localcontext() as context:
         context.prec = 180
         states = calculate(db, product, trades, days, False, rates, None, prices)
+        if timing is not None:
+            started = perf_counter()
         for day, (result, _) in zip(days, states, strict=True):
+            if timing is not None:
+                stamp = perf_counter()
+                timing.replay += stamp - started
             db.add(Snapshot(account_id=account_id, product_id=product_id, date=day, data=wire(result)))
-            if len(db.new) >= 128:
+            if len(db.new) >= 128 or (timing is not None and day == end):
                 db.flush()
+            if timing is not None:
+                started = perf_counter()
+                timing.write += started - stamp
+                timing.rows += 1
 
 
 def is_active(kind, result):
@@ -311,30 +394,58 @@ def is_active(kind, result):
     return result["quantity"] > ZERO
 
 
-def portfolio(db, ledger_ids, account_id=None, product_id=None):
-    query = (select(Trade, Account, Product).join(Account, Account.id == Trade.account_id)
+def portfolio(db, ledger_ids, account_id=None, product_id=None, *, entries=None):
+    # Both legs of an internal transfer share the outgoing trade ID for counting.
+    query = (select(Trade, Account, Product, Movement.out_id).join(Account, Account.id == Trade.account_id)
              .join(Product, Product.id == Trade.product_id).where(Account.ledger_id.in_(ledger_ids))
+             .outerjoin(Movement, Movement.in_id == Trade.id)
              .order_by(Trade.date, Trade.id))
     if account_id is not None:
         query = query.where(Account.id == account_id)
     if product_id is not None:
         query = query.where(Product.id == product_id)
     groups = defaultdict(list)
-    for trade, account, product in db.execute(query):
+    transfer_ids = {}
+    for trade, account, product, outgoing in db.execute(query):
         groups[account, product].append(trade)
+        if trade.kind in TRANSFER_KINDS:
+            transfer_ids[trade.id] = outgoing or trade.id
     products = defaultdict(list)
     slices = []
+    transfers = defaultdict(set)
     day = today()
+    snapshots = (select(Snapshot.account_id, Snapshot.product_id)
+                 .join(Account, Account.id == Snapshot.account_id)
+                 .where(Account.ledger_id.in_(ledger_ids), Snapshot.date == day))
+    if account_id is not None:
+        snapshots = snapshots.where(Snapshot.account_id == account_id)
+    if product_id is not None:
+        snapshots = snapshots.where(Snapshot.product_id == product_id)
+    ready = set(db.execute(snapshots))
+    dates = defaultdict(set)
+    for (_, product), trades in groups.items():
+        dates[product.currency].update(t.date for t in trades)
+    rates = {currency: historical_rates(db, currency, days) for currency, days in dates.items()}
     with localcontext() as context:
         context.prec = 180
         for (account, product), trades in groups.items():
-            result, _ = replay(db, product, trades, day, live=True)
+            result, rows = replay(db, product, trades, day, live=True, rates=rates[product.currency])
+            visible = [t for t in trades if t.kind not in TRANSFER_KINDS]
+            if entries is not None:
+                computed = {row["id"]: row for row in rows}
+                entries.extend((trade, computed[trade.id]) for trade in visible)
+            moved = [t for t in trades if t.kind in TRANSFER_KINDS]
+            key = product, is_active(product.kind, result)
+            transfers[key].update(transfer_ids[t.id] for t in moved)
             result.update(account_id=account.id, ledger_id=account.ledger_id,
                           account_name=account.name, platform=account.platform,
-                          trade_count=len(trades), last_trade_date=trades[-1].date,
-                          snapshot_ready=db.get(Snapshot, (account.id, product.id, day)) is not None)
+                          trade_count=len(visible), last_trade_date=visible[-1].date if visible else None,
+                          transfer_count=len(moved), last_transfer_date=moved[-1].date if moved else None,
+                          snapshot_ready=(account.id, product.id) in ready)
             slices.append(result)
-            products[product, is_active(product.kind, result)].append(result)
+            products[key].append(result)
+        if entries is not None:
+            entries.sort(key=lambda pair: (pair[0].date, pair[0].id), reverse=True)
         positions, closed = [], []
         for (product, active), accounts in products.items():
             target = positions if active else closed
@@ -342,13 +453,15 @@ def portfolio(db, ledger_ids, account_id=None, product_id=None):
                 product_id=product.id, market=product.market, code=product.code, name=product.name,
                 kind=product.kind, currency=product.currency, accounts=accounts,
                 trade_count=sum(a["trade_count"] for a in accounts),
-                last_trade_date=max(a["last_trade_date"] for a in accounts),
+                last_trade_date=max((a["last_trade_date"] for a in accounts if a["last_trade_date"]), default=None),
+                transfer_count=len(transfers[product, active]),
+                last_transfer_date=max((a["last_transfer_date"] for a in accounts if a["last_transfer_date"]), default=None),
                 **{field: add(*(a[field] for a in accounts)) for field in FIELDS}))
-        closed.sort(key=lambda p: (p["last_trade_date"], p["product_id"]), reverse=True)
+        closed.sort(key=lambda p: (p["last_trade_date"] or date.min, p["product_id"]), reverse=True)
         totals = {field: add(*(a[field] for a in slices)) for field in FIELDS if field.endswith("_cny")}
         totals["known_market_value_cny"] = add(*(a["market_value_cny"] or ZERO for a in slices))
         if product_id is None:
-            from .funds import cash_summary
+            from .cash import cash_summary
             summary = cash_summary(db, ledger_ids, day, account_id)
             totals.update(summary["totals"])
             totals["net_assets_cny"] = add(totals["market_value_cny"], totals["cash_cny"])

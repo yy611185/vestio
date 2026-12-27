@@ -111,7 +111,7 @@ def check_history(browser, origin, root, invite):
     history.get_by_role("button", name="查看更多交易").click()
     expect(rows).to_have_count(6)
     expect(rows.last).to_contain_text("-202")
-    page.get_by_role("button", name="记录该标的").click()
+    page.locator(".product-heading").get_by_role("button", name="记一笔", exact=True).click()
     dialog = page.locator("dialog")
     expect(dialog).to_be_visible()
     check_widths()
@@ -140,8 +140,8 @@ def check_history(browser, origin, root, invite):
     for theme in ("light", "dark"):
         for scheme in ("cn", "us"):
             page.get_by_role("button", name="设置", exact=True).click()
-            choose(page.get_by_label("主题"), theme)
-            choose(page.get_by_label("涨跌配色"), scheme)
+            page.get_by_text("浅色" if theme == "light" else "暗色", exact=True).click()
+            page.get_by_text("红涨绿跌" if scheme == "cn" else "绿涨红跌", exact=True).click()
             page.locator(".mobile-nav").get_by_text("财务").click()
             expect(page.locator("html")).to_have_attribute("data-theme", theme)
             red, green, _ = gain.evaluate("e => getComputedStyle(e).color.match(/\\d+/g).map(Number)")
@@ -178,7 +178,7 @@ def check_history(browser, origin, root, invite):
     expect(page.locator("main")).to_contain_text("当前为只读视角")
     page.get_by_role("button", name=name, exact=True).click()
     expect(rows).to_have_count(3)
-    expect(page.get_by_role("button", name="记录该标的")).to_have_count(0)
+    expect(page.locator(".product-heading").get_by_role("button", name="记一笔", exact=True)).to_have_count(0)
     print("Vestio history and mobile layout E2E passed")
 
 

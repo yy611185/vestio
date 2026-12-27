@@ -9,14 +9,14 @@ from sqlalchemy import select
 from ledger import worker
 from ledger.db import Snapshot, ValuationJob, now, write
 from ledger.market import daily
-from test_ledger import Fixture, check
+from test_ledger import check, fx
 
 
 @pytest.fixture
-def book(tmp_path, monkeypatch):
+def book(fx, monkeypatch):
     monkeypatch.setenv("MANUAL_VALUATION_MODE", "worker")
     monkeypatch.setenv("MANUAL_VALUATION_COOLDOWN_SECONDS", "30")
-    return Fixture("sqlite:///" + (tmp_path / "jobs.db").as_posix())
+    return fx
 
 
 def submit(book):
@@ -93,7 +93,7 @@ def test_concurrency_and_timeout(book):
 
 @pytest.mark.parametrize("failure", [False, True])
 def test_inline(book, monkeypatch, failure):
-    monkeypatch.delenv("MANUAL_VALUATION_MODE")
+    monkeypatch.setenv("MANUAL_VALUATION_MODE", "inline")
 
     def runner(sessions, ledger_id):
         if failure:
@@ -154,15 +154,19 @@ def test_poll_only_fills_history_for_requested_ledger(book, monkeypatch):
         assert Decimal(snapshot.data["cost_cny"]) == Decimal("70.10")
 
 
-def test_expired_runner_cannot_publish_late_result(book, monkeypatch):
+@pytest.mark.parametrize("replacement", [False, True])
+def test_expired_runner_cannot_publish_late_result(book, monkeypatch, replacement):
     sessions = book.app.state.sessions
     book.add(book.product("fund", "100001"), "buy", 0, price="1", quantity="1")
     job = submit(book)
 
     def replace(targets):
         with sessions() as db, write(db):
-            db.get(ValuationJob, job).created_at = now() - timedelta(minutes=6)
-        assert submit(book) != job
+            running = db.get(ValuationJob, job)
+            assert running.heartbeat_at == running.started_at
+            running.heartbeat_at = now() - timedelta(minutes=6)
+        if replacement:
+            assert submit(book) != job
         return [(None, [], None)] * len(targets)
 
     def delayed(target, start, end):
@@ -177,3 +181,19 @@ def test_expired_runner_cannot_publish_late_result(book, monkeypatch):
     with sessions() as db:
         assert db.scalar(select(worker.Probe)) is None
         assert db.scalar(select(worker.Quote)) is None
+
+
+def test_late_heartbeat_cannot_revive_lost_lease(book):
+    job = submit(book)
+    sessions = book.app.state.sessions
+
+    def stalled(sessions, ledger_id):
+        with sessions() as db, write(db):
+            db.get(ValuationJob, job).heartbeat_at = now() - timedelta(minutes=6)
+        ticks = iter((False, True))
+        stop = type("Stop", (), {"wait": lambda self, delay: next(ticks)})()
+        worker.keep_alive(sessions, job, stop)
+        return 1, 0, 0, 0
+
+    worker.run_job(sessions, job, stalled)
+    assert status(book, job)["status"] == "failed"

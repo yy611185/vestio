@@ -48,6 +48,7 @@ private val ExtraTradeFilters = listOf(TradeFilter.Opening, TradeFilter.Reinvest
 internal fun TradesPage(
     trades: List<Trade>, accounts: List<Account>, products: List<Product>,
     context: LedgerContext, hidden: Boolean, closed: List<Position>,
+    ledgerNames: Map<Int, String>, onTransfers: (Int) -> Unit,
     initialClosed: Boolean = false, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit, onFunds: () -> Unit
 ) {
     var filter by rememberSaveable { mutableStateOf(TradeFilter.All) }
@@ -71,9 +72,7 @@ internal fun TradesPage(
                 (accountId == null || it.input.account_id == accountId)
         }
     }
-    val accountLabels = remember(accounts) {
-        accounts.associate { it.id to accountLabel(it.platform, it.name) }
-    }
+    val accountLabels = remember(accounts, ledgerNames) { accountLabels(accounts, ledgerNames) }
     val productNames = remember(products) { products.associateBy { it.id } }
     val colors = MaterialTheme.colorScheme
     val extended = LocalLedgerColors.current
@@ -131,12 +130,20 @@ internal fun TradesPage(
                         }
                         BentoDashedDivider()
                         HistoryAmounts(p.metrics, hidden)
+                        if (p.transfer_count > 0) {
+                            LedgerTextButton(onClick = { onTransfers(p.product_id) }) {
+                                Text("查看转仓 ${p.transfer_count} 笔 · 最近 ${p.last_transfer_date ?: "—"} ›")
+                            }
+                        }
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Meta("${p.trade_count ?: "—"} 笔 · 最后 ${p.last_trade_date ?: "—"}")
+                            Column(Modifier.weight(1f)) {
+                                Meta("交易 ${p.trade_count ?: "—"} 笔")
+                                p.last_trade_date?.let { Meta("最后交易 $it") }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text(
                                     "筛选交易",
@@ -309,7 +316,7 @@ internal fun TradesPage(
             title = "按投资账户筛选",
             options = listOf(null) + accounts,
             selected = accounts.firstOrNull { it.id == accountId },
-            label = { it?.let { account -> accountLabel(account.platform, account.name) } ?: "全部账户" },
+            label = { it?.let { account -> accountLabels[account.id] } ?: "全部账户" },
             onDismiss = { showAccountSheet = false },
             onSelect = { accountId = it?.id; showAccountSheet = false }
         )

@@ -6,18 +6,20 @@ import logging
 import os
 import time
 from datetime import date, timedelta
-from threading import Thread
+from time import perf_counter
+from threading import Event, Thread
 from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import delete, func, or_, select, text, update
 
-from .calc import portfolio, rebuild, today
+from .calc import SnapshotTiming, portfolio, rebuild, today
 from .db import Heartbeat, Receipt, Account, AuthWindow, initialize, Invite, Ledger, Login, Movement, Probe, Product, Quote, Snapshot, Trade, ValuationJob, database, now, write
 from .market import (CN, TARGETS, collect_targets, daily, decimal_json, historical_quotes,
                      number, product_target, record, record_many)
 
 logger = logging.getLogger(__name__)
+JOB_TIMEOUT = timedelta(minutes=5)
 
 
 def historical_fx(currency, start, end):
@@ -47,8 +49,13 @@ def history_key(target):
     return market, code, "fx_span_history" if kind == "fx" else kind + "_history"
 
 
+def recent_kind(kind, ledger_id):
+    # Manual scans can cover a shorter holding period than another ledger's.
+    return f"{kind}_recent_{ledger_id if ledger_id is not None else 'all'}"
+
+
 def history_ranges(db, ids, products, active, global_scan):
-    from .funds import cash_summary
+    from .cash import cash_summary
 
     dates = defaultdict(set)
     latest = {}
@@ -93,26 +100,47 @@ def history_ranges(db, ids, products, active, global_scan):
         limit = timedelta(days=5 if fx else 12)
         if (not days or days[0] > first or end - days[-1] > limit
                 or any(b - a > limit for a, b in zip(days, days[1:]))):
-            gaps[target] = start, end
-        elif fx and (missing := required.difference(days)):
-            gaps[target] = date.fromordinal(max(1, min(missing).toordinal() - 7)), max(missing)
+            gaps[target] = [(start, end)]
+            continue
+
+        recent = db.get(Probe, (market, code, recent_kind(kind, None if global_scan else ids[0])))
+        if recent and recent.attempted_at.astimezone(CN).date() == today() and latest[target] <= recent.attempted_at:
+            continue
+        ranges = []
+        if fx and (missing := required.difference(days)):
+            ranges.append((date.fromordinal(max(1, min(missing).toordinal() - 7)), max(missing)))
+        # A non-publication day can remain missing indefinitely. Independently
+        # probe recent weekdays and avoid reloading years between disjoint gaps.
+        stop = min(end, today() - timedelta(days=1))
+        begin = max(first, today() - timedelta(days=14))
+        if any((d := begin + timedelta(days=i)).weekday() < 5 and d not in days
+               for i in range((stop - begin).days + 1)):
+            if ranges and ranges[0][1] >= begin - timedelta(days=1):
+                begin, stop = min(begin, ranges[0][0]), max(stop, ranges[0][1])
+                ranges.clear()
+            ranges.append((begin, stop))
+        if ranges:
+            gaps[target] = ranges
     return gaps
 
 
 def fetch_history(item):
-    target, (start, end) = item
+    target, ranges = item
     rows = []
-    try:
-        if target[2] != "fx":
-            return historical_quotes(target, start, end)
-        while start <= end:
-            stop = min(end, start + timedelta(days=365))
-            rows.extend(historical_fx(target[1], start, stop))
-            start = stop + timedelta(days=1)
-        return rows
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError, OSError) as exc:
-        logger.warning("%s 历史补录失败 %s", target, type(exc).__name__)
-        return []
+    failed = False
+    for start, end in ranges:
+        try:
+            if target[2] != "fx":
+                rows.extend(historical_quotes(target, start, end))
+                continue
+            while start <= end:
+                stop = min(end, start + timedelta(days=365))
+                rows.extend(historical_fx(target[1], start, stop))
+                start = stop + timedelta(days=1)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError, OSError) as exc:
+            logger.warning("%s 历史补录失败 %s", target, type(exc).__name__)
+            failed = True
+    return rows, failed or not rows
 
 
 def run_cycle(sessions, ledger_id=None, *, job_id=None):
@@ -129,13 +157,17 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
     targets = {t for t in TARGETS if ledger_id is None or t[0] == "FX"}
     targets.update(product_target(p) for p in products if ledger_id is None or p.id in active)
     targets = sorted(targets)
+    timing = SnapshotTiming()
+    started = perf_counter()
     with ThreadPoolExecutor(max_workers=6) as pool:
         pending = pool.map(fetch_history, gaps.items())
         observations = collect_targets(targets)
         history = dict(zip(gaps, pending))
+    fetched = perf_counter()
     with sessions() as db, write(db):
         if db.bind.dialect.name == "postgresql":
             db.execute(text("SELECT pg_advisory_xact_lock(987410632)"))
+        locking = perf_counter() - fetched
         if ledger_id is None:
             db.execute(delete(Receipt).where(Receipt.result.is_(None),
                                              Receipt.created_at < now() - timedelta(hours=1)))
@@ -147,17 +179,29 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
             scope = scope.join(Trade).where(or_(Trade.product_id.in_([p.id for p in products]),
                                                Trade.currency.in_(("USD", "HKD"))))
         locks = select(Ledger.id).where(or_(Ledger.id.in_(scope), Ledger.id == ledger_id))
+        acquiring = perf_counter()
         locked = db.scalars(locks.order_by(Ledger.id).with_for_update()).all()
-        if job_id is not None and db.get(ValuationJob, job_id).status != "running":
-            # A replacement request timed out this job during the upstream fetch.
-            return len(targets), 0, 0, 0
+        locking += perf_counter() - acquiring
+        if job_id is not None:
+            # No poller may have run during the fetch. Check the lease while
+            # holding the job lock, before touching quotes, probes or snapshots.
+            job = db.scalar(select(ValuationJob).where(
+                ValuationJob.id == job_id, ValuationJob.ledger_id == ledger_id).with_for_update())
+            if not job or job.status != "running":
+                return len(targets), 0, 0, 0
+            if (job.heartbeat_at or job.created_at) <= now() - JOB_TIMEOUT:
+                expire_jobs(db, [ledger_id])
+                return len(targets), 0, 0, 0
         changed = {}
         updated = history_count = quote_count = 0
-        for target, rows in history.items():
+        for target, (rows, failed) in history.items():
+            market, code, kind, _ = target
+            db.merge(Probe(market=market, code=code, kind=recent_kind(kind, ledger_id),
+                           attempted_at=cycle_start, failed=int(failed)))
             if ledger_id is None:
                 market, code, kind = history_key(target)
                 db.merge(Probe(market=market, code=code, kind=kind, attempted_at=cycle_start,
-                               failed=int(not rows)))
+                               failed=int(failed)))
             days = record_many(db, target, rows) if rows else []
             if days:
                 if target[0] == "FX":
@@ -194,30 +238,65 @@ def run_cycle(sessions, ledger_id=None, *, job_id=None):
             day = min(today(), last + timedelta(days=1) if last else first_trade,
                       changed.get((market, code, kind), today()),
                       changed.get(product.currency, today()))
-            rebuild(db, account_id, product.id, max(first_trade, day))
+            rebuild(db, account_id, product.id, max(first_trade, day), timing=timing)
 
         if ledger_id is None:
             db.merge(Heartbeat(service="market", completed_at=now()))
+        elif job_id is not None:
+            # The heartbeat thread cannot update this row while replay holds it.
+            job.heartbeat_at = now()
 
     missing = sum(obs is None for obs, _, _ in observations)
-    logger.info("行情完成 目标=%d 缺值=%d 历史汇率=%d 历史行情=%d 变更=%d",
-                len(targets), missing, history_count, quote_count, updated)
-    return len(targets), updated, missing, history_count, quote_count, sum(not rows for rows in history.values())
+    logger.info("行情完成 目标=%d 缺值=%d 历史汇率=%d 历史行情=%d 变更=%d "
+                "抓取=%.3fs 取锁=%.3fs 快照回放=%.3fs 快照写入=%.3fs 快照数=%d",
+                len(targets), missing, history_count, quote_count, updated,
+                fetched - started, locking, timing.replay, timing.write, timing.rows)
+    return len(targets), updated, missing, history_count, quote_count, sum(failed for _, failed in history.values())
+
+
+def expire_jobs(db, ledger_ids=None):
+    stamp = now()
+    query = update(ValuationJob).where(
+        ValuationJob.status.in_(("queued", "running")),
+        func.coalesce(ValuationJob.heartbeat_at, ValuationJob.created_at) <= stamp - JOB_TIMEOUT)
+    if ledger_ids is not None:
+        query = query.where(ValuationJob.ledger_id.in_(ledger_ids))
+    db.execute(query.values(status="failed", finished_at=stamp, message="任务超时，请重新估值")
+               .execution_options(synchronize_session=False))
+
+
+def keep_alive(sessions, job_id, stop):
+    while not stop.wait(30):
+        try:
+            with sessions() as db, write(db):
+                stamp = now()
+                if not db.execute(update(ValuationJob).where(
+                        ValuationJob.id == job_id, ValuationJob.status == "running",
+                        ValuationJob.heartbeat_at > stamp - JOB_TIMEOUT,
+                        ValuationJob.heartbeat_at <= stamp
+                ).values(heartbeat_at=stamp)).rowcount:
+                    return
+        except Exception:
+            logger.exception("估值心跳失败 %s", job_id)
 
 
 def run_job(sessions, job_id=None, runner=None):
     with sessions() as db, write(db):
+        expire_jobs(db)
         if job_id is None:
             job_id = db.scalar(select(ValuationJob.id).where(ValuationJob.status == "queued")
                                .order_by(ValuationJob.id).limit(1).with_for_update(skip_locked=True))
         if job_id is None:
             return False
+        claimed_at = now()
         claim = db.execute(update(ValuationJob).where(
             ValuationJob.id == job_id, ValuationJob.status == "queued"
-        ).values(status="running", started_at=now(), message="正在估值"))
+        ).values(status="running", started_at=claimed_at, heartbeat_at=claimed_at, message="正在估值"))
         if not claim.rowcount:
             return False
         ledger_id = db.get(ValuationJob, job_id).ledger_id
+    stop = Event()
+    Thread(target=keep_alive, args=(sessions, job_id, stop), daemon=True).start()
     try:
         stats = runner(sessions, ledger_id) if runner else run_cycle(sessions, ledger_id, job_id=job_id)
         total, updated, missing, history, *extra = stats
@@ -235,7 +314,10 @@ def run_job(sessions, job_id=None, runner=None):
     except Exception:
         logger.exception("手动估值失败 %s", job_id)
         result = dict(status="failed", message="估值失败，请稍后重试")
+    finally:
+        stop.set()
     with sessions() as db, write(db):
+        expire_jobs(db, [ledger_id])
         db.execute(update(ValuationJob).where(
             ValuationJob.id == job_id, ValuationJob.status == "running"
         ).values(finished_at=now(), **result))
@@ -253,7 +335,8 @@ def poll_jobs(sessions):
 
 
 def main():
-    from .api import issue, response
+    from .access import issue
+    from .calc import wire as response
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("init", "invite", "once", "poll", "reset-password"))
     args = parser.parse_args()
@@ -265,7 +348,7 @@ def main():
     elif args.command == "reset-password":
         from getpass import getpass
         from .db import User
-        from .api import replace_password
+        from .access import replace_password
         from .schema import NewPassword
         username = input("用户名：").strip()
         value = getpass("输入新密码：")

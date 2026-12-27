@@ -87,6 +87,8 @@ def test_nasdaq_requires_split_check(monkeypatch):
 
 
 def test_split_history_and_analysis(fx, monkeypatch):
+    # This fixture isolates split and NAV history from the recent FX gap scan.
+    monkeypatch.setattr(worker, "historical_fx", lambda *args: [])
     stock = fx.product("us_stock", "TQQQ")
     fx.add(stock, "buy", 0, price="100.05", quantity="1")
     fx.add(stock, "split", 1, ratio="2")
@@ -194,3 +196,50 @@ def test_internal_fx_gap_with_exact_trade_rates(fx, monkeypatch):
     monkeypatch.setattr(worker, "historical_fx", lambda *args: calls.append(args) or [])
     worker.run_cycle(fx.app.state.sessions, fx.ledger)
     assert calls == [("USD", fx.days[0] - timedelta(days=7), fx.days[4])]
+
+
+def test_failed_fx_range_preserves_other_disclosures(monkeypatch):
+    day = datetime(2026, 1, 5).date()
+    ranges = [(day + timedelta(days=i), day + timedelta(days=i)) for i in (0, 20, 40)]
+
+    def history(currency, start, end):
+        if start == ranges[1][0]:
+            raise httpx.ReadTimeout("provider unavailable")
+        return [{"business_date": start}]
+
+    monkeypatch.setattr(worker, "historical_fx", history)
+    rows, failed = worker.fetch_history((("FX", "USD", "fx", "CNY"), ranges))
+    assert failed
+    assert [row["business_date"] for row in rows] == [ranges[0][0], ranges[2][0]]
+
+
+def test_nonpublication_day_does_not_hide_a_later_fx_gap(fx, monkeypatch):
+    # A Saturday trade uses Friday's quote. It must not prevent Monday's missing
+    # disclosure from being fetched, or force a second call on the same day.
+    friday = fx.days[-1] - timedelta(days=7 + (fx.days[-1].weekday() - 4) % 7)
+    fx.days[:4] = [friday + timedelta(days=d) for d in (0, 1, 3, 4)]
+    product = fx.product("us_stock", "HELD")
+    fx.quote("FX", "USD", "fx", 0, "7")
+    fx.quote("FX", "USD", "fx", 3, "7.2")
+    fx.quote("US", "HELD", "price", 0, "10")
+    fx.add(product, "buy", 1, quantity="1", price="10")
+    fx.add(product, "sell", 3, quantity="1", price="10")
+    calls = []
+
+    def history(currency, start, end):
+        calls.append((currency, start, end))
+        day = fx.days[2]
+        if not start <= day <= end:
+            return []
+        return [dict(market="FX", code=currency, kind="fx", currency="CNY", value=Decimal("7.1"),
+                     as_of=market.daily(str(day)), business_date=day, session="daily_reference",
+                     source="fixture", fetched_at=now(), status="fresh")]
+
+    monkeypatch.setattr(worker, "historical_fx", history)
+    monkeypatch.setattr(worker, "historical_quotes", lambda *args: [])
+    monkeypatch.setattr(worker, "collect_targets", lambda ts: [(None, [], [])] * len(ts))
+    for _ in range(2):
+        worker.run_cycle(fx.app.state.sessions, fx.ledger)
+    monday, = check(fx.ledger_call("GET", "/snapshots", params={"date": str(fx.days[2])}))
+    assert monday["data"]["fx"]["value"] == "7.1"
+    assert len(calls) == 1

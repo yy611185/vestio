@@ -62,7 +62,8 @@ export function AccountSelect({ accounts, all, value, onChange }: {
 }) {
   return <CustomSelect label="投资账户" required={!all} name="account_id" value={value} onChange={onChange}
     options={[{ value: '', label: all ? '全部账户' : '请选择账户' },
-      ...accounts.map(a => ({ value: String(a.id), label: a.name + ' · ' + a.platform }))]} />
+      ...accounts.map(a => ({ value: String(a.id), label: a.name + ' · ' + a.platform +
+        (accounts.some(b => b.id !== a.id && b.name === a.name && b.platform === a.platform) ? ' #' + a.id : '') }))]} />
 }
 const commonPlatforms = ['长桥证券', 'IBKR', '支付宝', '广发基金', '富途证券', '招商银行']
 const usMarkets = ['NASDAQ', 'NYSE', 'ARCA', 'AMEX']
@@ -159,7 +160,32 @@ const totalLabels: Record<TradeKind, string> = {
   opening: '期初总成本', buy: '预计支出', sell: '预计净收入', dividend: '预计到账', reinvest: '再投金额',
   split: '调整后份额', money_update: '校对后余额',
 }
-export interface TradeSeed { productId?: number; accountId?: number; trade?: Trade; kind?: TradeKind }
+export interface TradeSeed { path?: string; productId?: number; accountId?: number; trade?: Trade; kind?: TradeKind }
+
+export type PendingTrade = {
+  path: string; requestId: string; payload: TradeInput
+  product: string; account: string; error?: string
+}
+
+export function PendingTradeForm({ entry, hidden, busy, onBusy, retry, discard, check }: {
+  entry: PendingTrade; hidden: boolean; busy: boolean; onBusy: (value: boolean) => void
+  retry: () => Promise<void>; discard: () => void; check: () => void
+}) {
+  const { payload } = entry
+  return <Form label="重试原请求" onBusy={onBusy} onSave={retry} footerHint="重试会使用相同的编号和内容。">
+    <section className="subpanel pending-funds">
+      <Banner tone="warn" role="alert">{entry.error}。交易结果未确认，可能已入账。请核对流水或重试原请求。关闭表单后本页仍会保留此请求，刷新网页或退出登录将清除。</Banner>
+      <strong>{payload.date} · {tradeLabels[payload.kind]} · {entry.product}</strong>
+      <span>{entry.account}</span>
+      <small>{(Object.keys(labels) as DecimalField[]).filter(key => payload[key] != null)
+        .map(key => labels[key] + ' ' + numberText(payload[key], hidden)).join(' · ')}</small>
+      <div className="actions">
+        <button type="button" disabled={busy} onClick={check}>先核对流水</button>
+        <button type="button" disabled={busy} onClick={discard}>已核对流水，放弃原请求</button>
+      </div>
+    </section>
+  </Form>
+}
 const validDecimal = new RegExp('^' + exactPattern + '$')
 const previewHints: Record<TradeKind, string> = {
   opening: '期初份额和成本将记为后续交易的成本起点。',
@@ -170,8 +196,9 @@ const previewHints: Record<TradeKind, string> = {
   split: '拆股调整份额和单位成本，持仓总成本保持不变。',
   money_update: '请填写平台实际余额。万份收益与七日年化供参考。',
 }
-export function TradeForm({ client, path, accounts, products, seed, report, hidden, onBusy, onDirty, onDone, onCancel }: {
+export function TradeForm({ client, path, accounts, products, seed, report, hidden, onBusy, onDirty, onDone, onCancel, onCreate }: {
   client: Client; path: string; accounts: Account[]; products: Product[]; seed: TradeSeed;
+  onCreate: (entry: PendingTrade) => Promise<void>
   onCancel?: () => void
   report: Portfolio; hidden: boolean; onBusy?: (busy: boolean) => void; onDirty?: (dirty: boolean) => void; onDone: () => void
 }) {
@@ -309,8 +336,12 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
       }}>{total === '—' ? '查看预览' : total + ' ›'}</button>
     </>}
     onBusy={onBusy} label={trade ? '保存更正' : '保存交易'} onSave={async data => {
-    if (!account || !product) throw new Error('请从列表中选择标的和投资账户')
-    const payload: TradeInput = { account_id: Number(accountId), product_id: Number(productId), kind,
+    if (!account || !product || searching) throw new Error('请从列表中选择标的和投资账户')
+    if ((seed.path && seed.path !== path) || path !== '/ledgers/' + account.ledger_id ||
+        field(data, 'product_id') !== productId || field(data, 'account_id') !== accountId) {
+      throw new Error('账本、标的或投资账户已变化，请重新核对。')
+    }
+    const payload: TradeInput = { account_id: account.id, product_id: product.id, kind,
       date: field(data, 'date'), note: note.trim() }
     for (const name of decimalFields) {
       const value = normalizeDecimal(field(data, name))
@@ -323,7 +354,9 @@ export function TradeForm({ client, path, accounts, products, seed, report, hidd
     }
     if (kind === 'money_update') payload.income_mode = field(data, 'income_mode') === 'incremental' ? 'incremental' : 'cumulative'
     if (['dividend', 'reinvest'].includes(kind) && new Exact(payload.fee ?? '0').gt(payload.amount!)) throw new Error('税费不能超过分红')
-    await client.request(path + '/trades' + (trade ? '/' + trade.id + query({ revision: trade.recorded_at }) : '?request_id=' + requestId), trade ? 'PUT' : 'POST', payload)
+    if (!trade) return onCreate({ path, requestId, payload, product: product.name + ' · ' + product.code + ' · ' + product.currency,
+      account: account.platform + ' · ' + account.name + ' #' + account.id })
+    await client.request(path + '/trades/' + trade.id + query({ revision: trade.recorded_at }), 'PUT', payload)
     onDirty?.(false)
     onDone()
   }}>

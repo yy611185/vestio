@@ -37,6 +37,7 @@ export interface Quote {
 }
 export interface Balances {
   trade_count?: number; last_trade_date?: string | null
+  transfer_count?: number; last_transfer_date?: string | null
   quantity: Amount; cost: Amount; market_value: Amount; realized: Amount; unrealized: Amount
   dividends: Amount; total_pnl: Amount; cost_cny: Amount; market_value_cny: Amount
   realized_cny: Amount; unrealized_cny: Amount; dividends_cny: Amount; total_pnl_cny: Amount
@@ -76,6 +77,11 @@ export class ApiError extends Error {
   readonly detail?: unknown
   readonly status: number
 }
+// A timeout or rate limit may arrive after the server committed the request.
+export function isDefinitiveRejection(error: unknown) {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)
+}
+
 export function query(values: Record<string, string | number | undefined>) {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(values)) if (value != null && value !== '') params.set(key, String(value))
@@ -132,3 +138,69 @@ export function makeClient(token?: string, onUnauthorized?: () => void, base = i
   }
 }
 export type Client = ReturnType<typeof makeClient>
+
+// Only whole-ledger reads shared by owners and viewers establish loss of access.
+// A missing chart, a failed export or a rejected write does not revoke read access.
+export function watchLedgerAccess(client: Client, onLoss: (id: number | 'family') => void): Client {
+  // A family read can succeed with fewer ledgers after a grant is revoked.
+  // Keep the scope on this client only. Rotation drops every aggregate and in-flight read.
+  let knownIds: number[] | undefined
+  function observe(ids: number[]) {
+    const next = [...ids].sort((a, b) => a - b)
+    const changed = knownIds && knownIds.join(',') !== next.join(',')
+    knownIds = next
+    if (changed) onLoss('family')
+  }
+  async function recheck(signal?: AbortSignal) {
+    const ledgers = await client.request<Ledger[]>('/ledgers', 'GET', undefined, signal)
+    if (!signal?.aborted) observe(ledgers.map(l => l.id))
+    return ledgers
+  }
+  return {
+    ...client,
+    async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
+      const read = method === 'GET'
+      const family = read && path.startsWith('/family/')
+      try {
+        const result = await client.request<T>(path, method, body, signal)
+        if (!signal?.aborted) {
+          if (read && path === '/ledgers') observe((result as Ledger[]).map(l => l.id))
+          const ids = family && (result as { ledger_ids?: number[] })?.ledger_ids
+          if (Array.isArray(ids)) observe(ids)
+        }
+        return result
+      } catch (error) {
+        if (!read || signal?.aborted || !(error instanceof ApiError)) throw error
+        if (family && (error.status === 409 || error.status === 404)) {
+          // A changed cursor may mean either a normal write or a different grant set.
+          const ledgers = await recheck(signal).catch(() => {
+            if (!signal?.aborted) onLoss('family')
+            throw error
+          })
+          if (path.startsWith('/family/trades?') && error.status === 404 && error.detail === 'Not Found') {
+            return await legacyFamilyTrades(this, ledgers, path, signal) as T
+          }
+        }
+        const route = /^\/ledgers\/(\d+)\/(accounts|portfolio|analysis|funds|trades|products\/\d+\/chart)(?:\?|$)/.exec(path)
+        if (route && (error.status === 403 || (error.status === 404 && error.detail === '账本不存在'))) {
+          onLoss(Number(route[1]))
+        }
+        throw error
+      }
+    },
+  }
+}
+
+// During a rolling deployment an older API has only the per-ledger array endpoint.
+async function legacyFamilyTrades(client: Client, ledgers: Ledger[], path: string, signal?: AbortSignal) {
+  const filters = new URLSearchParams(path.split('?')[1])
+  const account = filters.get('account_id')
+  if (filters.has('cursor')) throw new ApiError(409, '流水接口已变化，请从第一页重新读取')
+  filters.delete('limit')
+  filters.delete('account_id')
+  const suffix = filters.size ? '?' + filters : ''
+  const groups = await Promise.all(ledgers.map(l =>
+    client.request<Trade[]>(ledgerPath(l.id) + '/trades' + suffix, 'GET', undefined, signal)))
+  return groups.flat().filter(t => !account || String(t.account_id) === account)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
+}

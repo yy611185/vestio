@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
-import { ApiError, type Client, type Product, type TradeKind } from './api'
+import { ApiError, isDefinitiveRejection, type Client, type Product, type TradeKind } from './api'
 import { assetLabels, errorText, tradeLabels } from './format'
 import { AppIcon } from './icons'
 import { Banner, Collapsible, TRANSITION_ENTER, TRANSITION_SWITCH } from './motion-primitives'
@@ -99,8 +99,7 @@ export function ImportTrades({ client, path, ledgerName, hidden, done, onDirty, 
         onUncertainChange?.(null)
         setError('校验结果已变化，整批未写入。请核对下方明细。')
       } else if (commit) {
-        const definitiveReject = e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429
-        if (definitiveReject) {
+        if (isDefinitiveRejection(e)) {
           setPreview(undefined)
           setCommitUncertain(false)
           onUncertainChange?.(null)

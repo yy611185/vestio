@@ -37,6 +37,9 @@ private enum class Field(val label: String) {
     Ratio("拆股比例（每 1 股拆成 N 股）"), Balance("平台余额（CNY）"), Income("收益（CNY）")
 }
 
+internal fun resolveTradeProduct(candidates: List<Product>, selectedId: Int?): Product? =
+    if (selectedId == null) candidates.firstOrNull() else candidates.firstOrNull { it.id == selectedId }
+
 @Composable
 internal fun TradeEditor(
     repository: LedgerRepository, context: LedgerContext, request: Editor, accounts: List<Account>,
@@ -47,7 +50,7 @@ internal fun TradeEditor(
     val requestId = request.requestId
     var confirmDelete by rememberSaveable(requestId) { mutableStateOf(false) }
     var kind by rememberSaveable(requestId) { mutableStateOf(original?.kind ?: request.kind) }
-    val initialAccount = original?.account_id ?: request.accountId
+    val initialAccount = request.resolveAccount(accounts)
     val initialProduct = original?.product_id ?: request.productId ?: products.singleOrNull()?.id
     fun onlyHoldingAccount(pid: Int?): Int? {
         if (pid == null) return null
@@ -100,7 +103,7 @@ internal fun TradeEditor(
     }
     val effectiveKind = if (kind in allowedKinds) kind else allowedKinds.first()
     val candidates = products.filter { it.supports(effectiveKind) }
-    val product = candidates.firstOrNull { it.id == productId } ?: candidates.firstOrNull()
+    val product = resolveTradeProduct(candidates, productId)
     val visible = when (effectiveKind) {
         TradeKind.buy, TradeKind.sell -> listOf(Field.Shares, Field.Price, Field.Fee)
         TradeKind.dividend -> listOf(Field.Dividend, Field.Tax)
@@ -187,7 +190,8 @@ internal fun TradeEditor(
                         }
                     }
                 })
-                DropdownField("投资账户", accounts, selectedAccount, { accountLabel(it.platform, it.name) }, {
+                val labels = remember(accounts) { accountLabels(accounts) }
+                DropdownField("投资账户", accounts, selectedAccount, { labels.getValue(it.id) }, {
                     accountId = it.id
                     error = null
                 })
@@ -198,7 +202,9 @@ internal fun TradeEditor(
                         }
                     }
                 )
-                if (initialAccount != null && selectedAccount == null) {
+                if (productId != null && product == null) {
+                    Meta("所选标的不可用，请刷新或明确选择其他标的。", colors.error)
+                } else if (initialAccount != null && selectedAccount == null) {
                     Meta("原账户已归档或不可用。请恢复原账户或明确选择其他账户。", colors.error)
                 } else if (accounts.isEmpty() || candidates.isEmpty()) {
                     Meta("请先在新增或设置中添加投资账户并登记标的。")
@@ -323,7 +329,7 @@ internal fun TradeEditor(
                 }
                 PrimaryButton(
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !operation.busy && selectedAccount != null && candidates.isNotEmpty(),
+                    enabled = !operation.busy && selectedAccount != null && product != null,
                     onClick = {
                         focus.clearFocus()
                         error = input.validationError(repository.today)

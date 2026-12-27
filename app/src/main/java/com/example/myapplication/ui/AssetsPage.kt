@@ -47,7 +47,7 @@ import java.math.RoundingMode
 
 @Composable
 internal fun AssetsPage(
-    context: LedgerContext, portfolio: Portfolio, accounts: List<Account>,
+    context: LedgerContext, portfolio: Portfolio, accounts: PageRows<Account>,
     hidden: Boolean, compact: Boolean, remote: Boolean, valuing: Boolean, onValue: (() -> Unit)?,
     trend: (@Composable () -> Unit)?,
     onHistory: () -> Unit, onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
@@ -196,7 +196,8 @@ internal fun AssetsPage(
                             Text("重置筛选", style = NumericTextStyles.Label)
                         }
                     } else if (portfolio.positions.isEmpty() && context.permits(LedgerAction.Record)) {
-                        if (accounts.isEmpty()) {
+                        if (accounts.rows == null) ResourceStatus(accounts)
+                        else if (accounts.rows?.isEmpty() == true) {
                             Meta("第一步：先添加券商或基金平台账户，再开始记录持仓。")
                             PrimaryButton(onClick = onAddAccount, modifier = Modifier.fillMaxWidth()) {
                                 Text("添加投资账户")
@@ -215,7 +216,7 @@ internal fun AssetsPage(
                                 }
                             }
                         }
-                        if (accounts.isEmpty()) {
+                        if (accounts.rows?.isEmpty() == true) {
                             BentoOutlinedButton(onClick = onRedeem, modifier = Modifier.fillMaxWidth(), minHeight = 40.dp) {
                                 Text("填写家人邀请码", style = NumericTextStyles.Label)
                             }
@@ -246,10 +247,8 @@ internal fun AssetsPage(
                         onClickLabel = "核对${position.name}"
                     ) { onInspect(position.product_id) },
                 onUpdateBalance = {
-                    val activeIds = accounts.filterNot { it.archived }.map { it.id }.toSet()
-                    val preferredAccountId = position.accounts.firstOrNull { it.account_id in activeIds }?.account_id
-                        ?: position.accounts.firstOrNull()?.account_id
-                    onEdit(Editor(TradeKind.money_update, position.product_id, preferredAccountId))
+                    onEdit(Editor(TradeKind.money_update, position.product_id,
+                        holdingAccounts = position.accounts.map { it.account_id }))
                 }
             )
         }

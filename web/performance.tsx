@@ -3,7 +3,7 @@ import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Client, AssetKind } from './api'
 import { assetLabels, Exact, money, numberText, sign } from './format'
-import { useResource } from './pages'
+import { useResource } from './resources'
 import { AllocationBand } from './overview'
 import { PillStrip, QuietSkeleton, Segmented, TRANSITION_DATA, TRANSITION_SWITCH } from './motion-primitives'
 import { rangeStart, type TrendRange } from './trend'
@@ -339,13 +339,13 @@ export function Performance({ client, path, version, valuation }: { client: Clie
   const [page, setPage] = useState(0)
   const [retry, setRetry] = useState(0)
   const { data, error } = useResource<Report>(client, path + '/analysis?benchmark=' + target, version + retry)
-  const [cached, setCached] = useState<{ path: string; version: number; report: Report }>()
+  const [cached, setCached] = useState<{ client: Client; path: string; version: number; report: Report }>()
 
   useEffect(() => {
-    if (data) setCached({ path, version, report: data })
-  }, [data, path, version])
+    if (data) setCached({ client, path, version, report: data })
+  }, [client, data, path, version])
 
-  const r = data ?? (cached?.path === path && cached.version === version ? cached.report : undefined)
+  const r = data ?? (!error && cached?.client === client && cached.path === path && cached.version === version ? cached.report : undefined)
   const updating = Boolean(r && !data && !error)
 
   if (error && !r) return <div role="alert" className="actions panel">{error} <button onClick={() => setRetry(n => n + 1)}>重试</button></div>

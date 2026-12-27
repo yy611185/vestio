@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from .calc import replay, today, trades_for
-from .db import Account, Product, Trade
+from .calc import check_quantities, trades_for
+from .db import Account, Product, Trade, add_accounts
 from .schema import AccountInput, ProductInput, TradeInput, hk_identity, validated_trade
 from .workbook import ASSETS, HEADERS, MODES, TRADES
 
@@ -74,7 +74,7 @@ class ImportPlan:
 
         for (account, product), group in groups.items():
             history = trades_for(db, account.id, product.id) if account.id and product.id else []
-            self.check_group(db, product, history, group)
+            self.check_group(history, group)
         self.items.sort(key=lambda i: (i.trade.date, i.row["row_number"]))
         for row in self.rows:
             row["status"] = "error" if row["errors"] else "warning" if row["warnings"] else "ok"
@@ -138,7 +138,7 @@ class ImportPlan:
         row["summary"] = " · ".join(f"{LABELS[k]} {MODES.get(val, val)}" for k, val in values.items())
         return Item(account, product, trade, row)
 
-    def check_group(self, db, product, history, group):
+    def check_group(self, history, group):
         existing = {signature(t) for t in history}
         seen = {}
         incoming = {}
@@ -169,7 +169,7 @@ class ImportPlan:
                     if t.date < trade.date and (t.kind == "sell" or (t.kind == "split" and t.ratio < 1)):
                         row["errors"].append(f"影响已有交易 {trade.id}（{trade.date}）：{reason}")
 
-        replay(db, product, timeline, today(), on_oversell=oversell)
+        check_quantities(timeline, oversell)
 
     def preview(self):
         total = len(self.rows)
@@ -184,7 +184,8 @@ class ImportPlan:
                                   for p in self.new_products], rows=self.rows)
 
     def persist(self, db):
-        db.add_all([*self.new_accounts, *self.new_products])
+        add_accounts(db, self.new_accounts)
+        db.add_all(self.new_products)
         db.flush()
         affected = {}
         for item in self.pending:

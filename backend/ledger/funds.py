@@ -2,7 +2,6 @@
 import csv
 import io
 import json
-from collections import defaultdict
 from datetime import date
 from decimal import localcontext
 from typing import Literal
@@ -10,11 +9,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Response
 from pydantic import Field, field_validator
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, or_, select, update
 
-from .api import (DB, UID, accessible, account_in, attachment, audit, digest, fail, ledger_access,
-                  model_data, rebuild_positions, spreadsheet_text)
-from .calc import ZERO, add, convert, fx, replay, today, trades_for, wire
+from .access import DB, UID, accessible, account_in, audit, digest, fail, last_change, ledger_access
+from .cash import cash_summary, movements
+from .db import model_data
+from .exports import attachment, spreadsheet_text
+from .positions import rebuild_positions
+from .calc import ZERO, add, replay, today, trades_for, wire
 from .db import (Account, Grant, Invite, Ledger, Movement, Product, Receipt, Reconciliation,
                  Snapshot, Trade, ValuationJob, now, write)
 from .schema import Exact, Input, Name, TradeInput
@@ -58,89 +60,6 @@ class CheckInput(Entry):
     actual: Exact
 
 
-def include_transfers(db, affected):
-    if not affected:
-        return {}
-    expanded = dict(affected)
-    for account, product in affected:
-        day = affected[account, product]
-        # An earlier correction can affect the FIFO costs of all downstream accounts.
-        links = select(Movement.account_id, Movement.target_id).join(
-            Account, Account.id == Movement.account_id).where(
-            Movement.product_id == product, Movement.date >= day,
-            Account.ledger_id == db.get(Account, account).ledger_id)
-        for pair in db.execute(links):
-            for key in pair:
-                expanded[key, product] = min(day, expanded.get((key, product), day))
-    return expanded
-
-
-def movements(db, ids, day):
-    return db.scalars(select(Movement).join(Account, Account.id == Movement.account_id).where(
-        Account.ledger_id.in_(ids), Movement.date <= day).order_by(Movement.date, Movement.id)).all()
-
-
-def cash_summary(db, ids, day, account_id=None, *, history=False):
-    with localcontext() as context:
-        context.prec = 180
-        return compute_cash(db, ids, day, account_id, history)
-
-
-def compute_cash(db, ids, day, account_id, history):
-    # Only explicitly activated cash pockets participate. Legacy positions never
-    # imply a negative balance. Opening is the start-of-day balance.
-    started, balances, records, rates = {}, defaultdict(lambda: ZERO), [], {}
-    income = ZERO
-
-    def apply(account, currency, amount, when):
-        if account_id is None or account == account_id:
-            key = account, currency
-            started.setdefault(key, when)
-            balances[key] += amount
-
-    for row in movements(db, ids, day):
-        if account_id and account_id not in (row.account_id, row.target_id):
-            continue
-        if history:
-            records.append(model_data(row) | {"origin": "manual"})
-        if row.kind == "stock_transfer":
-            continue
-        sign = 1 if row.kind in ("deposit", "opening", "interest") else -1
-        amount = row.amount * sign
-        apply(row.account_id, row.currency, amount, row.date)
-        if row.kind == "exchange":
-            apply(row.account_id, row.target_currency, row.received, row.date)
-        elif row.kind == "transfer":
-            apply(row.target_id, row.currency, row.amount, row.date)
-        if row.kind in ("interest", "fee", "tax"):
-            key = row.currency, row.date
-            if key not in rates:
-                rates[key] = fx(db, *key)["value"]
-            income = add(income, convert(amount, rates[key]))
-    if started:
-        query = select(Trade).where(Trade.account_id.in_({k[0] for k in started}),
-            Trade.date.between(min(started.values()), day), Trade.kind.in_(("buy", "sell", "dividend")))
-        for t in db.scalars(query):
-            key = t.account_id, t.currency
-            if key not in started or t.date < started[key]:
-                continue
-            gross = t.amount if t.kind == "dividend" else t.price * t.quantity
-            delta = (gross if t.kind != "buy" else -gross) - t.fee
-            balances[key] += delta
-            if history:
-                records.append(dict(id=t.id, account_id=t.account_id, date=t.date, kind=t.kind,
-                    origin="trade", product_id=t.product_id, currency=t.currency, amount=delta,
-                    quantity=t.quantity, note=t.note, recorded_at=t.recorded_at))
-    pockets = []
-    for (account, currency), amount in sorted(balances.items()):
-        rate = fx(db, currency, day, day == today())
-        pockets.append(dict(account_id=account, currency=currency, amount=amount, fx=rate,
-                            start=started[account, currency], amount_cny=convert(amount, rate["value"])))
-    records.sort(key=lambda r: (r["date"], r["recorded_at"], r["id"]), reverse=True)
-    return dict(balances=pockets, entries=records,
-                totals=dict(cash_cny=add(*(b["amount_cny"] for b in pockets)), cash_income_cny=income))
-
-
 def report(db, ids):
     result = cash_summary(db, ids, today(), history=True)
     checks = db.scalars(select(Reconciliation).join(Account).where(Account.ledger_id.in_(ids))
@@ -151,7 +70,8 @@ def report(db, ids):
 
 @funds_router.get("/family/funds")
 def family_funds(uid=UID, db=DB):
-    return report(db, [l.id for l in accessible(db, uid)])
+    ids = [ledger.id for ledger in accessible(db, uid)]
+    return report(db, ids) | {"ledger_ids": ids}
 
 
 @funds_router.get("/ledgers/{ledger_id}/funds")
@@ -223,7 +143,7 @@ def add_movement(db, ledger_id, data):
 
 
 def reconcile(db, ledger_id, data):
-    account_in(db, ledger_id, data.account_id)
+    account = account_in(db, ledger_id, data.account_id)
     sources = {}
 
     def source(label, observation):
@@ -270,6 +190,8 @@ def reconcile(db, ledger_id, data):
         if value is None:
             fail(422, "现金尚未启用或估值、汇率缺失，无法计算差额")
         row = Reconciliation(**data.model_dump(), sources=list(sources.values()),
+                             original_ledger_id=ledger_id, original_account_id=account.id,
+                             original_platform=account.platform, original_account_name=account.name,
                              expected=value, difference=data.actual - value)
         db.add(row)
         db.flush()
@@ -307,22 +229,65 @@ def record(db, ledger, uid, request_id, data, category, create):
         return result
 
 
+def removable_movement(db, ledger_id, entry_id, revision):
+    row = db.get(Movement, entry_id)
+    if not row:
+        fail(404, "流水不存在")
+    if account_in(db, ledger_id, row.account_id).archived:
+        fail(409, "投资账户已归档，请先恢复后再操作")
+    if row.target_id and account_in(db, ledger_id, row.target_id).archived:
+        fail(409, "对方投资账户已归档，请先恢复后再操作")
+    if revision is None:
+        fail(428, "缺少记录版本，请更新客户端并刷新流水")
+    if row.recorded_at.isoformat() != revision:
+        fail(409, "记录已变更，请刷新")
+    return row
+
+
+def removal_preview(db, ledger_id, row):
+    if row.kind == "stock_transfer":
+        fail(422, "转仓不涉及现金结算")
+    day = today()
+    before = cash_summary(db, [ledger_id], day, history=True)
+    after = cash_summary(db, [ledger_id], day, exclude_movement=row.id)
+    remaining = {(b["account_id"], b["currency"]): b for b in after["balances"]}
+    affected = {(row.account_id, row.currency)}
+    if row.kind == "exchange":
+        affected.add((row.account_id, row.target_currency))
+    elif row.kind == "transfer":
+        affected.add((row.target_id, row.currency))
+    changes = []
+    for old in before["balances"]:
+        key = old["account_id"], old["currency"]
+        if key not in affected:
+            continue
+        new = remaining.get(key)
+        excluded = sum(1 for t in before["entries"] if t["origin"] == "trade"
+                       and (t["account_id"], t["currency"]) == key
+                       and (new is None or t["date"] < new["start"]))
+        changes.append(dict(account_id=key[0], currency=key[1], old_start=old["start"],
+                            new_start=new["start"] if new else None, before=old["amount"],
+                            after=new["amount"] if new else ZERO, excluded_trades=excluded))
+    payload = wire(changes)
+    token = digest(json.dumps([ledger_id, row.id, row.recorded_at.isoformat(),
+                               last_change(db, ledger_id), payload], sort_keys=True))
+    return dict(token=token, changes=payload)
+
+
+@funds_router.get("/ledgers/{ledger_id}/funds/{entry_id}/removal-preview")
+def preview_removal(ledger_id: int, entry_id: int, revision: str | None = None, uid=UID, db=DB):
+    ledger_access(db, ledger_id, uid, owner=True)
+    return removal_preview(db, ledger_id, removable_movement(db, ledger_id, entry_id, revision))
+
+
 @funds_router.delete("/ledgers/{ledger_id}/funds/{entry_id}", status_code=204)
-def remove_movement(ledger_id: int, entry_id: int, revision: str | None = None, uid=UID, db=DB):
+def remove_movement(ledger_id: int, entry_id: int, revision: str | None = None,
+                    preview_token: str | None = None, uid=UID, db=DB):
     with write(db):
         ledger_access(db, ledger_id, uid, owner=True)
-        row = db.get(Movement, entry_id)
-        if not row:
-            fail(404, "流水不存在")
-        source_account = account_in(db, ledger_id, row.account_id)
-        if source_account.archived:
-            fail(409, "投资账户已归档，请先恢复后再操作")
-        if row.target_id and account_in(db, ledger_id, row.target_id).archived:
-            fail(409, "对方投资账户已归档，请先恢复后再操作")
-        if revision is None:
-            fail(428, "缺少记录版本，请更新客户端并刷新流水")
-        if row.recorded_at.isoformat() != revision:
-            fail(409, "记录已变更，请刷新")
+        row = removable_movement(db, ledger_id, entry_id, revision)
+        if preview_token is not None and preview_token != removal_preview(db, ledger_id, row)["token"]:
+            fail(409, "账本已变更，请刷新后重新预览撤销影响")
         db.delete(row)
         db.flush()
         if row.out_id:
@@ -336,18 +301,20 @@ def remove_movement(ledger_id: int, entry_id: int, revision: str | None = None, 
 def export_funds(ledger_id: int, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid, owner=True)
     result = report(db, [ledger_id])
+    db.rollback()  # Leave the read snapshot before rendering, just like trade exports.
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     keys = ("origin", "id", "date", "account_id", "target_id", "kind", "currency", "amount",
             "target_currency", "received", "rate", "product_id", "quantity", "note",
-            "metric", "actual", "expected", "difference", "recorded_at", "sources")
+            "metric", "actual", "expected", "difference", "recorded_at", "sources",
+            "original_ledger_id", "original_account_id", "original_platform", "original_account_name")
     writer.writerow(keys)
     for row in result["entries"] + [dict(origin="check", **r) for r in result["checks"]]:
         if row.get("sources") is not None:
             row["sources"] = json.dumps(row["sources"], ensure_ascii=False, separators=(",", ":"))
         writer.writerow([spreadsheet_text(row.get(k)) for k in keys])
-    audit(db, uid, "export.funds", ledger_id)
-    db.commit()
+    with write(db):
+        audit(db, uid, "export.funds", ledger_id)
     return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv",
                     headers=attachment("funds.csv", "资金与对账.csv"))
 
@@ -391,6 +358,8 @@ def manage_ledger(ledger_id: int, data: Manage, uid=UID, db=DB):
                 if not target or target == row or target.archived:
                     fail(422, "请选择本人的另一个可用账本")
                 checked_ledgers.append(target.id)
+            from .worker import expire_jobs
+            expire_jobs(db, checked_ledgers)
             if db.scalar(select(ValuationJob.id).where(ValuationJob.ledger_id.in_(checked_ledgers),
                          ValuationJob.status.in_(("running", "queued")))):
                 fail(409, "估值任务结束后才能操作")

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from .calc import (ONE, ZERO, acquisition_cost, add, calculate, convert, daily_quotes,
                    fx, product_target, today)
 from .db import Account, Product, Trade
-from .funds import cash_summary
+from .cash import cash_summary
 
 
 def difference(a, b):
@@ -101,10 +101,10 @@ def periods(points, length):
                    **{k: add(*(r[k] for r in batch)) for k in ('dividend', 'fx')})
 
 
-def analysis(db, ids, benchmark):
+def analysis(db, ids, benchmark, *, compact=False):
     with localcontext() as ctx:
         ctx.prec = 180
-        return build(db, ids, benchmark)
+        return build(db, ids, benchmark, compact)
 
 
 def record_flow(row, amount):
@@ -116,7 +116,14 @@ def record_flow(row, amount):
         row['outflow'] = add(row['outflow'], -amount)
 
 
-def build(db, ids, benchmark):
+def convert_event(row, amount, quote):
+    # A transaction can use stale FX even if the day ends with zero balances.
+    if amount and quote['status'] == 'stale_fallback':
+        row['stale'] = True
+    return convert(amount, quote['value'])
+
+
+def build(db, ids, benchmark, compact=False):
     end = today()
     groups = defaultdict(list)
     events = defaultdict(list)
@@ -129,6 +136,8 @@ def build(db, ids, benchmark):
     for entry in cash['entries']:
         events[entry['date']].insert(0, entry)
     if not events:
+        if compact:
+            return {"days": []}
         return dict(days=[], months=[], years=[], allocation={},
                     twr=None, xirr=None, benchmark=None, excess=None, drawdown=None,
                     dividend_total=ZERO, fx_total=ZERO)
@@ -155,6 +164,8 @@ def build(db, ids, benchmark):
             if product.currency != 'CNY' and prior_value != ZERO:
                 impact = None if prior_value is None else convert(prior_value, difference(rate, prior_rate))
                 row['fx'] = add(row['fx'], impact)
+                if prior_value and state['fx']['status'] == 'stale_fallback':
+                    row['stale'] = True
             prior_value, prior_rate = state['market_value'], rate
             if prior_value and any(state[k]['status'] == 'stale_fallback' for k in ('valuation', 'fx')):
                 row['stale'] = True
@@ -183,30 +194,29 @@ def build(db, ids, benchmark):
                     balances[e['account_id'], e['target_currency']] += e['received']
                 elif kind == 'transfer':
                     balances[e['target_id'], c] -= amount
-                converted = convert(amount, rates[c][day]['value'])
                 if kind in ('opening', 'deposit', 'withdrawal'):
-                    record_flow(row, converted)
+                    record_flow(row, convert_event(row, amount, rates[c][day]))
                 if kind in ('interest', 'fee', 'tax'):
-                    income = add(income, converted)
+                    income = add(income, convert_event(row, amount, rates[c][day]))
                 continue
-            rate = rates[e.currency][day]['value']
+            quote = rates[e.currency][day]
             if e.kind in ('dividend', 'reinvest'):
-                row['dividend'] = add(row['dividend'], convert(e.amount-e.fee, rate))
+                row['dividend'] = add(row['dividend'], convert_event(row, e.amount-e.fee, quote))
             if e.kind == 'opening':
-                record_flow(row, convert(acquisition_cost(e), rate))
+                record_flow(row, convert_event(row, acquisition_cost(e), quote))
             elif e.kind == 'money_update':
                 key = e.account_id, e.product_id
                 balance, earned = money.get(key, (ZERO, ZERO))
                 delta = e.income if e.income_mode != 'cumulative' else e.income-earned
-                record_flow(row, convert(e.balance-balance-delta, rate))
+                record_flow(row, convert_event(row, e.balance-balance-delta, quote))
                 money[key] = e.balance, earned+delta
             elif e.kind in ('buy', 'sell', 'dividend'):
-                start_date = starts.get((e.account_id, e.currency))
-                if start_date is not None and day >= start_date:
-                    continue
                 amount = (acquisition_cost(e) if e.kind == 'buy' else
                           e.fee - (e.amount if e.kind == 'dividend' else e.price*e.quantity))
-                record_flow(row, convert(amount, rate))
+                converted = convert_event(row, amount, quote)
+                start_date = starts.get((e.account_id, e.currency))
+                if start_date is None or day < start_date:
+                    record_flow(row, converted)
         for (_, c), balance in balances.items():
             quote = rates[c][day]
             value = convert(balance, quote['value'])
@@ -219,6 +229,8 @@ def build(db, ids, benchmark):
         row['prior'] = prior
         row['gain'] = difference(row['pnl'], prior)
         prior = row['pnl']
+        if compact:
+            continue
         inflow = row.pop('inflow')
         outflow = row.pop('outflow')
         flows.append(difference(outflow, inflow))
@@ -235,6 +247,8 @@ def build(db, ids, benchmark):
             elif capital or proceeds:
                 nav = None
         previous_assets = assets
+    if compact:
+        return {"days": [{k: row[k] for k in ("date", "assets", "gain", "stale")} for row in points]}
     flows[-1] = add(flows[-1], previous_assets)
     with localcontext() as ctx:
         ctx.prec = 32

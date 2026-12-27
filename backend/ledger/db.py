@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (JSON, Date, DateTime, ForeignKey, Index, Integer, Numeric,
-                        String, UniqueConstraint, create_engine, event, text)
+                        String, UniqueConstraint, create_engine, event, func, select, text)
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import DeclarativeBase, mapped_column, sessionmaker
 from sqlalchemy.types import TypeDecorator
@@ -118,6 +118,7 @@ class ValuationJob(Base):
     status = mapped_column(String(12), nullable=False, default="queued", index=True)
     created_at = mapped_column(UTCDateTime(), nullable=False, default=now)
     started_at = mapped_column(UTCDateTime())
+    heartbeat_at = mapped_column(UTCDateTime())
     finished_at = mapped_column(UTCDateTime())
     targets_total = mapped_column(Integer, nullable=False, default=0)
     updated_count = mapped_column(Integer, nullable=False, default=0)
@@ -172,6 +173,11 @@ class Reconciliation(Base):
     __tablename__ = "reconciliations"
     id = mapped_column(Integer, primary_key=True)
     account_id = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    # Historical IDs must survive deletion of a merged source account.
+    original_ledger_id = mapped_column(Integer)
+    original_account_id = mapped_column(Integer)
+    original_platform = mapped_column(String(120))
+    original_account_name = mapped_column(String(120))
     date = mapped_column(Date, nullable=False)
     metric = mapped_column(String(24), nullable=False)
     product_id = mapped_column(ForeignKey("products.id"))
@@ -305,4 +311,21 @@ def write(db):
         raise
 
 
+def model_data(row):
+    return {column.name: getattr(row, column.name) for column in row.__table__.columns}
 
+
+def add_accounts(db, accounts):
+    """Reserve identities under the existing write lock, including on older SQLite schemas."""
+    if accounts and db.bind.dialect.name == "sqlite":
+        # SQLite can recycle the largest deleted ROWID. Merged accounts remain
+        # referenced by check snapshots, and old clients can still hold their IDs.
+        last = max(
+            db.scalar(select(func.max(Account.id))) or 0,
+            db.scalar(select(func.max(Reconciliation.original_account_id))) or 0,
+            db.scalar(select(func.max(Audit.details["account"].as_integer())).where(
+                Audit.action == "account.manage")) or 0,
+        )
+        for offset, row in enumerate(accounts, 1):
+            row.id = last + offset
+    db.add_all(accounts)

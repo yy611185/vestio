@@ -34,6 +34,12 @@ data class ValuationJob(
     val updated_count: Int, val missing_count: Int, val history_fx_count: Int
 )
 
+data class RemovalImpact(
+    val accountId: Int, val currency: String, val oldStart: String?, val newStart: String?,
+    val before: String, val after: String, val excludedTrades: Int
+)
+data class RemovalPreview(val token: String, val changes: List<RemovalImpact>)
+
 data class Quote(
     val value: String?, val source: String?, val currency: String?,
     val as_of: String? = null, val business_date: String? = null, val session: String? = null,
@@ -67,12 +73,14 @@ data class AccountPosition(
     val metrics: Metrics, val average_cost: String?, val cost_method: String,
     val lots: List<Lot>, val reinvestments: List<Reinvestment>, val valuation: Quote,
     val fx: Quote, val public_yield: Quote?, val snapshot_ready: Boolean, val money_income: String?,
-    val trade_count: Int? = null, val last_trade_date: String? = null
+    val trade_count: Int? = null, val last_trade_date: String? = null,
+    val transfer_count: Int = 0, val last_transfer_date: String? = null
 )
 data class Position(
     val product_id: Int, val market: String, val code: String, val name: String,
     val kind: AssetKind, val currency: String, val metrics: Metrics, val accounts: List<AccountPosition>,
-    val trade_count: Int? = null, val last_trade_date: String? = null
+    val trade_count: Int? = null, val last_trade_date: String? = null,
+    val transfer_count: Int = 0, val last_transfer_date: String? = null
 )
 data class Totals(
     val cost_cny: String?, val market_value_cny: String?, val known_market_value_cny: String,
@@ -143,13 +151,13 @@ interface LedgerRepository {
     fun createLedger(name: String): Ledger
     fun addProduct(context: LedgerContext, input: ProductInput): Product
     fun deleteTrade(context: LedgerContext, tradeId: Int, revision: String)
-    fun accounts(context: LedgerContext): List<Account>
+    fun accounts(context: LedgerContext, ledgerIds: List<Int>? = null): List<Account>
     fun addAccount(context: LedgerContext, name: String, platform: String): Account
     fun products(): List<Product>
     fun requestValuation(context: LedgerContext): ValuationJob
     fun valuationStatus(context: LedgerContext, jobId: Int): ValuationJob
     fun portfolio(context: LedgerContext, accountId: Int? = null): Portfolio
-    fun trades(context: LedgerContext): List<Trade>
+    fun trades(context: LedgerContext, ledgerIds: List<Int>? = null): List<Trade>
     fun previewFx(currency: String, date: String): String? = if (currency == "CNY") "1" else null
     fun save(context: LedgerContext, input: TradeInput, correctionId: Int? = null,
              revision: String? = null, requestId: String = java.util.UUID.randomUUID().toString()): Trade

@@ -3,7 +3,7 @@ import { useReducedMotion } from 'motion/react'
 import type { Amount, Client, ProductChartEvent, ProductChartPoint as Point, ProductChartResponse as Chart } from './api'
 import { Exact, money, numberText, sign, tradeLabels } from './format'
 import { QuietSkeleton, Segmented } from './motion-primitives'
-import { useResource } from './pages'
+import { useResource } from './resources'
 import { CustomSelect } from './select'
 
 const periods = [

@@ -2,7 +2,7 @@
 
 本方案采用 **CI 构建并推送私有 GHCR 镜像 → 云服务器仅拉取预构建镜像并平滑更新** 的架构：
 - **零编译内存占用**：Node 24 / Vite / Python 依赖全部在 GitHub Actions 云端构建，香港 2G RAM / 2 vCPU 服务器只负责拉取增量镜像并重启容器，杜绝本地编译 OOM。
-- **测试门禁**：每次推送 `main` 先自动执行后端 `pytest` 和前端 `npm run build && npm test`，任一失败绝不上线。
+- **测试门禁**　面向 `main` 的拉取请求、推送及手动正常发布都会执行后端、备份、Web 与 Android 验收。拉取请求只验收。正常发布须等两组验收全部通过才生成版本计划。
 - **数据安全**：发布脚本永远不执行 `down -v`，不覆盖服务器 `.env` 和 `backups/`，每次升级已有库前自动触发一次 `pg_dump` 备份。
 - **Web 自动跟随最新**：Nginx 对 `/` 禁用缓存（`expires -1`）、对带哈希的 `/assets/` 长期缓存，发版后刷新页面即刻切到最新版。
 
@@ -129,11 +129,22 @@ git commit -m "feat: 你的改动说明"
 git push
 ```
 
-GitHub Actions 会在约 1.5~3 分钟内自动完成：
-1. 跑通后端 `pytest` 与前端 `npm run build && npm test`；
-2. 构建并推送 4 个精简镜像（`backend`、`backup`、`web`、`caddy`）到私有 GHCR；
-3. 同步 Compose 清单和 `deploy/release.sh` 到香港服务器；
-4. 在服务器自动执行 **配置校验 → 拉镜像 → 升级前 `pg_dump` 备份 → `init` 建表/索引 → 等待 `api` 与 `web` 健康 → 启动 `market` / `backup` → 健康检查**。脚本不会自动清理全机镜像。
+### 主流程与验收范围
+
+[主工作流](../.github/workflows/ci-deploy.yml) 并行执行两组检查。
+
+| 检查 | 执行内容 |
+| --- | --- |
+| 后端、备份与 Android | 临时 SQLite 全套测试。独立 PostgreSQL 17 服务按用例创建隔离 schema，覆盖迁移、读快照与并发写入、任务恢复及账本核算。备份镜像在禁用网络的容器内演练恢复。Android 使用 `app/src/test/run_fastapi_integration.py` 启动本机临时 FastAPI 并运行 `testDebugUnitTest`，检查真实 HTTP 生命周期用例未跳过，再执行 `assembleDebug`。 |
+| Web | Node 24 执行 `npm ci`、构建和冒烟测试。Playwright 使用 Chromium 逐个运行 `backend/scripts/web_*_e2e.py`，覆盖导入、记账、收益、撤权和丢响应重试。每个脚本启动本机 API 和独立的临时 SQLite 账本。 |
+
+[Web 工作流](../.github/workflows/web-v3.yml) 保留独立手动验收入口 **Vestio Web verification**，同时由主流程直接调用。测试构建使用当前提交的 `ci-<SHA>` 和同源 `/api/v1`，只读检出源码，无需服务器凭据。旧入口依赖固定镜像和站点，现已移除独立上传与替换生产容器的步骤。
+
+### 发布路径
+
+Web 生产发布统一走主工作流。Web 镜像的 `VITE_APP_VERSION` 来自 `deploy/release_meta.py` 生成的版本计划，站点由服务器 `.env` 的 `DOMAIN` 配置。默认同源访问 API，独立 API 地址可通过仓库变量 `VITE_API_BASE` 配置，需包含 `/api/v1` 前缀。
+
+验收成功后构建并推送 `backend`、`backup`、`web`、`caddy` 四个镜像到私有 GHCR，同步 Compose 清单和 `deploy/release.sh`。服务器校验配置、拉取镜像、升级前执行 `pg_dump` 备份，随后初始化数据库并检查 `api` 和 `web` 的健康状态，再启动 `market` 和 `backup`。脚本不会自动清理全机镜像。
 
 ### 首次新装完成后的初始化邀请码
 如果是全新空库首次通过 CI 部署成功，登录服务器执行一次以下命令生成首个注册邀请码：

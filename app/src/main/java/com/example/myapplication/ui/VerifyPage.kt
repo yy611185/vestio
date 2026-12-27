@@ -24,18 +24,19 @@ import java.math.RoundingMode
 
 @Composable
 internal fun VerifyPage(
-    portfolio: Portfolio, trades: List<Trade>, selectedId: Int?, hidden: Boolean, context: LedgerContext,
+    portfolio: Portfolio, trades: PageRows<Trade>, selectedId: Int?, hidden: Boolean, context: LedgerContext,
     repository: LedgerRepository, revision: Int, onError: (Exception, (String) -> Unit) -> Unit,
-    ledgerNames: Map<Int, String> = emptyMap(),
+    ledgerNames: Map<Int, String> = emptyMap(), onTransfers: (Int) -> Unit,
     onSelect: (Int) -> Unit, onEdit: (Editor) -> Unit
 ) {
     val choices = (portfolio.positions + portfolio.closed_positions).associateBy { it.product_id }
-    val id = selectedId?.takeIf { it in choices } ?: choices.keys.firstOrNull()
+    val id = selectedId ?: choices.keys.firstOrNull()
     val active = portfolio.positions.find { it.product_id == id }
     val closed = portfolio.closed_positions.find { it.product_id == id }
     val position = active ?: closed
     val accounts = active?.accounts.orEmpty() + closed?.accounts.orEmpty()
-    val history = remember(position, accounts, trades) { position?.copy(accounts = accounts)?.history(trades).orEmpty() }
+    val rows = trades.rows
+    val history = remember(position, accounts, rows) { position?.copy(accounts = accounts)?.history(rows.orEmpty()).orEmpty() }
     val limit = rememberSaveable(position?.product_id) { mutableIntStateOf(5) }
     val showLedgerName = context.ledgerId == null
     val colors = MaterialTheme.colorScheme
@@ -215,8 +216,8 @@ internal fun VerifyPage(
         if (!hidden && position.kind != AssetKind.money) {
             item {
                 if (repository is RemoteLedgerRepository) {
-                    key(repository.api, context.ledgerId, position.product_id) {
-                        ProductChartCard(repository.api, context, position, revision, ledgerNames, onError)
+                    key(repository.api, context.ledgerId, portfolio.ledger_ids, position.product_id) {
+                        ProductChartCard(repository.api, context, position, revision, portfolio.ledger_ids, ledgerNames, onError)
                     }
                 } else {
                     BentoCard { Meta("走势与收益曲线需要连接在线账本。请在设置中切换数据源。") }
@@ -270,6 +271,11 @@ internal fun VerifyPage(
                     }
                 }
 
+                if (showLedgerName) Meta(ledgerNames[account.ledger_id] ?: "账本 #${account.ledger_id}")
+                if (account.transfer_count > 0) {
+                    Meta("本账户转仓 ${account.transfer_count} 笔 · 最近 ${account.last_transfer_date ?: "—"}")
+                    LedgerTextButton(onClick = { onTransfers(position.product_id) }) { Text("查看该标的全部转仓 ›") }
+                }
                 ValueRow("人民币市值", formatAmount(amount.market_value_cny, hidden, "CNY"))
                 if (position.kind == AssetKind.money) {
                     ValueRow("累计收益", formatAmount(account.money_income, hidden, currency, signed = true))
@@ -431,13 +437,14 @@ internal fun VerifyPage(
         // 6. Full Investment History (Decision 3: Retained in Swiss Bento style)
         item {
             Text(
-                "交易历史 · ${history.size} 笔",
+                if (rows == null) "交易历史" else "交易历史 · ${history.size} 笔",
                 style = NumericTextStyles.Label,
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
             )
         }
-        if (history.isEmpty()) {
+        if (rows == null) item { BentoCard { ResourceStatus(trades) } }
+        else if (history.isEmpty()) {
             item { BentoCard { Meta("暂无交易记录") } }
         }
         items(history.take(limit.intValue), key = { "history-${it.first.id}" }) { (trade, account) ->

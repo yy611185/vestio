@@ -214,6 +214,8 @@ internal class LedgerFlowStore(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) : ViewModel() {
     val operation = LedgerOperation(scope)
+    var navigation = LedgerNavigation(this)
+        private set
     private var activeSessionKey: String? = null
     var selectedLedger by mutableStateOf<Int?>(null)
     var selectedExplicitly by mutableStateOf(false)
@@ -222,6 +224,7 @@ internal class LedgerFlowStore(
     var addRouteLedgerId by mutableStateOf<Int?>(null)
     var importCommitted by mutableStateOf(false)
     var revision by mutableIntStateOf(0)
+    private var deferredValuationRevision: Int? = null
     var pendingNotice by mutableStateOf<String?>(null)
     var pendingExpired by mutableStateOf(false)
     private val importSessions = mutableMapOf<Int, BatchImportSession>()
@@ -229,12 +232,16 @@ internal class LedgerFlowStore(
 
     fun bindSession(sessionKey: String) {
         if (activeSessionKey != null && activeSessionKey != sessionKey) {
+            navigation = LedgerNavigation(this)
             selectedLedger = null
             selectedExplicitly = false
             selectedProduct = null
             addRoute = null
             addRouteLedgerId = null
             importCommitted = false
+            deferredValuationRevision = null
+            pendingExpired = false
+            pendingNotice = null
             importSessions.clear()
             fundsDrafts.clear()
         }
@@ -250,12 +257,21 @@ internal class LedgerFlowStore(
     fun navigateAddRouteTo(route: AddRoute?, ledgerId: Int?) {
         addRoute = route
         addRouteLedgerId = if (route != null && route.requiresRecord()) ledgerId else null
-        if (route == null) importCommitted = false
+        if (route == null) {
+            importCommitted = false
+            if (deferredValuationRevision == revision) revision++
+            deferredValuationRevision = null
+        }
+    }
+
+    fun valuationCompleted() {
+        // Replacing PageRows while editing would unmount the form and lose its inputs.
+        if (addRoute == null) revision++ else deferredValuationRevision = revision
     }
 
     fun resolveActiveAddRoute(context: LedgerContext?, canRecord: Boolean): AddRoute? {
         val route = addRoute ?: return null
-        if (context == null) return null
+        if (context == null || !route.allowedIn(context)) return null
         if (route.requiresRecord()) {
             if (!canRecord) return null
             if (addRouteLedgerId != null && addRouteLedgerId != context.ledgerId) return null
@@ -265,9 +281,7 @@ internal class LedgerFlowStore(
 
     fun switchTo(target: LedgerContext, currentLedgerId: Int? = selectedLedger) {
         clearImportSessionIfNotUncertain(currentLedgerId)
-        addRoute = null
-        addRouteLedgerId = null
-        importCommitted = false
+        navigateAddRouteTo(null, currentLedgerId)
         pendingNotice = null
         selectedLedger = target.ledgerId
         selectedExplicitly = true

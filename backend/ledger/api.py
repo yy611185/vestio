@@ -1,7 +1,5 @@
-import csv
 import hashlib
 import hmac
-import io
 import json
 import math
 import os
@@ -10,58 +8,30 @@ import re
 from pathlib import Path
 from datetime import date, timedelta
 from threading import Thread
-from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from openpyxl import Workbook
+from fastapi import APIRouter, Depends, FastAPI, Form, Query, Request, Response, UploadFile
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
-from sqlalchemy import func, delete, or_, select
+from sqlalchemy import func, delete, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .imports import ImportPlan
 from .workbook import read_upload, template
-from .calc import fx, portfolio, rebuild, replay, today, trades_for, wire
-from .db import Audit, Heartbeat, Receipt, Account, AuthWindow, initialize, Grant, Invite, Ledger, Login, Product, Snapshot, Trade, User, ValuationJob, database, now, utc, write
+from .access import (DB, UID, accessible, account_in, audit, bearer, consume, digest, fail, issue,
+                     last_change, ledger_access, owner_ledger, password_hash, replace_password,
+                     session_token, throttle)
+from .calc import fx, portfolio, today, wire
+from .db import add_accounts, model_data
+from .exports import attachment, render_export
+from .positions import rebuild_positions
+from .queries import analysis_response, chart_response, trade_detail, trade_rows, validate_range
+from .db import Audit, Heartbeat, Receipt, Account, initialize, Grant, Invite, Ledger, Login, Product, Snapshot, Trade, User, ValuationJob, database, now, write
 from .schema import PasswordChange, AccountInput, Credentials, InviteCode, NameInput, ProductInput, Register, TradeInput, validated_trade
 
 router = APIRouter(prefix="/api/v1")
-bearer = HTTPBearer(auto_error=False)
-
-
-def db_session(request: Request):
-    with request.app.state.sessions() as db:
-        yield db
-
-
-DB = Depends(db_session)
-
-
-def fail(status, message):
-    raise HTTPException(status, message)
-
-
-def digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def password_hash(password, salt):
-    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**15, r=8, p=1, maxmem=64 * 1024**2).hex()
-
-
-def authenticate(token: HTTPAuthorizationCredentials | None = Depends(bearer), db=DB):
-    login = db.get(Login, digest(token.credentials)) if token else None
-    if not login or utc(login.expires) <= now():
-        fail(401, "请登录")
-    return login.user_id
-
-
-UID = Depends(authenticate)
-
-
 VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
 
@@ -135,70 +105,8 @@ def download_apk(version: str, uid=UID):
                         headers={"X-Content-SHA256": item["apk_sha256"], "Cache-Control": "no-store"})
 
 
-def audit(db, uid, action, ledger_id=None, **details):
-    db.add(Audit(user_id=uid, action=action, ledger_id=ledger_id, details=wire(details)))
-
-
-def session_token(db, user, request):
-    token = secrets.token_urlsafe(32)
-    device = request.headers.get("user-agent", "")[:240].replace(chr(0), "")
-    audit(db, user.id, "login")
-    db.add(Login(device=device, digest=digest(token), user_id=user.id, expires=now() + timedelta(days=30)))
-    return dict(access_token=token, token_type="bearer", user_id=user.id, username=user.username)
-
-
-def ledger_access(db, ledger_id, uid, *, owner=False):
-    query = select(Ledger).where(Ledger.id == ledger_id)
-    ledger = db.scalar(query.with_for_update() if owner else query)
-    if ledger is None or ledger.archived:
-        fail(404, "账本不存在")
-    if ledger.owner_id != uid and (owner or db.get(Grant, (ledger_id, uid)) is None):
-        fail(403, "没有账本操作权限")
-    return ledger
-
-
-def model_data(row):
-    return {column.name: getattr(row, column.name) for column in row.__table__.columns}
-
-
 def response(value):
     return wire(value)
-
-
-def issue(db, ledger_id):
-    code = secrets.token_urlsafe(24)
-    expires = now() + timedelta(days=7)
-    db.add(Invite(digest=digest(code), ledger_id=ledger_id, expires=expires))
-    return dict(invite=code, expires=expires)
-
-
-def consume(db, code):
-    lid = db.scalar(select(Invite.ledger_id).where(Invite.digest == digest(code)))
-    if lid:
-        db.scalar(select(Ledger.id).where(Ledger.id == lid).with_for_update())
-    invite = db.scalar(select(Invite).where(Invite.digest == digest(code)).with_for_update())
-    if not invite or utc(invite.expires) <= now():
-        fail(422, "邀请码无效或已过期")
-    db.delete(invite)
-    return invite.ledger_id
-
-
-def throttle(db, action, username):
-    # Commit before password verification so failed attempts also count across workers.
-    if db.bind.dialect.name == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert
-    else:
-        from sqlalchemy.dialects.sqlite import insert
-    stamp = now()
-    minute = stamp.replace(second=0, microsecond=0)
-    key = digest(f"{action}:{minute.isoformat()}:{username}")
-    with write(db):
-        stmt = insert(AuthWindow).values(key=key, attempts=1, expires=minute + timedelta(minutes=1))
-        count = db.scalar(stmt.on_conflict_do_update(
-            index_elements=[AuthWindow.key], set_={"attempts": AuthWindow.attempts + 1}
-        ).returning(AuthWindow.attempts))
-    if count > 10:
-        fail(429, "请求过于频繁，请一分钟后重试")
 
 
 @router.post("/auth/logout", status_code=204)
@@ -240,13 +148,6 @@ def login(data: Credentials, request: Request, db=DB):
         if not user or user.password != candidate:
             fail(401, "密码已更新，请重新登录")
         return session_token(db, user, request)
-
-
-def replace_password(db, user, new_password, action):
-    salt = secrets.token_hex(16)
-    user.password = salt + ":" + password_hash(new_password, salt)
-    db.execute(delete(Login).where(Login.user_id == user.id))
-    audit(db, user.id, action)
 
 
 @router.post("/auth/password", status_code=204)
@@ -346,12 +247,6 @@ def ledgers(uid=UID, db=DB):
                  role="owner" if row.owner_id == uid else "viewer") for row in rows]
 
 
-def accessible(db, uid):
-    granted = select(Grant.ledger_id).where(Grant.user_id == uid)
-    return db.scalars(select(Ledger).where(Ledger.archived == 0, or_(Ledger.owner_id == uid, Ledger.id.in_(granted)))
-                      .order_by(Ledger.id)).all()
-
-
 @router.post("/ledgers", status_code=201)
 def create_ledger(data: NameInput, uid=UID, db=DB):
     with write(db):
@@ -421,7 +316,7 @@ def create_account(ledger_id: int, data: AccountInput, uid=UID, db=DB):
         ledger_access(db, ledger_id, uid, owner=True)
         unique_account(db, ledger_id, data)
         row = Account(ledger_id=ledger_id, **data.model_dump())
-        db.add(row)
+        add_accounts(db, [row])
         db.flush()
         audit(db, uid, "account.create", ledger_id, account=row.id)
         return model_data(row)
@@ -473,13 +368,6 @@ def create_product(ledger_id: int, data: ProductInput, uid=UID, db=DB):
         return model_data(row)
 
 
-def account_in(db, ledger_id, account_id):
-    row = db.get(Account, account_id)
-    if not row or row.ledger_id != ledger_id:
-        fail(404, "该账本下没有此投资账户")
-    return row
-
-
 def lookup_trade(db, ledger_id, trade_id):
     row = db.get(Trade, trade_id)
     if not row or row.kind in {"transfer_in", "transfer_out"}:
@@ -498,22 +386,6 @@ def trade_values(db, ledger_id, data):
         return validated_trade(data, product)
     except ValueError as exc:
         fail(422, str(exc))
-
-
-def rebuild_positions(db, affected):
-    db.flush()
-    from .funds import include_transfers
-    try:
-        for (account_id, product_id), day in include_transfers(db, affected).items():
-            rebuild(db, account_id, product_id, day)
-    except ValueError as exc:
-        fail(422, str(exc))
-
-
-def trade_detail(db, row):
-    product = db.get(Product, row.product_id)
-    _, rows = replay(db, product, trades_for(db, row.account_id, row.product_id), row.date)
-    return response(model_data(row) | next(item for item in rows if item["id"] == row.id))
 
 
 @router.post("/ledgers/{ledger_id}/trades", status_code=201)
@@ -578,36 +450,22 @@ def delete_trade(ledger_id: int, trade_id: int, revision: str | None = None, uid
     return Response(status_code=204)
 
 
-def trade_rows(db, ledger_id, account_id=None, start=None, end=None, kind=None, product_id=None):
-    if start and end and start > end:
-        fail(422, "起始日期晚于结束日期")
-    if account_id is not None:
-        account_in(db, ledger_id, account_id)
-    query = select(Trade).join(Account).where(Account.ledger_id == ledger_id,
-        Trade.kind.not_in(("transfer_out", "transfer_in")))
-    for value, condition in ((account_id, Trade.account_id == account_id),
-                             (product_id, Trade.product_id == product_id),
-                             (start, Trade.date >= start if start else None),
-                             (end, Trade.date <= end if end else None), (kind, Trade.kind == kind)):
-        if value is not None:
-            query = query.where(condition)
-    computed = {}
-    result = []
-    for row in db.scalars(query.order_by(Trade.date.desc(), Trade.id.desc())):
-        key = row.account_id, row.product_id
-        if key not in computed:
-            _, entries = replay(db, db.get(Product, row.product_id), trades_for(db, *key), today())
-            computed[key] = {entry["id"]: entry for entry in entries}
-        result.append(model_data(row) | computed[key][row.id])
-    return response(result)
-
-
 @router.get("/ledgers/{ledger_id}/trades")
 def list_trades(ledger_id: int, account_id: int | None = None, start: date | None = None,
                 end: date | None = None, kind: str | None = None,
-                product_id: int | None = None, uid=UID, db=DB):
+                product_id: int | None = None, limit: int | None = Query(None, ge=1, le=200),
+                cursor: str | None = Query(None, max_length=96), uid=UID, db=DB):
     ledger_access(db, ledger_id, uid)
-    return trade_rows(db, ledger_id, account_id, start, end, kind, product_id)
+    return trade_rows(db, [ledger_id], account_id, start, end, kind, product_id, limit=limit, cursor=cursor)
+
+
+@router.get("/family/trades")
+def family_trades(account_id: int | None = None, start: date | None = None, end: date | None = None,
+                  kind: str | None = None, product_id: int | None = None,
+                  limit: int = Query(16, ge=1, le=200), cursor: str | None = Query(None, max_length=96),
+                  uid=UID, db=DB):
+    ids = [ledger.id for ledger in accessible(db, uid)]
+    return trade_rows(db, ids, account_id, start, end, kind, product_id, limit=limit, cursor=cursor, family=True)
 
 
 @router.get("/ledgers/{ledger_id}/portfolio")
@@ -624,50 +482,34 @@ def family(uid=UID, db=DB):
     return response(portfolio(db, [row.id for row in accessible(db, uid)]) | {"role": "viewer"})
 
 
-def chart_response(db, ids, product_id, account_id):
-    from .product_chart import product_chart
-    product = db.get(Product, product_id)
-    if product is None:
-        fail(404, "标的不存在")
-    if product.kind == "money":
-        fail(422, "货币基金无净值走势，不支持走势图")
-    return response(product_chart(db, ids, product, account_id))
-
-
 @router.get("/ledgers/{ledger_id}/products/{product_id}/chart")
-def ledger_chart(ledger_id: int, product_id: int, account_id: int | None = None, uid=UID, db=DB):
+def ledger_chart(ledger_id: int, product_id: int, account_id: int | None = None, compact: bool = False, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid)
     if account_id is not None:
         account_in(db, ledger_id, account_id)
-    return chart_response(db, [ledger_id], product_id, account_id)
+    return chart_response(db, [ledger_id], product_id, account_id, compact)
 
 
 @router.get("/family/products/{product_id}/chart")
-def family_chart(product_id: int, account_id: int | None = None, uid=UID, db=DB):
+def family_chart(product_id: int, account_id: int | None = None, compact: bool = False, uid=UID, db=DB):
     ids = list(dict.fromkeys(row.id for row in accessible(db, uid)))
     if account_id is not None:
         account = db.get(Account, account_id)
         if account is None or account.ledger_id not in ids:
             fail(404, "没有可访问的投资账户")
-    return chart_response(db, ids, product_id, account_id)
-
-
-def analysis_response(db, ids, benchmark):
-    from .analysis import analysis
-    if not 0 <= benchmark <= 100:
-        fail(422, "年化基准应在 0 至 100 之间")
-    return response(analysis(db, ids, benchmark))
+    return chart_response(db, ids, product_id, account_id, compact) | {"ledger_ids": ids}
 
 
 @router.get("/ledgers/{ledger_id}/analysis")
-def ledger_analysis(ledger_id: int, benchmark: int = 3, uid=UID, db=DB):
+def ledger_analysis(ledger_id: int, benchmark: int = 3, compact: bool = False, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid)
-    return analysis_response(db, [ledger_id], benchmark)
+    return analysis_response(db, [ledger_id], benchmark, compact)
 
 
 @router.get("/family/analysis")
-def family_analysis(benchmark: int = 3, uid=UID, db=DB):
-    return analysis_response(db, [row.id for row in accessible(db, uid)], benchmark)
+def family_analysis(benchmark: int = 3, compact: bool = False, uid=UID, db=DB):
+    ids = [row.id for row in accessible(db, uid)]
+    return analysis_response(db, ids, benchmark, compact) | {"ledger_ids": ids}
 
 
 @router.get("/ledgers/{ledger_id}/snapshots")
@@ -678,74 +520,29 @@ def snapshots(ledger_id: int, date: date, uid=UID, db=DB):
         .order_by(Snapshot.account_id, Snapshot.product_id))]
 
 
-TRADE_COLUMNS = ("id", "date", "account_id", "product_id", "kind", "currency", "quantity", "price",
-                 "amount", "fee", "ratio", "balance", "income", "income_mode", "fx_rate", "cash", "cash_cny",
-                 "realized", "realized_cny", "note")
-POSITION_COLUMNS = ("account_id", "account_name", "product_id", "code", "currency", "quantity",
-                    "cost", "cost_cny", "market_value", "market_value_cny", "realized", "realized_cny",
-                    "unrealized", "unrealized_cny", "dividends", "dividends_cny", "total_pnl", "total_pnl_cny")
-
-
-def attachment(filename, label):
-    return {"Content-Disposition": f"""attachment; filename="{filename}"; filename*=UTF-8''{quote(label)}"""}
-
-
-def spreadsheet_text(value):
-    if isinstance(value, str) and value.lstrip().lstrip("\ufeff").lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
-        from decimal import Decimal, InvalidOperation
-        try:
-            if Decimal(value).is_finite():
-                return value
-        except InvalidOperation:
-            pass
-        return "'" + value
-    return value
-
-
 @router.get("/ledgers/{ledger_id}/export/{format}")
 def export(ledger_id: int, format: str, account_id: int | None = None, start: date | None = None,
            end: date | None = None, uid=UID, db=DB):
     ledger_access(db, ledger_id, uid, owner=True)
     if format not in {"csv", "xlsx"}:
         fail(404, "支持 csv 和 xlsx")
-    trades = trade_rows(db, ledger_id, account_id, start, end)
-    audit(db, uid, "export." + format, ledger_id, account=account_id, start=start, end=end, rows=len(trades))
-    if format == "csv":
-        output = io.StringIO(newline="")
-        writer = csv.writer(output)
-        writer.writerow(TRADE_COLUMNS)
-        writer.writerows([spreadsheet_text(row[key]) for key in TRADE_COLUMNS] for row in trades)
-        db.commit()
-        return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv",
-                        headers=attachment("trades.csv", "交易.csv"))
-    report = response(portfolio(db, [ledger_id], account_id))
-    book = Workbook()
-    sheet = book.active
-    sheet.title = "持仓"
-    sheet.append(POSITION_COLUMNS)
-    for product in report["positions"]:
-        for account in product["accounts"]:
-            row = product | account
-            sheet.append([spreadsheet_text(row[key]) for key in POSITION_COLUMNS])
-    sheet = book.create_sheet("交易")
-    sheet.append(TRADE_COLUMNS)
-    for row in trades:
-        sheet.append([spreadsheet_text(row[key]) for key in TRADE_COLUMNS])
-    output = io.BytesIO()
-    book.save(output)
-    db.commit()
-    return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers=attachment("ledger.xlsx", "维序 Vestio.xlsx"))
-
-
-def owner_ledger(ledger_id: str, uid=UID, db=DB):
-    if ledger_id in {"family", "0", "-1"}:
-        fail(403, "家庭总览仅支持只读访问")
-    if not ledger_id.isascii() or not ledger_id.isdigit() or len(ledger_id) > 18:
-        fail(404, "账本不存在")
-    ledger_id = int(ledger_id)
-    ledger_access(db, ledger_id, uid, owner=True)
-    return ledger_id
+    report = None
+    if format == "xlsx":
+        validate_range(start, end)
+        if account_id is not None:
+            account_in(db, ledger_id, account_id)
+        entries = []
+        report = response(portfolio(db, [ledger_id], account_id, entries=entries))
+        trades = response([model_data(row) | entry for row, entry in entries
+                           if (not start or row.date >= start) and (not end or row.date <= end)])
+    else:
+        trades = trade_rows(db, [ledger_id], account_id, start, end)
+    # All inputs are plain values. Release the snapshot before rendering and auditing.
+    db.rollback()
+    result = render_export(format, trades, report)
+    with write(db):
+        audit(db, uid, "export." + format, ledger_id, account=account_id, start=start, end=end, rows=len(trades))
+    return result
 
 
 @router.post("/family/valuations")
@@ -756,15 +553,15 @@ def family_valuation(job_id: int | None = None, uid=UID):
 
 @router.post("/ledgers/{ledger_id}/valuations", status_code=202)
 def request_valuation(ledger_id: str, request: Request, uid=UID, db=DB):
+    from .worker import expire_jobs
     with write(db):
         ledger_id = owner_ledger(ledger_id, uid, db)
+        expire_jobs(db, [ledger_id])
         stamp = now()
         jobs = select(ValuationJob).where(ValuationJob.ledger_id == ledger_id)
         active = db.scalar(jobs.where(ValuationJob.status.in_(("queued", "running"))).with_for_update())
         if active:
-            if active.created_at > stamp - timedelta(minutes=5):
-                return response(model_data(active))
-            active.status, active.finished_at, active.message = "failed", stamp, "任务超时，请重新估值"
+            return response(model_data(active))
         cooldown = int(os.getenv("MANUAL_VALUATION_COOLDOWN_SECONDS", "30"))
         if cooldown > 0:
             last = db.scalar(jobs.where(ValuationJob.status == "completed")
@@ -802,13 +599,10 @@ def import_template(ledger=Depends(owner_ledger), db=DB):
                     headers=attachment("vestio-import.xlsx", "维序Vestio_批量导入模板.xlsx"))
 
 
-def last_change(db, ledger):
-    return db.scalar(select(func.max(Audit.id)).where(
-        Audit.ledger_id == ledger, Audit.action.in_(("account.create", "account.edit", "account.manage", "ledger.manage", "movement.create", "movement.delete", "trade.create",
-            "trade.edit", "trade.delete", "import.commit", "product.create")))) or 0
-
-
-def import_source(file, skip):
+def import_source(db, file, skip):
+    # Release the initial permission check (and PostgreSQL row lock) while
+    # parsing. Revalidate ownership and archive state under the write lock.
+    db.rollback()
     source = read_upload(file)
     file.file.seek(0)
     fingerprint = hashlib.sha256(bytes([skip]) + file.file.read()).hexdigest()
@@ -816,9 +610,10 @@ def import_source(file, skip):
 
 
 @router.post("/ledgers/{ledger_id}/import/preview")
-def import_preview(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(owner_ledger), db=DB):
-    source, fingerprint = import_source(file, skip_duplicates)
+def import_preview(file: UploadFile, skip_duplicates: bool = Form(False), ledger=Depends(owner_ledger), uid=UID, db=DB):
+    source, fingerprint = import_source(db, file, skip_duplicates)
     with write(db):
+        ledger_access(db, ledger, uid, owner=True)
         preview = ImportPlan(db, ledger, source, skip_duplicates).preview()
         if preview["can_commit"]:
             token = secrets.token_hex(24)
@@ -832,8 +627,9 @@ def import_preview(file: UploadFile, skip_duplicates: bool = Form(False), ledger
 @router.post("/ledgers/{ledger_id}/import/commit")
 def import_commit(file: UploadFile, skip_duplicates: bool = Form(False), preview_id: str = Form("", max_length=48),
                   ledger=Depends(owner_ledger), uid=UID, db=DB):
-    source, fingerprint = import_source(file, skip_duplicates)
+    source, fingerprint = import_source(db, file, skip_duplicates)
     with write(db):
+        ledger_access(db, ledger, uid, owner=True)
         receipt = db.get(Receipt, (ledger, "import:" + preview_id))
         if receipt and receipt.result is not None:
             if receipt.fingerprint != fingerprint:

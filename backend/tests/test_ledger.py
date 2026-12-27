@@ -330,10 +330,10 @@ def test_self_redeem_and_cross_ledger_write(fx):
 
 
 def test_auth_window_is_shared_by_sessions(fx, monkeypatch):
-    from ledger import api
+    from ledger import access, api
     from ledger.db import now
     stamp = now()
-    monkeypatch.setattr(api, "now", lambda: stamp)
+    monkeypatch.setattr(access, "now", lambda: stamp)
     monkeypatch.setattr(api, "password_hash", lambda *args: "invalid")
     for attempt in range(11):
         result = fx.client.post(ROOT + "/auth/login", json={"username": "owner", "password": "incorrect"})

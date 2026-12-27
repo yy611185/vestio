@@ -18,13 +18,21 @@ python -m venv .venv
 
 历史扫描覆盖已清仓标的，持有中的标的和非零外币现金检查至昨日，当日由实时任务覆盖。标的向前多取 14 天，汇率多取 7 天。首日无前值、标的间隔超过 12 天、汇率间隔超过 5 天或交易与资金日缺汇率时触发补录。全局成功探测当日复用，新增或更正记录会重新检查。货币基金使用手工余额。Yahoo 日线按后续拆股事件还原实际价格，Nasdaq 备选仅使用能核实无后续拆股的日期。
 
+另检查最近 14 天截至昨日的工作日缺口，按上游实际披露的数据补录。短缺口按全局或单账本范围每日复核，新增业务记录后可再次检查。休市、未披露日不填造价格。补回报价或汇率后从最早变更日重算相关快照。
+
+## 查询与性能验证
+
+`access.py` 管理会话、权限和请求事务。`queries.py` 组合流水、行情和收益查询，`exports.py` 渲染交易导出文件。`cash.py` 负责现金结算，`positions.py` 展开受转仓影响的重算范围。只在单次只读请求内缓存行情，交易历史折算与当前实时探测使用不同键。导入预检仅按交易顺序验证份额，提交仍执行完整核算。
+
+使用临时数据库运行 `python -m pytest -q -s tests/test_query_budget.py tests/test_read_models.py tests/test_snapshot_layout.py`，可查看行情查询次数、响应字节、耗时和快照存储对照。行情任务日志中的抓取、取锁、快照回放和快照写入均以秒为单位。快照写入计时含序列化、删除和刷入数据库，不含事务提交。对照实验只计算 JSON 负载，生产仍使用完整每日快照。
+
 ## 手动估值
 
 `initialize` 自动创建 `valuation_jobs` 表和索引。提交时以账本行锁（SQLite 使用 `BEGIN IMMEDIATE`）串行检查重复任务和冷却时间。执行者原子认领，先在事务外抓取当前账本仍持有的标的、USD/CNY、HKD/CNY 和该账本的历史缺口（含已清仓标的），再按原有写锁更新共享报价、探测状态与快照。抓取失败保留有效值。接口与计数见 [手动估值](API.md#手动估值)。
 
 - SQLite 默认 `MANUAL_VALUATION_MODE=inline`，仅启动 uvicorn 即可，后台线程使用独立数据库会话。测试可注入 `app.state.valuation_runner(sessions, ledger_id)`，依次返回目标、更新、缺值和历史汇率更新数。
 - PostgreSQL 默认 `MANUAL_VALUATION_MODE=worker`，API 只排队，另启动 `python -m ledger.worker poll`。空闲时每 1.5 秒检查队列，与定时全量任务独立。`once` 只执行全量估值。SQLite 也可显式设置 worker 模式联调。
-- `MANUAL_VALUATION_COOLDOWN_SECONDS` 默认 30，设为 0 可关闭。再次提交可复用未超时任务，创建满 5 分钟仍未完成时允许重新排队。
+- `MANUAL_VALUATION_COOLDOWN_SECONDS` 默认 30，设为 0 可关闭。认领时写入心跳，运行中每 30 秒更新。轮询、再次提交和账本维护会清理等待满 5 分钟或心跳中断满 5 分钟的任务。失效任务无法写回行情和完成状态。
 
 ## 批量导入
 

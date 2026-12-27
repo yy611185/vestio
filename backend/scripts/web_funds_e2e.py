@@ -40,6 +40,9 @@ def exercise(browser, origin, root, invite):
         expect(page.locator(".entry-grid")).to_have_count(0)
         page.wait_for_load_state("networkidle")
     record("opening", "500")
+    page.get_by_role("button", name="撤销", exact=True).click()
+    expect(page.get_by_text("结算起点", exact=False)).to_contain_text("未启用")
+    page.get_by_role("button", name="取消", exact=True).click()
     record("transfer", "30")
     expect(page.locator("main")).to_contain_text("¥470.00")
     # Hold a response until the form's exit transition would have completed.
@@ -84,6 +87,7 @@ def exercise(browser, origin, root, invite):
     page.locator("[name=actual]").fill("471")
     page.get_by_text("计算差额并保存").click()
     expect(page.locator("main")).to_contain_text("差额 1 CNY")
+    expect(page.locator("main")).to_contain_text("核对时")
     snap("funds")
     page.get_by_role("button", name="隐藏金额", exact=True).click()
     expect(page.locator("main")).not_to_contain_text("470.00")

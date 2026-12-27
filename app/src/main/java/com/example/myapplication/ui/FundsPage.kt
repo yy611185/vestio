@@ -1,6 +1,8 @@
 package com.example.myapplication.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,10 +35,11 @@ private val checkNames = linkedMapOf(
 @Composable
 internal fun FundsPage(
     repository: LedgerRepository, context: LedgerContext, accounts: List<Account>,
+    ledgerIds: List<Int>, onReadError: (Exception, (String) -> Unit) -> Unit,
     products: List<Product>, hidden: Boolean, revision: Int, flowStore: LedgerFlowStore,
     operation: LedgerOperation, ready: Boolean,
     onError: (Exception, (String) -> Unit) -> Unit, notify: (String) -> Unit, changed: () -> Unit,
-    onHistory: () -> Unit
+    ledgerNames: Map<Int, String>, transferProduct: Int?, clearTransfers: () -> Unit, onHistory: () -> Unit
 ) {
     @Composable
     fun Message(message: String) {
@@ -58,19 +61,18 @@ internal fun FundsPage(
     val owner = context.permits(LedgerAction.Record)
     var error by remember { mutableStateOf<String?>(null) }
     var formError by remember { mutableStateOf<String?>(null) }
-    var report by remember(context.ledgerId) { mutableStateOf<JSONObject?>(null) }
+    var report by remember(context.ledgerId) { mutableStateOf<FundsReport?>(null) }
     var editor by rememberSaveable(context.ledgerId) { mutableStateOf<Boolean?>(null) }
-    var cancel by remember { mutableStateOf<JSONObject?>(null) }
-    val failure: (Exception) -> Unit = { ex -> onError(ex) { error = it } }
-    LaunchedEffect(context.ledgerId, revision) {
+    var cancel by remember(context.ledgerId, revision, owner) { mutableStateOf<CashEntry?>(null) }
+    LaunchedEffect(context.ledgerId, ledgerIds, revision) {
         error = null
         try {
-            report = ledgerIo { api.funds(context.ledgerId) }
+            report = ledgerIo { api.funds(context.ledgerId, ledgerIds) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (e is LedgerHttpException && e.status in listOf(403, 404)) report = null
-            failure(e)
+            onReadError(e) { error = it }
         }
     }
     val data = report
@@ -79,14 +81,12 @@ internal fun FundsPage(
         return
     }
 
-    fun label(id: Int) = accounts.find { it.id == id }?.let { it.platform + " · " + it.name } ?: "#$id"
+    val labels = remember(accounts, ledgerNames) { accountLabels(accounts, ledgerNames) }
+    fun label(id: Int) = labels[id] ?: "#$id"
     val active = accounts.filterNot { it.archived }
     val colors = MaterialTheme.colorScheme
     val extended = LocalLedgerColors.current
-    val totals = data.getJSONObject("totals")
-    val balancesArray = data.getJSONArray("balances")
-    val balanceRows = List(balancesArray.length()) { balancesArray.getJSONObject(it) }
-    val groupedBalances = balanceRows.groupBy { it.getInt("account_id") }
+    val groupedBalances = remember(data) { data.balances.groupBy { it.accountId } }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -96,6 +96,14 @@ internal fun FundsPage(
     ) {
         item { ActivitySwitch(true, onHistory) }
 
+        if (transferProduct != null) {
+            item {
+                BentoCard {
+                    SectionTitle("${products.find { it.id == transferProduct }?.name ?: "标的 #$transferProduct"} · 转仓")
+                    LedgerTextButton(onClick = clearTransfers) { Text("显示全部资金与对账") }
+                }
+            }
+        } else {
         // 1. Twin Bento Summary Mini-Cards
         item {
             Row(
@@ -105,13 +113,13 @@ internal fun FundsPage(
                 BentoCard(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(12.dp), spacing = 4.dp) {
                     Text("现金合计 (CNY)", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
                     NumberText(
-                        formatAmount(totals.optString("cash_cny"), hidden, "CNY"),
+                        formatAmount(data.cashCny, hidden, "CNY"),
                         NumericTextStyles.Section,
                         colors.onSurface
                     )
                     Text("跨 ${groupedBalances.size} 个已启用账户", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
                 }
-                val incomeRaw = totals.optString("cash_income_cny")
+                val incomeRaw = data.cashIncomeCny
                 BentoCard(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(12.dp), spacing = 4.dp) {
                     Text("利息减费用及税费", style = NumericTextStyles.Meta, color = colors.onSurfaceVariant)
                     NumberText(
@@ -167,10 +175,6 @@ internal fun FundsPage(
                 }
             }
         }
-        if (error != null) {
-            item { StatusBanner(error.orEmpty(), warn = true) }
-        }
-
         // Inline Editor Bento Card
         if (owner) editor?.let { checking ->
             val ledgerId = context.ledgerId
@@ -238,10 +242,9 @@ internal fun FundsPage(
         } else {
             groupedBalances.forEach { (accountId, rows) ->
                 item(key = "cash-account-$accountId") {
-                    val startDay = rows.mapNotNull { it.optString("start").takeIf(String::isNotBlank) }.minOrNull()
-                    val allHaveCny = rows.all { it.optString("amount_cny").toBigDecimalOrNull() != null }
-                    val cnySum = if (allHaveCny) {
-                        rows.map { it.optString("amount_cny").toBigDecimal() }.fold(BigDecimal.ZERO, BigDecimal::add).toPlainString()
+                    val startDay = rows.minOfOrNull { it.start }
+                    val cnySum = if (rows.all { it.amountCny != null }) {
+                        rows.fold(BigDecimal.ZERO) { sum, row -> sum + requireNotNull(row.amountCny).toBigDecimal() }.toPlainString()
                     } else null
                     BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
                         Row(
@@ -261,14 +264,14 @@ internal fun FundsPage(
                         }
                         BentoDivider()
                         rows.forEach { row ->
-                            val ccy = row.getString("currency")
+                            val ccy = row.currency
                             val fxMeta = if (ccy == "CNY") "原币人民币" else {
-                                val fx = row.getJSONObject("fx")
-                                if (fx.isNull("value")) "等待汇率"
+                                val fx = row.fx
+                                if (fx.value == null) "等待汇率"
                                 else {
-                                    val rateText = formatAmount(fx.optString("value"), hidden, digits = 4)
-                                    val dayText = fx.optString("business_date").takeLast(5)
-                                    if (fx.optString("status") == "stale_fallback") {
+                                    val rateText = formatAmount(fx.value, hidden, digits = 4)
+                                    val dayText = fx.business_date.orEmpty().takeLast(5)
+                                    if (fx.status == "stale_fallback") {
                                         if (dayText.isNotEmpty()) "沿用 $dayText · $rateText" else "沿用 · $rateText"
                                     } else {
                                         "汇率 $rateText"
@@ -283,7 +286,7 @@ internal fun FundsPage(
                                 Text(currencyDisplayName(ccy), style = NumericTextStyles.Meta, color = colors.onSurface, modifier = Modifier.weight(1f))
                                 Text(fxMeta, style = NumericTextStyles.Meta, color = colors.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
                                 NumberText(
-                                    formatAmount(row.getString("amount"), hidden, ccy),
+                                    formatAmount(row.amount, hidden, ccy),
                                     NumericTextStyles.Label.copy(fontWeight = FontWeight.SemiBold),
                                     colors.onSurface
                                 )
@@ -294,165 +297,223 @@ internal fun FundsPage(
             }
         }
 
+        }
+        if (error != null) item { StatusBanner(error.orEmpty(), warn = true) }
         // 4. Reconciliation Checks & Cash Entries
-        for (section in listOf("checks", "entries")) {
-            val rows = data.getJSONArray(section)
+        if (transferProduct == null) {
             item {
                 Column(Modifier.padding(horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        if (section == "checks") "最近对账核验" else "资金与转仓记录",
-                        style = NumericTextStyles.Label,
-                        color = colors.onSurfaceVariant
-                    )
-                    if (section == "checks") Meta("结果保留核对当时的日末数值。更正流水后，请重新对账。")
+                    SectionTitle("最近对账核验")
+                    Meta("结果保留核对当时的日末数值。更正流水后，请重新对账。")
                 }
             }
-            if (rows.length() == 0) item { BentoCard { Meta("暂无记录") } }
-            items(rows.length(), key = { index ->
-                val row = rows.getJSONObject(index)
-                "$section-${row.optString("origin")}-${row.getInt("id")}"
-            }) { index ->
-                val row = rows.getJSONObject(index)
-                val kind = row.optString("kind")
-                val metric = row.optString("metric")
-                val target = row.optInt("target_id")
-                val product = products.find { it.id == row.optInt("product_id") }
-                val currency = row.getString("currency")
-                fun number(field: String) = if (hidden) "****" else row.getString(field)
-
+            if (data.checks.isEmpty()) item { BentoCard { Meta("暂无记录") } }
+            items(data.checks.size, key = { "check-${data.checks[it].id}" }) { index ->
+                val row = data.checks[index]
+                val product = products.find { it.id == row.productId }
+                val metric = row.metric
+                val currency = row.currency
                 BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
-                    if (section == "checks") {
-                        val diffRaw = row.getString("difference")
-                        val matched = !hidden && diffRaw.toBigDecimalOrNull()?.signum() == 0
-                        val qtyUnit = if (product?.kind?.name?.endsWith("_stock") == true) " 股" else " 份"
-                        fun formatCheckVal(raw: String, signed: Boolean = false): String = when {
-                            hidden -> "****"
-                            metric == "quantity" -> formatQuantity(raw, false) + qtyUnit
-                            else -> formatAmount(raw, false, currency, signed = signed)
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    "${label(row.getInt("account_id"))} · ${checkNames[metric].orEmpty()}",
-                                    style = NumericTextStyles.Amount,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Meta(listOfNotNull(row.getString("date"), product?.code).joinToString(" · "))
-                            }
-                            Badge(
-                                text = if (hidden) "已隐藏" else if (matched) "已平账" else "有差额",
-                                ink = if (matched) extended.success else extended.warn,
-                                background = if (matched) extended.successBg else extended.warnBg
-                            )
-                        }
-                        BentoDivider()
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("对账单值", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                                NumberText(formatCheckVal(row.getString("actual")), NumericTextStyles.Amount, colors.onSurface)
-                            }
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("系统账面", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                                NumberText(formatCheckVal(row.getString("expected")), NumericTextStyles.Amount, colors.onSurface)
-                            }
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("差额", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
-                                NumberText(
-                                    formatCheckVal(diffRaw, signed = true),
-                                    NumericTextStyles.Amount,
-                                    if (matched) extended.success else extended.warn
-                                )
-                            }
-                        }
-                        row.optJSONArray("sources")?.let { sources ->
-                            for (i in 0 until sources.length()) {
-                                val item = sources.getJSONObject(i)
-                                val srcText = if (item.isNull("source")) "待估值" else item.optString("source").ifBlank { "—" }
-                                val valText = if (item.isNull("value")) "待估值" else formatAmount(item.optString("value"), hidden, digits = 6)
-                                Meta(
-                                    (if (item.optString("status") == "stale_fallback") "沿用 " else "") +
-                                        "${item.getString("label")} · $srcText · $valText"
-                                )
-                            }
-                        }
-                    } else {
-                        val title = movementNames[kind] ?: linkedNames[kind].orEmpty()
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    label(row.getInt("account_id")) + if (target > 0) " → " + label(target) else "",
-                                    style = NumericTextStyles.Amount,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Meta(listOfNotNull(title, row.getString("date"), product?.code).joinToString(" · "))
-                            }
-                            NumberText(
-                                text = if (kind == "stock_transfer") "${number("quantity")} 股"
-                                else formatAmount(row.getString("amount"), hidden, currency),
+                    val diffRaw = row.difference
+                    val matched = !hidden && diffRaw.toBigDecimalOrNull()?.signum() == 0
+                    val qtyUnit = if (product?.kind?.name?.endsWith("_stock") == true) " 股" else " 份"
+                    fun formatCheckVal(raw: String, signed: Boolean = false): String = when {
+                        hidden -> "****"
+                        metric == "quantity" -> formatQuantity(raw, false) + qtyUnit
+                        else -> formatCheckAmount(raw, currency, hidden, signed)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${label(row.accountId)} · ${checkNames[metric].orEmpty()}",
                                 style = NumericTextStyles.Amount,
-                                color = colors.onSurface
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Meta(listOfNotNull(row.date, product?.code).joinToString(" · "))
                         }
-                        if (kind == "exchange") {
-                            val targetCcy = row.getString("target_currency")
-                            val paidDec = exactDecimal(row.optString("amount"))
-                            val gotDec = exactDecimal(row.optString("received"))
-                            val rateDisplay = if (hidden) "****"
-                            else if (paidDec != null && gotDec != null && paidDec.signum() > 0 && gotDec.signum() > 0) {
-                                if (currency == "CNY") "1 $targetCcy ≈ ${paidDec.divide(gotDec, 4, java.math.RoundingMode.HALF_UP).toPlainString()} CNY"
-                                else "1 $currency ≈ ${gotDec.divide(paidDec, 4, java.math.RoundingMode.HALF_UP).toPlainString()} $targetCcy"
-                            } else formatAmount(row.optString("rate"), false, digits = 6)
-                            Meta("到账 ${formatAmount(row.optString("received"), hidden, targetCcy)} · $rateDisplay")
+                        Badge(
+                            text = if (hidden) "已隐藏" else if (matched) "已平账" else "有差额",
+                            ink = if (matched) extended.success else extended.warn,
+                            background = if (matched) extended.successBg else extended.warnBg
+                        )
+                    }
+                    Meta("核对时 · ${originalCheckLabel(row)}")
+                    val currentId = row.accountId
+                    val currentLedger = accounts.find { it.id == currentId }?.ledger_id ?: context.ledgerId
+                    Meta("当前 · 账本 #$currentLedger · ${label(currentId)} · 账户 #$currentId")
+                    BentoDivider()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("对账单值", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
+                            NumberText(formatCheckVal(row.actual), NumericTextStyles.Amount, colors.onSurface)
                         }
-                        if (owner && row.getString("origin") == "manual") {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                Text(
-                                    "撤销",
-                                    style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.tapTarget(enabled = ready) { cancel = row }
-                                )
-                            }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("系统账面", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
+                            NumberText(formatCheckVal(row.expected), NumericTextStyles.Amount, colors.onSurface)
+                        }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("差额", style = NumericTextStyles.Micro, color = colors.onSurfaceVariant)
+                            NumberText(
+                                formatCheckVal(diffRaw, signed = true),
+                                NumericTextStyles.Amount,
+                                if (matched) extended.success else extended.warn
+                            )
                         }
                     }
-                    if (!hidden && row.optString("note").isNotBlank()) Meta("备注：${row.getString("note")}")
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                    if (!hidden) {
+                        LedgerTextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起精确值" else "查看精确值")
+                        }
+                        if (expanded) {
+                            val unit = if (metric == "quantity") qtyUnit else " $currency"
+                            Meta("对账单值 ${row.actual}$unit")
+                            Meta("系统账面 ${row.expected}$unit")
+                            Meta("差额 ${row.difference}$unit")
+                        }
+                    }
+                    row.sources.forEach { (label, quote) ->
+                        val src = quote.source?.ifBlank { "—" } ?: "待估值"
+                        val value = formatAmount(quote.value, hidden, digits = 6)
+                        val prefix = if (quote.status == "stale_fallback") "沿用 " else ""
+                        Meta("$prefix$label · $src · $value")
+                        val day = quote.business_date ?: "—"
+                        val fetched = quote.fetched_at?.let(::formatLocalTime) ?: "—"
+                        Meta("所属日期 $day · 获取 $fetched")
+                        if (!hidden && expanded && quote.value != null) Meta("原值 ${quote.value}")
+                    }
+                    if (!hidden && row.note.isNotBlank()) Meta("备注：${row.note}")
                 }
+            }
+        }
+        val entries = if (transferProduct == null) data.entries else data.entries.filter {
+            it.kind == "stock_transfer" && it.productId == transferProduct
+        }
+        item { SectionTitle("资金与转仓记录") }
+        if (entries.isEmpty()) item { BentoCard { Meta("暂无记录") } }
+        items(entries.size, key = { "entry-${entries[it].origin}-${entries[it].id}" }) { index ->
+            val row = entries[index]
+            val kind = row.kind
+            val currency = row.currency
+            val product = products.find { it.id == row.productId }
+            val target = row.targetId
+            BentoCard(padding = PaddingValues(16.dp), spacing = 10.dp) {
+                val title = movementNames[kind] ?: linkedNames[kind].orEmpty()
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            label(row.accountId) + if (target != null) " → " + label(target) else "",
+                            style = NumericTextStyles.Amount,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Meta(listOfNotNull(title, row.date, product?.code).joinToString(" · "))
+                    }
+                    NumberText(
+                        text = if (kind == "stock_transfer") if (hidden) "****" else "${row.quantity} 股"
+                        else formatAmount(row.amount, hidden, currency),
+                        style = NumericTextStyles.Amount,
+                        color = colors.onSurface
+                    )
+                }
+                if (kind == "exchange") {
+                    val targetCcy = row.targetCurrency.orEmpty()
+                    val paidDec = row.amount?.let(::exactDecimal)
+                    val gotDec = row.received?.let(::exactDecimal)
+                    val rateDisplay = if (hidden) "****"
+                    else if (paidDec != null && gotDec != null && paidDec.signum() > 0 && gotDec.signum() > 0) {
+                        if (currency == "CNY") "1 $targetCcy ≈ ${paidDec.divide(gotDec, 4, java.math.RoundingMode.HALF_UP).toPlainString()} CNY"
+                        else "1 $currency ≈ ${gotDec.divide(paidDec, 4, java.math.RoundingMode.HALF_UP).toPlainString()} $targetCcy"
+                    } else formatAmount(row.rate, false, digits = 6)
+                    Meta("到账 ${formatAmount(row.received, hidden, targetCcy)} · $rateDisplay")
+                }
+                if (owner && row.origin == "manual") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Text(
+                            "撤销",
+                            style = NumericTextStyles.Meta.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.tapTarget(enabled = ready) { cancel = row }
+                        )
+                    }
+                }
+                if (!hidden && row.note.isNotBlank()) Meta("备注：${row.note}")
             }
         }
     }
 
     cancel?.let { row ->
+        val ledgerId = requireNotNull(context.ledgerId)
+        val entry = row.id
+        val version = row.recordedAt
+        val stock = row.kind == "stock_transfer"
+        var preview by remember(row) { mutableStateOf<RemovalPreview?>(null) }
+        var previewError by remember(row) { mutableStateOf<String?>(null) }
+        LaunchedEffect(row) {
+            if (!stock) try {
+                preview = ledgerIo { api.removalPreview(ledgerId, entry, version) }.also {
+                    require(it.token.isNotBlank() && it.changes.isNotEmpty()) { "缺少撤销影响" }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(e) { previewError = it }
+            }
+        }
         AlertDialog(
             modifier = bentoDialogRim(),
             containerColor = bentoDialogSurface(),
             onDismissRequest = { cancel = null },
             title = { Text("撤销资金或转仓流水？") },
-            text = { Text("撤销 ${row.getString("date")} 的「${movementNames[row.optString("kind")] ?: row.optString("kind")}」后，系统将重新计算余额和持仓。") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${row.date} · ${movementNames[row.kind]} · ${label(row.accountId)}")
+                    when {
+                        stock -> Text("撤销后将重新计算转出和转入账户的持仓与成本。")
+                        previewError != null -> Text("未能核对撤销影响，取消后请刷新重试。\n${previewError.orEmpty()}")
+                        preview == null -> Text("正在核对撤销影响…")
+                        else -> preview?.changes?.forEach { impact ->
+                            BentoDivider()
+                            Text("${label(impact.accountId)} · ${impact.currency}")
+                            Meta("启用日 ${impact.oldStart ?: "未启用"} → ${impact.newStart ?: "未启用"}")
+                            Meta(if (hidden) "余额 ****" else "余额 ${impact.before} → ${if (impact.newStart == null) "未启用" else impact.after}")
+                            if (impact.excludedTrades > 0) Meta("${impact.excludedTrades} 笔交易将退出现金结算，原交易仍保留。")
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                LedgerTextButton(enabled = ready, onClick = {
+                LedgerTextButton(enabled = ready && (stock || preview != null), onClick = {
+                    val token = if (stock) null else requireNotNull(preview).token
                     cancel = null
                     operation.run(
-                        { api.removeEntry(requireNotNull(context.ledgerId), row.getInt("id"), row.getString("recorded_at")) },
+                        { api.removeEntry(ledgerId, entry, version, token) },
                         { changed(); notify("已撤销") },
-                        failure
+                        { ex -> onError(ex, notify) }
                     )
                 }) { Text("确认撤销", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { LedgerTextButton(onClick = { cancel = null }) { Text("取消") } }
         )
     }
+}
+
+internal fun formatCheckAmount(raw: String, currency: String, hidden: Boolean, signed: Boolean): String {
+    if (hidden) return "****"
+    val amount = raw.toBigDecimal()
+    val digits = if (signed && amount.signum() != 0) maxOf(2, amount.scale() - amount.precision() + 1) else 2
+    return formatAmount(raw, false, currency, signed, digits)
 }
 
 private fun currencyDisplayName(code: String): String = when (code) {
@@ -474,6 +535,7 @@ private fun EntryEditor(
     val request = draft.requestId
     val kind = draft.kind.takeIf { it in options } ?: options.keys.first()
     val account = resolveFundsDraftAccount(draft.accountId, accounts)
+    val labels = remember(accounts) { accountLabels(accounts) }
     val currencies = listOf("CNY", "USD", "HKD")
     val currency = draft.currency.takeIf { it in currencies } ?: "CNY"
     val other = draft.otherCurrency.takeIf { it in currencies && it != currency } ?: currencies.first { it != currency }
@@ -507,11 +569,11 @@ private fun EntryEditor(
         StatusBanner("至少需要两个未归档的投资账户，才能执行${options[kind].orEmpty()}。", warn = true)
     } else {
         InputField("业务日期", draft.date, { draft.date = it })
-        DropdownField(if (paired) "转出账户" else "投资账户", accounts, account, { it.platform + " · " + it.name }, {
+        DropdownField(if (paired) "转出账户" else "投资账户", accounts, account, { labels.getValue(it.id) }, {
             draft.accountId = it.id
             if (draft.targetAccountId == it.id) draft.targetAccountId = null
         })
-        if (paired) DropdownField("转入账户", targets, target, { it.platform + " · " + it.name }, { draft.targetAccountId = it.id })
+        if (paired) DropdownField("转入账户", targets, target, { labels.getValue(it.id) }, { draft.targetAccountId = it.id })
         if (needsProduct) DropdownField(
             "标的",
             products.filter { !custody || it.kind.name.endsWith("_stock") },

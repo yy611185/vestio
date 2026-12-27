@@ -2,7 +2,7 @@ import { AnimatePresence } from 'motion/react'
 import { useEffect, useState } from 'react'
 import type { AppReleases, Client } from './api'
 import { Form, Input, field } from './forms'
-import { useResource } from './pages'
+import { useResource } from './resources'
 import { errorText, passwordChecks } from './format'
 import { Banner, Collapsible, ConfirmDialog, SpinIcon } from './motion-primitives'
 

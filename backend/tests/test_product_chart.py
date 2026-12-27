@@ -7,7 +7,11 @@ from test_ledger import amounts, check, fx
 
 def chart(fx, p, account=None):
     params = {} if account is None else {"account_id": account}
-    return check(fx.ledger_call("GET", f"/products/{p}/chart", params=params))
+    path = f"/products/{p}/chart"
+    full = check(fx.ledger_call("GET", path, params=params))
+    preview = check(fx.ledger_call("GET", path, params=params | {"compact": True}))
+    assert preview["points"] == [{"price": d["price"]} for d in full["points"][-90:]]
+    return full
 
 
 def aligned(point, position):
@@ -140,7 +144,8 @@ def test_family_and_revocation(fx):
     assert fx.ledger_call("GET", path, params={"account_id": b}).status_code == 404
     assert fx.call("GET", "/family" + path, user=viewer, params={"account_id": b}).status_code == 404
     shared = check(fx.ledger_call("GET", path, user=viewer))
-    assert check(fx.call("GET", "/family" + path, user=viewer)) == shared
+    scope = check(fx.call("GET", "/family/portfolio", user=viewer))["ledger_ids"]
+    assert check(fx.call("GET", "/family" + path, user=viewer)) == shared | {"ledger_ids": scope}
     amounts(shared["points"][-1], quantity=2)
     check(fx.ledger_call("DELETE", f"/grants/{viewer['user_id']}"), 204)
     assert fx.ledger_call("GET", path, user=viewer).status_code == 403

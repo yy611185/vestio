@@ -31,7 +31,8 @@ class RemoteLedgerRepository(internal val api: LedgerApi) : LedgerRepository {
 
     override fun ledgers() = api.ledgers()
     override fun createLedger(name: String) = api.createLedger(name)
-    override fun accounts(context: LedgerContext) = readLedgers(context).flatMap(api::accounts)
+    override fun accounts(context: LedgerContext, ledgerIds: List<Int>?) =
+        readLedgers(context, ledgerIds).flatMap(api::accounts)
     override fun addAccount(context: LedgerContext, name: String, platform: String) =
         api.addAccount(ledgerId(context), name, platform)
 
@@ -48,7 +49,8 @@ class RemoteLedgerRepository(internal val api: LedgerApi) : LedgerRepository {
     override fun requestValuation(context: LedgerContext) = api.requestValuation(valuationLedger(context))
     override fun valuationStatus(context: LedgerContext, jobId: Int) = api.valuationStatus(valuationLedger(context), jobId)
     override fun portfolio(context: LedgerContext, accountId: Int?) = api.portfolio(context.ledgerId, accountId)
-    override fun trades(context: LedgerContext) = readLedgers(context).flatMap(api::trades)
+    override fun trades(context: LedgerContext, ledgerIds: List<Int>?) =
+        readLedgers(context, ledgerIds).flatMap(api::trades)
         .sortedWith(compareByDescending<Trade> { it.input.date }.thenByDescending { it.id })
 
     override fun save(context: LedgerContext, input: TradeInput, correctionId: Int?,
@@ -67,7 +69,8 @@ class RemoteLedgerRepository(internal val api: LedgerApi) : LedgerRepository {
         return LedgerContext("家人账本", id, role)
     }
 
-    private fun readLedgers(context: LedgerContext) = context.ledgerId?.let(::listOf) ?: ledgers().map { it.id }
+    private fun readLedgers(context: LedgerContext, ids: List<Int>?) =
+        context.ledgerId?.let(::listOf) ?: ids ?: ledgers().map { it.id }
     private fun ledgerId(context: LedgerContext) = requireNotNull(context.ledgerId) { "请选择一个账本" }
 }
 

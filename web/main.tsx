@@ -4,16 +4,18 @@ import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/
 import { Performance } from './performance'
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ApiError, ledgerPath, makeClient, type Account, type Auth, type Ledger, type Portfolio, type Product, type Trade } from './api'
-import { Form, Maintenance, TradeForm, type TradeSeed } from './forms'
-import { Authentication, Family, Trades, useResource } from './pages'
-import { runValuation } from './valuation'
+import { makeClient, type Auth, type Trade } from './api'
+import { Form, Maintenance, PendingTradeForm, TradeForm, type TradeSeed } from './forms'
+import { Authentication, Family, Trades } from './pages'
+import { useLedgerResources } from './resources'
+import { useValuation } from './use-valuation'
+import { usePendingWrites } from './use-pending-writes'
 import { AlertCenter, useAlerts, Detail, Status } from './portfolio'
 import { Overview, type OverviewSnapshot } from './overview'
 import { errorText, money, numberText, tradeLabels } from './format'
-import { ImportTrades, type UncertainImport } from './import-trades'
+import { ImportTrades } from './import-trades'
 import { Security } from './security'
-import { FundsForm, MoneyDesk, MaintenanceTools, type PendingFundsEntry } from './funds'
+import { FundsForm, MoneyDesk, MaintenanceTools } from './funds'
 import { AppIcon, BrandMark, type IconName } from './icons'
 import { ActionLabel, AnimatedDialog, Segmented, Banner, ConfirmDialog, EASE_EXIT, IconSwap, QuietSkeleton, SpinIcon, SPRING_SWITCH, TRANSITION_ENTER, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
 
@@ -237,7 +239,7 @@ function App() {
   )
 }
 
-function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signOut }: {
+function Workspace({ client: baseClient, auth, hidden, toggleHidden, settings, logout, signOut }: {
   client: ReturnType<typeof makeClient>; auth: Auth; hidden: boolean; toggleHidden: () => void; settings: ReactNode; logout: ReactNode; signOut: (s: string) => void
 }) {
   const groups: [string, string, IconName][] = [
@@ -261,128 +263,44 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   const isMobile = useMediaQuery('(max-width: 767px)')
   const reduced = useReducedMotion()
   const [historyClosed, setHistoryClosed] = useState(false)
-  const [ledgerId, setLedgerId] = useState<number | 'family' | null>(null)
   const [productId, setProductId] = useState<number | null>(null)
-  const [valuationPending, setValuationPending] = useState(false)
+  const [selectedAccount, setSelectedAccount] = useState<number>()
   const [drawer, setDrawer] = useState<Drawer | null>(null)
-  const [version, setVersion] = useState(0)
   const [message, setMessage] = useState('')
   const [messageTone, setMessageTone] = useState<'info' | 'error'>('info')
-  const ledgers = useResource<Ledger[]>(client, '/ledgers', version)
-  const products = useResource<Product[]>(client, '/products', version)
-  const ledger = ledgers.data?.find(l => l.id === ledgerId) ?? ledgers.data?.find(l => l.role === 'owner') ?? ledgers.data?.[0]
-  const family = ledgerId === 'family'
-  const path = family ? '/family' : !ledger ? '' : ledgerPath(ledger.id)
-  const report = useResource<Portfolio>(client, family ? '/family/portfolio' : path ? path + '/portfolio' : null, version)
-  const scopedLedgers = family ? ledgers.data ?? [] : ledger ? [ledger] : []
-  const accountKey = scopedLedgers.map(l => l.id).join(',')
-  const [accountState, setAccountState] = useState<{ key: string; version: number; rows?: Account[]; error?: string }>()
-  const currentAccounts = accountState?.key === accountKey ? accountState : undefined
-  useEffect(() => {
-    const controller = new AbortController()
-    Promise.all(accountKey.split(',').filter(Boolean).map(id => client.request<Account[]>(ledgerPath(Number(id)) + '/accounts', 'GET', undefined, controller.signal))).then(groups => {
-      if (!controller.signal.aborted) setAccountState({ key: accountKey, version, rows: groups.flat() })
-    }).catch(error => { if (!controller.signal.aborted) setAccountState(prev => ({ key: accountKey, version, rows: prev?.key === accountKey ? prev.rows : undefined, error: errorText(error) })) })
-    return () => controller.abort()
-  }, [client, accountKey, version])
-  const accounts = currentAccounts?.rows ?? []
-  const owner = !family && ledger?.role === 'owner' && report.data?.role === 'owner'
-  const accountReady = !!currentAccounts?.rows
-  const canRecord = owner && accountReady && !!products.data
-  const readonly = family || ledger?.role === 'viewer' || report.data?.role === 'viewer'
-  const context = family ? 'family' : ledger?.id
-  const alerts = useAlerts(report.data, auth.user_id + ':' + context)
-  const activeJob = useRef<AbortController | null>(null)
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    setBusy(false)
-    return () => {
-      activeJob.current?.abort()
-      activeJob.current = null
-    }
-  }, [client, ledgerId])
-  async function startValuation() {
-    if (!owner || activeJob.current) return
-    const controller = new AbortController()
-    activeJob.current = controller
-    setBusy(true)
-    setMessage('')
-    const timer = setTimeout(() => controller.abort(), 90000)
-    try {
-      const job = await runValuation(client, path, controller.signal)
-      controller.signal.throwIfAborted()
-      setMessageTone(job.status === 'failed' ? 'error' : 'info')
-      setMessage(job.message)
-      if (job.status === 'completed') setValuationPending(true)
-    } catch (error) {
-      if (activeJob.current === controller) {
-        setMessageTone('error')
-        setMessage(controller.signal.aborted ? '等待估值超时，可稍后再次点击查看进度' : errorText(error))
-      }
-    } finally {
-      clearTimeout(timer)
-      if (activeJob.current === controller) {
-        activeJob.current = null
-        setBusy(false)
-      }
-    }
-  }
-  const error = ledgers.error || products.error || currentAccounts?.error || report.error
-  // A version change unmounts the editor and would discard its request ID.
-  useEffect(() => {
-    if (valuationPending && !drawer) {
-      setValuationPending(false)
-      setVersion(v => v + 1)
-    }
-  }, [valuationPending, drawer])
   const [committing, setCommitting] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [pending, setPending] = useState<Creation | 'close' | null>(null)
-  const [uncertainImports, setUncertainImports] = useState<Record<string, UncertainImport>>({})
-  const [pendingFunds, setPendingFunds] = useState<Record<string, PendingFundsEntry>>({})
-  const currentPathRef = useRef(path)
-  currentPathRef.current = path
-  const currentUncertainImport = path ? uncertainImports[path] : undefined
-  async function submitFundsForPath(originPath: string, entry: PendingFundsEntry) {
-    setPendingFunds(prev => ({ ...prev, [originPath]: { ...entry, inFlight: true, error: '' } }))
-    try {
-      await client.request(originPath + (entry.mode === 'checks' ? '/checks' : '/funds') + '?request_id=' + entry.requestId, 'POST', entry.body)
-      setPendingFunds(prev => {
-        if (prev[originPath]?.requestId !== entry.requestId) return prev
-        const copy = { ...prev }
-        delete copy[originPath]
-        return copy
-      })
-      setVersion(v => v + 1)
-      if (currentPathRef.current === originPath) {
-        setMessageTone('info')
-        setDrawer(prev => prev?.type === 'fundEntry' ? null : prev)
-        setMessage(entry.mode === 'checks' ? '对账结果已保存' : '资金流水已保存')
-      }
-    } catch (e) {
-      const definitive = e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429
-      if (definitive) {
-        setPendingFunds(prev => {
-          if (prev[originPath]?.requestId !== entry.requestId) return prev
-          const copy = { ...prev }
-          delete copy[originPath]
-          return copy
-        })
-        throw e
-      }
-      setPendingFunds(prev => {
-        if (prev[originPath]?.requestId !== entry.requestId) return prev
-        return {
-          ...prev,
-          [originPath]: {
-            ...entry,
-            inFlight: false,
-            error: errorText(e) + '。结果未确认，已锁定原请求编号与内容。请直接点击「重试原请求」；若放弃，请先前往财务核对流水避免重复入账。',
-          },
-        }
-      })
-    }
-  }
+  const onLoss = useCallback((familyChanged: boolean) => {
+    overviewRef.current = null
+    setProductId(null)
+    setSelectedAccount(undefined)
+    setDrawer(null)
+    setPending(null)
+    setDirty(false)
+    setView('overview')
+    setMessageTone('error')
+    setMessage(familyChanged ? '家庭账本范围已变化，正在重新核对可访问的账本。' : '账本已不可访问，已清除相关数据并重新加载可用账本。')
+  }, [])
+  const {
+    client, ledgers, ledger, ledgerNames, family, path, report, products, error, owner, readonly, canRecord,
+    context, accounts, accountReady, detailReady, setLedgerId, version, historyVersion, refresh, refreshDetail,
+  } = useLedgerResources(baseClient, onLoss)
+  const alerts = useAlerts(report.data, auth.user_id + ':' + context)
+  const { busy, startValuation, acknowledge } = useValuation(client, path, owner, !!drawer, refresh,
+    (text, failed) => { setMessageTone(failed ? 'error' : 'info'); setMessage(text) })
+  const {
+    currentUncertainImport, setUncertainImport, pendingTrade, submitTrade, forgetTrade, fundsRequest,
+  } = usePendingWrites(client, path, owner, {
+    tradeSaved: () => done('交易已保存'),
+    tradeUncertain: () => setDirty(false),
+    fundsSaved: () => {
+      refresh()
+      setMessageTone('info')
+      setDrawer(prev => prev?.type === 'fundEntry' ? null : prev)
+      setMessage('资金流水已保存')
+    },
+  })
   const lastActionDrawer = useRef<Drawer | null>(null)
   if (drawer && drawer.type !== 'alerts') lastActionDrawer.current = drawer
   const openImport = () => changeAction('import')
@@ -408,9 +326,11 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   function selectLedger(id: number | 'family') {
     overviewRef.current = null
     origin.current.scroll = 0
+    setSelectedAccount(undefined)
+    if (view === 'verify') setView(origin.current.view)
     setTransitionKind('ledger'); setLedgerId(id); setProductId(null); setMessage(''); setMessageTone('info'); forceClose(); window.scrollTo(0, 0)
   }
-  const done = (status: string) => { setValuationPending(false); forceClose(); setVersion(v => v + 1); setMessageTone('info'); setMessage(status) }
+  const done = (status: string) => { acknowledge(); forceClose(); refresh(); setMessageTone('info'); setMessage(status) }
   const go = (next: View, closed = false) => {
     if (next !== 'verify' && next !== 'overview') overviewRef.current = null
     setTransitionKind('tab')
@@ -420,9 +340,12 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
     setMessage('')
     window.scrollTo(0, 0)
   }
-  const openProduct = (id: number | null) => {
+  const openProduct = (id: number | null, accountId?: number) => {
     if (view !== 'verify') origin.current = { view, scroll: window.scrollY }
+    // The history list can be newer than the portfolio, even for a previously held product.
+    if (id !== null) refreshDetail()
     setProductId(id)
+    setSelectedAccount(accountId)
     go('verify')
   }
   const backToList = () => {
@@ -432,9 +355,8 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
   const record = (id?: number, accountId?: number) => {
     const moneyFund = products.data?.find(product => product.id === id)?.kind === 'money'
     setDirty(false)
-    setDrawer({ type: moneyFund ? 'money' : 'trade', seed: { productId: id, accountId, kind: moneyFund ? 'money_update' : undefined } })
+    setDrawer({ type: moneyFund ? 'money' : 'trade', seed: { path, productId: id, accountId, kind: moneyFund ? 'money_update' : undefined } })
   }
-  const ledgerNames = useMemo(() => Object.fromEntries((ledgers.data ?? []).map(l => [l.id, l.name])), [ledgers.data])
   // The product API is global. Only associate observed positions and registrations with this ledger.
   const [registered, setRegistered] = useState<Record<string, number[]>>({})
   const ledgerProducts = () => {
@@ -469,7 +391,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
     value={family ? 'family' : String(ledger?.id ?? '')}
     onChange={next => selectLedger(next === 'family' ? 'family' : Number(next))}
     options={[
-      ...(ledgers.data?.map(l => ({ value: String(l.id), label: l.name, badge: l.role === 'viewer' ? '只读' : undefined }))
+      ...(ledgers.data?.map(l => ({ value: String(l.id), label: ledgerNames[l.id], badge: l.role === 'viewer' ? '只读' : undefined }))
         ?? [{ value: '', label: '正在加载账本…', disabled: true }]),
       { value: 'family', label: '家庭总览', badge: '只读' },
     ]} />
@@ -534,15 +456,6 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
       : [pendingCount && pendingCount + ' 个标的待估值或缺少汇率', staleCount && staleCount + ' 个标的沿用历史有效值'].filter(Boolean).join('，')}</span>
     <button type="button" className="link icon-btn" onClick={() => setDrawer({ type: 'alerts' })}>查看来源<AppIcon name="next" tier="xs" /></button>
   </div>
-  const fundsRequest = {
-    pendingEntry: path ? pendingFunds[path] : undefined,
-    onSubmitPending: (entry: PendingFundsEntry) => submitFundsForPath(path, entry),
-    onDiscardPending: () => setPendingFunds(prev => {
-      const copy = { ...prev }
-      delete copy[path]
-      return copy
-    }),
-  }
   const mobileItems = isMobile ? nav(true) : []
   return <div className="layout">
     <div className="workspace">
@@ -567,7 +480,7 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
         <AnimatePresence initial={false}>
           {readonly && <Banner key="readonly-banner" tone="info">{family ? '家庭总览 · 汇总本人及获授权的账本，当前为只读视角。' : '家人账本 · 你拥有只读查看权限。'}</Banner>}
           {message && <Banner key="status-banner" tone={messageTone} role={messageTone === 'error' ? 'alert' : 'status'} onDismiss={() => setMessage('')}>{message}</Banner>}
-          {error && <Banner key="error-banner" tone="error" role="alert">{error} <button type="button" onClick={() => setVersion(v => v + 1)}>刷新</button></Banner>}
+          {error && <Banner key="error-banner" tone="error" role="alert">{error} <button type="button" onClick={() => refresh()}>刷新</button></Banner>}
         </AnimatePresence>
         {!report.data && !error && <QuietSkeleton label="正在加载账本…" lines={2} />}
         <div className="page-stage">
@@ -633,17 +546,19 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
                 <div className="actions"><button type="button" className="primary" onClick={toggleHidden}>立即查看分析</button></div>
               </div>
             : <Performance valuation={valuation} {...{ client, path, version }} />)}
-          {view === 'verify' && report.data && <Detail scopePath={path} client={client} version={version} positions={report.data.positions} closedPositions={report.data.closed_positions ?? []} selected={productId} select={setProductId}
-            hidden={hidden} record={canRecord ? record : undefined} ledgerNames={ledgerNames} showLedger={family} />}
-          {(view === 'history' || keepHistory) && accountReady && ledgers.data && <div hidden={keepHistory}><Trades report={report.data} open={openProduct} initialClosed={historyClosed} key={context + ':' + String(historyClosed)} client={client} ledgers={scopedLedgers} accounts={accounts}
-            products={products.data ?? []} owner={canRecord} hidden={hidden} version={version}
+          {view === 'verify' && report.data && (report.loading ? <QuietSkeleton label="正在核对标的…" lines={2} /> :
+            !report.error && <Detail scopePath={path} client={client} version={version} positions={report.data.positions} closedPositions={report.data.closed_positions ?? []} selected={productId} select={openProduct}
+              selectedAccount={selectedAccount} hidden={hidden} record={detailReady ? record : undefined} ledgerNames={ledgerNames} showLedger={family} />)}
+          {(view === 'history' || keepHistory) && accountReady && ledgers.data && <div hidden={keepHistory}><Trades report={report.data} open={openProduct} initialClosed={historyClosed} key={context + ':' + String(historyClosed)} client={client} path={path} accounts={accounts}
+            products={products.data ?? []} owner={canRecord} hidden={hidden} version={historyVersion} ledgerNames={family ? ledgerNames : undefined}
             onRecord={canRecord ? () => record() : undefined} onImport={owner ? openImport : undefined}
-            onRefresh={() => setVersion(v => v + 1)}
+            onTransfers={() => go('funds')}
+            onRefresh={refresh}
             edit={trade => { setDirty(false); setDrawer({ type: 'trade', seed: { trade } }) }} remove={trade => { setDirty(false); setDrawer({ type: 'delete', trade }) }} /></div>}
-          {(view === 'funds' || view === 'checks') && <MoneyDesk section={view === 'checks' ? 'checks' : 'cash'} key={context} {...{ client, path, accounts, owner, hidden, version, done }}
+          {(view === 'funds' || view === 'checks') && <MoneyDesk section={view === 'checks' ? 'checks' : 'cash'} key={context} {...{ client, path, accounts, owner, hidden, version, done, ledgerNames }}
             products={products.data ?? []}
-            onRefresh={() => setVersion(v => v + 1)}
-            onRevoked={msg => { setVersion(v => v + 1); setMessageTone('info'); setMessage(msg) }}
+            onRefresh={refresh}
+            onRevoked={msg => { refresh(); setMessageTone('info'); setMessage(msg) }}
             {...fundsRequest} />}
           {view === 'settings' && <section className="preferences">
             <nav aria-label="设置分类">{groups.map(([title, description, icon], i) => {
@@ -721,19 +636,16 @@ function Workspace({ client, auth, hidden, toggleHidden, settings, logout, signO
       title={renderedTitle} close={() => changeAction('close')}>
       {renderedDrawer?.type === 'import' && <ImportTrades ledgerName={ledger?.name} onDirty={setDirty} client={client} path={path} hidden={hidden} done={done} setCommitting={setCommitting}
         uncertainBatch={currentUncertainImport}
-        onUncertainChange={batch => {
-          if (!path) return
-          setUncertainImports(prev => {
-            const copy = { ...prev }
-            if (batch) copy[path] = batch
-            else delete copy[path]
-            return copy
-          })
-        }} />}
+        onUncertainChange={setUncertainImport} />}
       {renderedDrawer?.type === 'fundEntry' && <FundsForm accounts={accounts} products={products.data ?? []} hidden={hidden}
         {...fundsRequest} onDirty={setDirty} onBusy={setCommitting} onCancel={() => changeAction('close')} />}
-      {(renderedDrawer?.type === 'trade' || renderedDrawer?.type === 'money') && report.data && <TradeForm key={renderedDrawer.type} onCancel={() => changeAction('close')} client={client} path={path} accounts={accounts.filter(a => !a.archived)} products={products.data ?? []} seed={renderedDrawer.seed} report={report.data} hidden={hidden}
-        onBusy={setCommitting} onDirty={setDirty} onDone={() => done(renderedDrawer.seed.trade ? '交易已更正' : '交易已保存')} />}
+      {(renderedDrawer?.type === 'trade' || renderedDrawer?.type === 'money') && report.data && (
+        pendingTrade && !renderedDrawer.seed.trade
+          ? <PendingTradeForm entry={pendingTrade} hidden={hidden} busy={committing} onBusy={setCommitting}
+              retry={() => submitTrade(pendingTrade)} discard={forgetTrade}
+              check={() => { forceClose(); go('history'); refresh() }} />
+          : <TradeForm key={path + renderedDrawer.type} onCancel={() => changeAction('close')} client={client} path={path} accounts={accounts.filter(a => !a.archived)} products={products.data ?? []} seed={renderedDrawer.seed} report={report.data} hidden={hidden}
+              onBusy={setCommitting} onDirty={setDirty} onCreate={submitTrade} onDone={() => done('交易已更正')} />)}
       {renderedDrawer?.type === 'delete' && (() => {
         const t = renderedDrawer.trade
         const p = products.data?.find(item => item.id === t.product_id)

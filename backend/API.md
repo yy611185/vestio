@@ -19,6 +19,7 @@
 | GET `/products` | 全局标的目录，字段 `id`、`market`、`code`、`name`、`kind`、`currency` |
 | POST `/ledgers/{id}/products` | 所有者登记标的，`kind` 为 `us_stock/hk_stock/fund/qdii/money`。美股指定市场和 USD，例如 NASDAQ，港股固定 HK 和 HKD，基金固定 FUND 和 CNY |
 | GET / POST `/ledgers/{id}/trades` | 查看流水或新增。POST 需传查询参数 `request_id`（UUID）。GET 支持 `account_id`、`product_id`、`start`、`end`、`kind` |
+| GET `/family/trades` | 按可访问账本汇总分页流水，只读。与单账本共用筛选参数 |
 | PUT / DELETE `/ledgers/{id}/trades/{trade_id}` | 完整更正或删除，必传查询参数 `revision`。原、新账户与标的组合从最早受影响日期重算。重算中发现超卖时返回 422 并回滚 |
 | GET `/ledgers/{id}/portfolio` | 账本持仓，可传 `account_id`、`product_id` |
 | GET `/family/portfolio` | 本人和授权账本汇总，账本 ID 去重，返回只读角色 |
@@ -32,6 +33,19 @@
 | GET `/ledgers/{ledger_id}/import/template` | 下载「维序Vestio_批量导入模板.xlsx」，包含空白录入页、说明与示例、本账本账户及系统标的字典 |
 | POST `/ledgers/{ledger_id}/import/preview` | 预检不写业务流水，成功时保存预览凭据并返回 `preview_id` |
 | POST `/ledgers/{ledger_id}/import/commit` | 重读文件并重新校验，整批写入和重算 |
+
+## 流水分页和轻量曲线
+
+单账本流水不传 `limit` 和 `cursor` 时仍返回原数组。传入 `limit`（1–200）后返回 `items` 和 `next_cursor`，第一页额外返回筛选后的总数 `total`。家庭流水默认每页 16 笔。每条分页记录包含 `ledger_id`，排序为业务日期降序、同日 ID 降序。筛选和分页只影响展示，成本回放包含前序历史。
+
+下一页保留筛选条件和 `limit`，将上页的 `next_cursor` 原样传为 `cursor`。值为 null 表示已到末页。游标格式错误返回 422，账本范围、数据版本或筛选条件变化返回 409。遇到 409 时清空已读页并重新请求第一页。每次请求都重新鉴权。导出不使用分页。
+
+家庭组合、流水分页、资金、收益分析和标的走势响应均包含 `ledger_ids`，表示本次读取实际覆盖的账本。家庭权限变化后仍可能返回 200。若账本集合与当前总览不同，应清除旧数据并重新读取，不能把两次结果拼接。旧服务端部分接口没有此字段，缺少字段不等同于空集合。
+
+以下选项同时适用于单账本和家庭。省略 `compact` 或设为 false 仍返回完整响应。
+
+- `/products/{product_id}/chart?compact=true` 仅返回 `points` 中最近至多 90 个点的 `price`，保留拆股调整及 null。
+- `/analysis?compact=true` 仅返回逐日 `days`，字段为 `date`、`assets`、`gain`、`stale`，与完整分析共用逐日核算。
 
 ## 单标的走势与收益
 
@@ -54,7 +68,7 @@
 
 ## 收益分析
 
-`GET /ledgers/{id}/analysis` 与 `GET /family/analysis` 返回账本或家庭去重汇总的逐日表现，仅允许账本所有者或已获只读授权成员查询，权限撤销后立即返回 403。`benchmark` 为年化目标收益率百分比（整数 0–100，默认 3），超范围返回 422。
+`GET /ledgers/{id}/analysis` 与 `GET /family/analysis` 返回账本或家庭去重汇总的逐日表现，仅允许账本所有者或已获只读授权成员查询，单账本权限撤销后返回 403，家庭分析按当前可访问范围重新汇总。`benchmark` 为年化目标收益率百分比（整数 0–100，默认 3），超范围返回 422。
 
 响应包含 `days`、`months`、`years`、`allocation`、`twr`、`xirr`、`benchmark`、`excess`、`drawdown`、`dividend_total`、`fx_total`，全部金额与比率均为精确十进制字符串，待估值、缺汇率或不可计算时为 `null`：
 
@@ -80,7 +94,8 @@
 | --- | --- |
 | GET `/ledgers/{id}/funds` 或 `/family/funds` | 返回分币种余额 `balances`、手工与交易联动流水 `entries`、对账记录 `checks` 和汇总 `totals` |
 | POST `/ledgers/{id}/funds?request_id={uuid}` | 登记资金或转仓，返回 201 |
-| DELETE `/ledgers/{id}/funds/{entry_id}?revision={recorded_at}` | 撤销手工记录，版本过期返回 409，转仓撤销导致超卖时整笔回滚 |
+| GET `/ledgers/{id}/funds/{entry_id}/removal-preview?revision={recorded_at}` | 仅所有者，预览撤销手工现金流水的影响，返回 `token` 和 `changes`。股票转仓不参与现金预览 |
+| DELETE `/ledgers/{id}/funds/{entry_id}?revision={recorded_at}&preview_token={token}` | 撤销手工记录。版本或预览失效返回 409，需重新核对。旧客户端可省略预览令牌。转仓撤销导致超卖时整笔回滚 |
 | POST `/ledgers/{id}/checks?request_id={uuid}` | 保存日末对账结果与估值依据，返回 201 |
 | GET `/ledgers/{id}/funds.csv` | 全部资金流水、转仓及对账记录，UTF-8 BOM，独立于原交易导出 |
 | GET `/archived-ledgers` | 本人可恢复的账本 |
@@ -91,7 +106,11 @@
 
 现金统计从各账户各币种首笔资金流水当天起计入买卖净额及现金分红。期初为日初值，单币种仅允许一笔且不得晚于已有资金流水。总览增加 `cash_cny`、`cash_income_cny`（利息扣独立费用与税费，按业务日汇率）、`net_assets_cny`（市值加现金）、`net_pnl_cny`（投资盈亏加现金净收入，未计现金汇兑损益）。
 
+撤销预览的 `changes` 按 `account_id` 和 `currency` 列出旧、新起算日 `old_start`、`new_start`，原币余额 `before`、`after` 以及退出自动结算的交易数 `excluded_trades`。当 `new_start` 为空时显示“未启用”。原交易保留。
+
 对账传 `metric` 和 `actual`。cash 按原币，net_assets_cny 使用人民币。quantity、cost、market_value、dividends 须指定 product_id 及原币。返回 expected 和 difference（actual 减 expected）。依赖行情或汇率时，sources 保留来源、所属时间、获取时间及沿用状态。缺少必需数据返回 422。结果仅用于保留当时的核对依据。
+
+`account_id` 表示当前归属。对账响应和资金 CSV 末尾的 `original_ledger_id`、`original_account_id`、`original_platform`、`original_account_name` 保留核对时的身份，改名和合并不会重写。旧记录各字段可空，缺少可信名称时显示“原账户待核实”。
 
 ## 安全、账户与运行状态
 
@@ -113,11 +132,13 @@
 
 `targets_total` 统计去重后的现持仓行情和两种即期汇率目标，`updated_count` 统计新增或修正的目标，`missing_count` 统计未取得行情的目标。未变动的有效值不算更新。另以 `history_fx_count` 统计新增或修正的历史汇率条数。上游缺值时任务仍可完成，持仓按 `stale_fallback` 或 `pending_valuation` 提示。
 
-只读账本和家庭总览（含 `/family/valuations` 及其任务查询）返回 403。再次提交时，创建满 5 分钟仍未结束的任务标为失败。完成后的冷却期内返回 429，`detail` 给出剩余秒数，默认冷却 30 秒。
+只读账本和家庭总览（含 `/family/valuations` 及其任务查询）返回 403。排队满 5 分钟或运行中心跳中断满 5 分钟的任务可被标记为失败。完成后的冷却期内返回 429，`detail` 给出剩余秒数，默认冷却 30 秒。
 
 ## Web 批量导入
 
 三条接口均要求账本所有者权限。家人只读账本、家庭总览（`/family/import/...`）返回 403。POST 使用 `multipart/form-data`，字段 `file` 为单个 .xlsx，`skip_duplicates` 为可选布尔值，默认 false。超过 5 MB 返回 413，超过 2,000 条非空数据、文件损坏或表头不匹配返回 422。工作簿解压后限 64 MB。
+
+预检和提交均在解析文件前校验所有者权限，解析期间不持有账本写锁。进入写事务后再次校验，期间已归档的账本返回 404，不签发新凭据或写入交易。
 
 提交时在表单中附带 `preview_id`，使用预检时的原文件和选项。可提交的预览有效期为一小时，绑定当前账本、文件内容、重复选项、预览结果和账本变更序号。失效或不匹配返回 409，重新校验发现业务错误返回 422。已提交批次按同一凭据和文件重试会返回初次结果。请勿在网络超时后自动重新预检并提交新批次。
 
@@ -154,7 +175,7 @@
 
 顶层含 `role`、`ledger_ids`、`totals`、`usd_cny`、`hkd_cny`、`positions` 和 `closed_positions`。每个合并标的含身份字段、`quantity`、`cost`、`market_value`、`realized`、`unrealized`、`dividends`、`total_pnl`、对应的 `_cny` 金额以及 `accounts` 拆分。总市值缺分项时，`totals.market_value_cny` 为 `null`，`known_market_value_cny` 是已估值账户的部分和。
 
-账本与家庭总览均按账户和标的回放。股票、公募和 QDII 份额大于零、货基平台余额大于零的切片属于 `positions`。其余有交易的切片进入同结构的 `closed_positions`，按最后交易日期、标的 ID 降序。两组可有相同标的，账户不重叠。标的和账户均含本组交易笔数 `trade_count` 与最后业务日 `last_trade_date`（YYYY-MM-DD）。总计汇总全部切片一次。已清仓成本、市值、未实现盈亏均为零，保留已实现盈亏和净分红。缺业务日汇率时相关人民币历史盈亏仍可能为空。Excel 持仓表只列现持仓，交易表和 CSV 保留筛选范围内全部交易。
+账本与家庭总览均按账户和标的回放。股票、公募和 QDII 份额大于零、货基平台余额大于零的切片属于 `positions`。其余有交易的切片进入同结构的 `closed_positions`，按最后交易日期、标的 ID 降序。两组可有相同标的，账户不重叠。标的和账户的 `trade_count` 与 `last_trade_date` 仅统计交易列表可见记录。转仓另计 `transfer_count` 与 `last_transfer_date`，同组双方按一次转仓汇总。没有对应记录时笔数为 0，日期为 null。总计汇总全部切片一次。已清仓成本、市值、未实现盈亏均为零，保留已实现盈亏和净分红。缺业务日汇率时相关人民币历史盈亏仍可能为空。Excel 持仓表只列现持仓，交易表和 CSV 保留筛选范围内全部交易。
 
 账户明细额外返回 `account_id`、`account_name`、`ledger_id`、`platform`、`average_cost`、`cost_method`、`lots`、`reinvestments`、`valuation`、`fx`、`public_yield`、`snapshot_ready`。批次包含 `trade_id`、`date`、`kind`、`quantity`、`cost`、`unit_cost`、`cost_cny`、`fx_rate`。普通公募和 QDII 的成本批次为合并后的平均成本池。
 

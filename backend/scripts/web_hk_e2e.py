@@ -41,7 +41,7 @@ def exercise(browser, origin, root, invite):
     expect(dialog).to_be_visible()
     lookup.fill("腾讯")
     lookup.press("Enter")
-    expect(dialog).to_contain_text("交易原币 HKD")
+    expect(dialog.get_by_role("textbox", name="成交单价 HKD")).to_be_visible()
     dialog.get_by_role("button", name="买入").click()
     dialog.locator("[name=quantity]").fill("2")
     dialog.locator("[name=price]").fill("100.125")

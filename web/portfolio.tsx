@@ -3,7 +3,7 @@ import { CustomSelect } from './select'
 import { AnimatePresence, motion } from 'motion/react'
 import { valuationAlerts } from './valuation'
 import { useEffect, useState, type ReactNode } from 'react'
-import { ledgerPath, query } from './api'
+import { query } from './api'
 import { useTrades } from './use-trades'
 import type { AccountPosition, Amount, AssetKind, Client, Portfolio, Position, Quote, Trade } from './api'
 import { assetLabels, costLabels, Exact, localTimestamp, money, numberText, sessionLabels, sign, sourceLabel, statusLabels, tradeLabels } from './format'
@@ -192,16 +192,19 @@ function LotStrip({ account, currency }: { account: AccountPosition; currency: s
   </ol>
 }
 
-export function Detail({ scopePath, client, version, positions, closedPositions, selected, select, hidden, record, ledgerNames, showLedger }: {
-  scopePath: string; client: Client; version: number; positions: Position[]; closedPositions: Position[]; selected: number | null; select: (id: number) => void; hidden: boolean
+export function Detail({ scopePath, client, version, positions, closedPositions, selected, selectedAccount, select, hidden, record, ledgerNames, showLedger }: {
+  scopePath: string; client: Client; version: number; positions: Position[]; closedPositions: Position[]; selected: number | null; selectedAccount?: number; select: (id: number, account?: number) => void; hidden: boolean
   record?: (id: number, accountId?: number) => void; ledgerNames?: Record<number, string>; showLedger?: boolean
 }) {
   const [original, setOriginal] = useState(false)
   const all = [...positions, ...closedPositions]
-  const p = all.find(row => row.product_id === selected) ?? all[0]
+  const p = selected == null ? all[0] : all.find(row => row.product_id === selected)
+  if (!p && selected != null) return <div className="panel empty" role="alert">所选标的已不在此账本中，请返回核对流水。
+    <button type="button" onClick={() => select(selected, selectedAccount)}>刷新</button></div>
   if (!p) return <div className="panel empty">录入交易后可在这里核对标的与估值溯源</div>
   const closed = closedPositions.find(row => row.product_id === p.product_id)
   const accounts = closed && closed !== p ? [...p.accounts, ...closed.accounts] : p.accounts
+  const missingAccount = selectedAccount != null && !accounts.some(a => a.account_id === selectedAccount)
   const ledgerTag = (id: number) => showLedger ? ' · ' + (ledgerNames?.[id] ?? '账本') : ''
   const native = original && p.currency !== 'CNY'
   const currency = native ? p.currency : 'CNY'
@@ -249,7 +252,8 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
                 <p className="muted">{p.market} · {p.code} · {assetLabels[p.kind]}</p>
               </div>
             </div>
-            {record && <button className="primary icon-btn" onClick={() => record(p.product_id, p.accounts.length === 1 ? p.accounts[0].account_id : undefined)}>
+            {missingAccount && <span role="alert">所选账户已无此标的记录，请返回核对流水。</span>}
+            {record && !missingAccount && <button className="primary icon-btn" onClick={() => record(p.product_id, selectedAccount ?? (p.accounts.length === 1 ? p.accounts[0].account_id : undefined))}>
               {p.kind === 'money' ? '更新余额' : <><AppIcon name="plus" tier="sm" strokeWidth={2.1} /><span>记一笔</span></>}</button>}
           </div>
           <div className="product-value">
@@ -295,6 +299,7 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
           <div className="split"><h3>{a.platform} · {a.account_name}{ledgerTag(a.ledger_id)} {closed?.accounts.includes(a) && <span className="badge">已清仓</span>}</h3>
             {record && <button type="button" className="link" aria-label={a.account_name + (isMoney ? '更新余额' : '记一笔')}
               onClick={() => record(p.product_id, a.account_id)}>{isMoney ? '更新余额' : '记一笔'}</button>}</div>
+          {!!a.transfer_count && <small>转仓 {a.transfer_count} 笔 · 最近 {a.last_transfer_date}</small>}
           <div className="split account-market">
             <div>
               <small>当前市值 · {currency}</small>
@@ -334,7 +339,7 @@ export function Detail({ scopePath, client, version, positions, closedPositions,
           </div>}
         </section>)}
       </div>
-      <InvestmentHistory key={p.product_id} position={{ ...p, accounts }} client={client} version={version} hidden={hidden} ledgerNames={ledgerNames} showLedger={showLedger} />
+      <InvestmentHistory path={scopePath} key={p.product_id} position={{ ...p, accounts }} client={client} version={version} hidden={hidden} ledgerNames={ledgerNames} showLedger={showLedger} />
     </motion.div>
   </>
 }
@@ -362,20 +367,18 @@ function tradeMetrics(t: Trade, hidden: boolean): [string, ReactNode][] {
   return fields
 }
 
-function InvestmentHistory({ position, client, version, hidden, ledgerNames, showLedger }: {
+function InvestmentHistory({ path, position, client, version, hidden, ledgerNames, showLedger }: {
+  path: string
   position: Position; client: Client; version: number; hidden: boolean; ledgerNames?: Record<number, string>; showLedger?: boolean
 }) {
-  const [limit, setLimit] = useState(5)
-  const ledgerIds = [...new Set(position.accounts.map(a => a.ledger_id))]
-  const paths = ledgerIds.map(id => ledgerPath(id) + '/trades' + query({ product_id: position.product_id }))
-  const result = useTrades(client, paths, version)
+  const result = useTrades(client, path + '/trades' + query({ product_id: position.product_id }), version, 5)
   const accounts = new Map(position.accounts.map(a => [a.account_id, a]))
   const rows = result?.rows?.filter(t => t.product_id === position.product_id && accounts.has(t.account_id))
   return <section className="panel insight-card history" aria-label="投资历史">
-    <div className="split"><h2 className="insight-heading"><AppIcon name="history" />投资历史</h2>{rows && <span className="muted">共 {rows.length} 笔 · 最新在前</span>}</div>
-    {result?.error ? <Banner tone="error" role="alert">{result.error}</Banner> :
+    <div className="split"><h2 className="insight-heading"><AppIcon name="history" />投资历史</h2>{rows && <span className="muted">{result.count == null ? '已显示 ' + rows.length : '共 ' + result.count} 笔 · 最新在前</span>}</div>
+    {result.error && !rows ? <Banner tone="error" role="alert">{result.error} <button onClick={result.loadMore}>重试</button></Banner> :
       !rows ? <p role="status">正在加载投资历史…</p> : !rows.length ? <p>暂无交易记录</p> :
-      rows.slice(0, limit).map((t, idx) => {
+      rows.map((t, idx) => {
         const a = accounts.get(t.account_id)!
         return <motion.article
           key={t.id}
@@ -390,6 +393,11 @@ function InvestmentHistory({ position, client, version, hidden, ledgerNames, sho
           <Metrics items={tradeMetrics(t, hidden)} />
         </motion.article>
       })}
-    {rows && rows.length > limit && <button onClick={() => setLimit(limit + 20)}>查看更多交易（剩余 {rows.length - limit} 笔）</button>}
+    {result.cursor && <>
+      {result.error && <Banner tone="error" role="alert">{result.error}</Banner>}
+      <button disabled={result.loading} onClick={result.loadMore}>
+        {result.loading ? '加载中…' : result.error ? '重试加载' : '查看更多交易'}
+      </button>
+    </>}
   </section>
 }

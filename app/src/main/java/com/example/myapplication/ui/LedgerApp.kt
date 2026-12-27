@@ -54,15 +54,16 @@ internal data class Editor(
     val productId: Int? = null,
     val accountId: Int? = null,
     val trade: Trade? = null,
-    val requestId: String = java.util.UUID.randomUUID().toString()
-)
-
-private val family = LedgerContext("家庭总览", null, "viewer")
-
-private data class LedgerScreenData(
-    val contexts: List<LedgerContext>, val context: LedgerContext, val accounts: List<Account>,
-    val portfolio: Portfolio, val trades: List<Trade>, val products: List<Product>, val grants: List<Grant>
-)
+    val requestId: String = java.util.UUID.randomUUID().toString(),
+    val holdingAccounts: List<Int> = emptyList()
+) {
+    // Resolve only after the editor has loaded accounts. Preserve an explicit or archived
+    // selection so that an unrelated account cannot take its place.
+    fun resolveAccount(accounts: List<Account>): Int? =
+        trade?.input?.account_id ?: accountId
+        ?: holdingAccounts.firstOrNull { id -> accounts.any { it.id == id && !it.archived } }
+        ?: holdingAccounts.firstOrNull()
+}
 
 @Composable
 internal fun RefreshIcon(spinning: Boolean) {
@@ -97,9 +98,10 @@ fun LedgerApp(
     LaunchedEffect(dark, redUp, hidden) {
         settings.edit().putBoolean("dark", dark).putBoolean("red_up", redUp).putBoolean("hidden", hidden).apply()
     }
-    var page by rememberSaveable { mutableStateOf(Page.Assets) }
-    var funds by rememberSaveable { mutableStateOf(false) }
-    var historyClosed by rememberSaveable { mutableStateOf(false) }
+    val nav = flowStore.navigation
+    val page = nav.page
+    val funds = nav.funds
+    val historyClosed = nav.historyClosed
     val alertsPrefKey = "dismissed_alerts_$sessionKey"
     val savedAlerts = remember(alertsPrefKey) { settings.getStringSet(alertsPrefKey, emptySet()).orEmpty() }
     var dismissedAlerts by remember(alertsPrefKey) {
@@ -112,51 +114,24 @@ fun LedgerApp(
     LaunchedEffect(alertsPrefKey) {
         if (savedAlerts != dismissedAlerts) saveDismissedAlerts(dismissedAlerts)
     }
-    var switching by rememberSaveable { mutableStateOf(false) }
-    var showQuickAdd by rememberSaveable { mutableStateOf(false) }
-    var confirmLeaveUncertain by remember { mutableStateOf(false) }
+    var switching by nav::switching
+    var showQuickAdd by nav::showQuickAdd
+    var confirmLeaveUncertain by nav::confirmLeaveUncertain
     val operation = flowStore.operation
-    var snapshot by remember(repository) { mutableStateOf<LedgerScreenData?>(null) }
     var refreshing by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(repository, flowStore.selectedLedger, flowStore.selectedExplicitly, flowStore.revision) {
-        loading = true
-        loadError = null
-        val desiredLedger = flowStore.selectedLedger
-        val explicitlySelected = flowStore.selectedExplicitly
-        try {
-            snapshot = ledgerIo {
-                val ledgers = repository.ledgers().map { LedgerContext(it.name, it.id, it.role) }
-                val owners = ledgers.filter { it.role == "owner" }
-                val contexts = owners + family + ledgers.filter { it.role != "owner" }
-                val context = if (explicitlySelected) contexts.firstOrNull { it.ledgerId == desiredLedger } ?: family
-                else owners.firstOrNull() ?: family
-                val portfolio = repository.portfolio(context)
-                LedgerScreenData(
-                    contexts, context, repository.accounts(context), portfolio, repository.trades(context),
-                    repository.products(), if (context.permits(LedgerAction.Invite)) repository.grants(context) else emptyList()
-                )
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            if (error is LedgerHttpException && error.status in listOf(401, 403, 404)) snapshot = null
-            if (error is LedgerHttpException && error.status == 401) onExpired(null)
-            else loadError = error.ledgerMessage()
-        } finally {
-            loading = false
-            refreshing = false
-        }
-    }
-
-    val data = snapshot?.takeIf {
-        !flowStore.selectedExplicitly || it.context.ledgerId == flowStore.selectedLedger ||
-            (!loading && it.context == family && it.contexts.none { choice -> choice.ledgerId == flowStore.selectedLedger })
-    }
-    val contexts = snapshot?.contexts.orEmpty()
+    val overview = rememberOverview(repository, flowStore.selectedLedger, flowStore.selectedExplicitly,
+        flowStore.revision, onExpired = { onExpired(null) }, onComplete = { refreshing = false })
+    val data = overview.data
+    val loading = overview.loading
+    val loadError = overview.error
+    val contexts = data?.contexts.orEmpty()
     val context = data?.context ?: family
+    val ledgerNames = remember(contexts) {
+        contexts.mapNotNull { c -> c.ledgerId?.let { it to c.displayName(contexts) } }.toMap()
+    }
+    val familyNames = if (context.ledgerId == null) ledgerNames else emptyMap()
+    var transferProduct by nav::transferProduct
+    fun showTransfers(productId: Int) = nav.cash(productId)
     val owner = contexts.firstOrNull { it.permits(LedgerAction.Record) }
     val canRecord = data != null && context.permits(LedgerAction.Record)
     val ready = !loading && !operation.busy && loadError == null
@@ -178,13 +153,10 @@ fun LedgerApp(
         if (!canRecord) showQuickAdd = false
     }
 
-    fun switchTo(target: LedgerContext) {
-        flowStore.switchTo(target, context.ledgerId)
-        confirmLeaveUncertain = false
-        showQuickAdd = false
-        switching = false
-    }
+    fun switchTo(target: LedgerContext) = nav.switchTo(target, context.ledgerId)
     fun handleFailure(error: Exception, show: (String) -> Unit) = flowStore.reportFailure(error, show)
+    fun handleReadFailure(error: Exception, show: (String) -> Unit) =
+        overview.readFailure(error, { onExpired(null) }, show)
     fun inspect(productId: Int) {
         flowStore.selectedProduct = productId
     }
@@ -208,7 +180,7 @@ fun LedgerApp(
                 }
                 job
             }
-            if (result?.status == "completed") flowStore.revision++
+            if (result?.status == "completed") flowStore.valuationCompleted()
             flowStore.pendingNotice = result?.message ?: "等待估值超时，请稍后重试"
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -221,25 +193,22 @@ fun LedgerApp(
 
     val activeAddRoute = flowStore.resolveActiveAddRoute(data?.context, canRecord)
     val inspecting = flowStore.selectedProduct != null
-    val editTrade: (Editor) -> Unit = { req ->
-        if (ready && canRecord) {
-            flowStore.openAddRoute(AddRoute.Trade(req, fromHub = false), context.ledgerId)
-        }
+    data?.RequestRows(nav, inspecting, activeAddRoute) { ex -> overview.deny(ex) { onExpired(null) } }
+    fun open(route: AddRoute) {
+        if (ready && data != null && route.allowedIn(context)) flowStore.openAddRoute(route, context.ledgerId)
     }
+    val editTrade: (Editor) -> Unit = { req -> open(AddRoute.Trade(req)) }
 
     val inspectedPosition = remember(data, flowStore.selectedProduct) {
         val pid = flowStore.selectedProduct ?: return@remember null
         data?.portfolio?.let { p ->
             p.positions.firstOrNull { it.product_id == pid }
                 ?: p.closed_positions.firstOrNull { it.product_id == pid }
-                ?: p.positions.firstOrNull()
-                ?: p.closed_positions.firstOrNull()
         }
     }
-    LaunchedEffect(inspecting, inspectedPosition?.product_id) {
-        if (inspecting && inspectedPosition != null && flowStore.selectedProduct != inspectedPosition.product_id) {
-            flowStore.selectedProduct = inspectedPosition.product_id
-        } else if (inspecting && data != null && inspectedPosition == null) {
+    LaunchedEffect(inspecting, inspectedPosition?.product_id, data != null) {
+        if (inspecting && data != null && inspectedPosition == null) {
+            flowStore.pendingNotice = "所选标的已不在此账本，请刷新后重新核对。"
             flowStore.selectedProduct = null
         }
     }
@@ -247,7 +216,7 @@ fun LedgerApp(
     val detailHeader: DetailHeaderInfo? = when {
         activeAddRoute != null -> DetailHeaderInfo(
             title = activeAddRoute.title(),
-            ledgerBadge = context.name
+            ledgerBadge = context.displayName(contexts)
         )
         inspecting -> DetailHeaderInfo(
             title = inspectedPosition?.name ?: "标的核对",
@@ -259,10 +228,8 @@ fun LedgerApp(
             onAction = if (canRecord && ready && inspectedPosition != null) {
                 {
                     val kind = if (inspectedPosition.kind == AssetKind.money) TradeKind.money_update else TradeKind.buy
-                    val activeIds = data?.accounts.orEmpty().filterNot { it.archived }.map { it.id }.toSet()
-                    val preferredAccountId = inspectedPosition.accounts.firstOrNull { it.account_id in activeIds }?.account_id
-                        ?: inspectedPosition.accounts.firstOrNull()?.account_id
-                    editTrade(Editor(kind, inspectedPosition.product_id, preferredAccountId))
+                    editTrade(Editor(kind, inspectedPosition.product_id,
+                        holdingAccounts = inspectedPosition.accounts.map { it.account_id }))
                 }
             } else null
         )
@@ -281,30 +248,7 @@ fun LedgerApp(
         }
     }
 
-    fun exitCurrentAddRoute() {
-        val route = activeAddRoute ?: return
-        if (route is AddRoute.BatchImport) {
-            flowStore.clearImportSessionIfNotUncertain(context.ledgerId)
-        }
-        val previous = route.navigateBack(flowStore.importCommitted)
-        flowStore.navigateAddRouteTo(previous, context.ledgerId)
-    }
-    fun goBack() {
-        if (operation.busy) return
-        val route = activeAddRoute
-        if (route != null) {
-            if (route is AddRoute.BatchImport && flowStore.hasUncertainImport(context.ledgerId)) {
-                confirmLeaveUncertain = true
-                return
-            }
-            exitCurrentAddRoute()
-        } else if (inspecting) {
-            flowStore.selectedProduct = null
-        } else {
-            historyClosed = false
-            page = Page.Assets
-        }
-    }
+    fun goBack() = nav.back(activeAddRoute, context.ledgerId)
     BackHandler((detailHeader != null || page != Page.Assets) && !switching && !showAlerts && !showQuickAdd && !confirmLeaveUncertain) {
         goBack()
     }
@@ -332,7 +276,7 @@ fun LedgerApp(
                 Column(Modifier.fillMaxSize()) {
                     VestioTopBar(
                         detail = detailHeader,
-                        ledger = context.name,
+                        ledger = context.displayName(contexts),
                         subtitle = topSubtitle,
                         readOnly = data != null && !canRecord,
                         hidden = hidden,
@@ -398,64 +342,73 @@ fun LedgerApp(
                                                 compact = compact,
                                                 remote = repository is RemoteLedgerRepository,
                                                 trend = if (hidden) null else rememberOverviewTrend(
-                                                    repository, context.ledgerId, flowStore.revision, ::handleFailure
+                                                    repository, context.ledgerId, data.portfolio.ledger_ids,
+                                                    flowStore.revision, ::handleReadFailure
                                                 ),
                                                 valuing = valuing,
                                                 onValue = if (canRecord) ({ valuing = true }) else null,
-                                                onHistory = { historyClosed = true; funds = false; page = Page.Activity },
+                                                onHistory = { nav.history(closed = true) },
                                                 onPrivacy = { hidden = !hidden },
                                                 onInspect = ::inspect,
                                                 onEdit = editTrade,
-                                                onAddAccount = {
-                                                    if (ready && canRecord) flowStore.openAddRoute(
-                                                        AddRoute.SetupForm(Setup.Account, fromHub = false), context.ledgerId
-                                                    )
-                                                },
-                                                onRedeem = {
-                                                    if (ready) flowStore.openAddRoute(
-                                                        AddRoute.SetupForm(Setup.Invite, fromHub = false), context.ledgerId
-                                                    )
-                                                }
+                                                onAddAccount = { open(AddRoute.SetupForm(Setup.Account)) },
+                                                onRedeem = { open(AddRoute.SetupForm(Setup.Invite)) }
                                             )
                                             Page.Analysis -> PerformancePage(
                                                 repository = repository,
                                                 id = context.ledgerId,
+                                                ledgerIds = data.portfolio.ledger_ids,
                                                 revision = flowStore.revision,
                                                 hidden = hidden,
                                                 onPrivacy = { hidden = !hidden },
-                                                onError = ::handleFailure
+                                                onError = ::handleReadFailure
                                             )
-                                            Page.Activity -> if (funds) {
-                                                FundsPage(
-                                                    repository = repository,
-                                                    context = context,
-                                                    accounts = data.accounts,
-                                                    products = data.products,
-                                                    hidden = hidden,
-                                                    revision = flowStore.revision,
-                                                    flowStore = flowStore,
-                                                    operation = operation,
-                                                    ready = ready,
-                                                    onError = ::handleFailure,
-                                                    notify = { flowStore.pendingNotice = it },
-                                                    changed = { flowStore.revision++ },
-                                                    onHistory = { funds = false }
-                                                )
-                                            } else {
-                                                TradesPage(
-                                                    trades = data.trades,
-                                                    accounts = data.accounts,
-                                                    products = data.products,
-                                                    context = context,
-                                                    hidden = hidden,
-                                                    closed = data.portfolio.closed_positions,
-                                                    initialClosed = historyClosed,
-                                                    onInspect = ::inspect,
-                                                    onEdit = editTrade,
-                                                    onFunds = { historyClosed = false; funds = true }
-                                                )
+                                            Page.Activity -> RequireRows(data.accounts, data.products) {
+                                                if (funds) {
+                                                    FundsPage(
+                                                        repository = repository,
+                                                        context = context,
+                                                        ledgerIds = data.portfolio.ledger_ids,
+                                                        onReadError = ::handleReadFailure,
+                                                        accounts = data.accounts.rows.orEmpty(),
+                                                        products = data.products.rows.orEmpty(),
+                                                        hidden = hidden,
+                                                        revision = flowStore.revision,
+                                                        flowStore = flowStore,
+                                                        operation = operation,
+                                                        ready = ready,
+                                                        onError = ::handleFailure,
+                                                        notify = { flowStore.pendingNotice = it },
+                                                        changed = { flowStore.revision++ },
+                                                        ledgerNames = familyNames,
+                                                        transferProduct = transferProduct,
+                                                        clearTransfers = { transferProduct = null },
+                                                        onHistory = { nav.history() }
+                                                    )
+                                                } else if (data.trades.rows == null) {
+                                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                        ActivitySwitch(false) { nav.cash() }
+                                                        ResourceStatus(data.trades)
+                                                    }
+                                                } else {
+                                                    TradesPage(
+                                                        trades = data.trades.rows.orEmpty(),
+                                                        accounts = data.accounts.rows.orEmpty(),
+                                                        products = data.products.rows.orEmpty(),
+                                                        context = context,
+                                                        hidden = hidden,
+                                                        closed = data.portfolio.closed_positions,
+                                                        initialClosed = historyClosed,
+                                                        onInspect = ::inspect,
+                                                        onEdit = editTrade,
+                                                        ledgerNames = familyNames,
+                                                        onTransfers = ::showTransfers,
+                                                        onFunds = { nav.cash() }
+                                                    )
+                                                }
                                             }
                                             Page.Settings -> SettingsPage(
+                                                selectedCategory = nav.settings, onCategory = { nav.settings = it },
                                                 repository = repository,
                                                 context = context,
                                                 contexts = data.contexts,
@@ -491,31 +444,11 @@ fun LedgerApp(
                                                     restoreAlerts(alerts.ignored.map { it.key })
                                                     flowStore.pendingNotice = "提示已恢复"
                                                 },
-                                                onCreateLedger = {
-                                                    if (ready) flowStore.openAddRoute(
-                                                        AddRoute.SetupForm(Setup.Ledger, fromHub = false), context.ledgerId
-                                                    )
-                                                },
-                                                onAddAccount = {
-                                                    if (ready && canRecord) flowStore.openAddRoute(
-                                                        AddRoute.SetupForm(Setup.Account, fromHub = false), context.ledgerId
-                                                    )
-                                                },
-                                                onAddProduct = {
-                                                    if (ready && canRecord) flowStore.openAddRoute(
-                                                        AddRoute.SetupForm(Setup.Product, fromHub = false), context.ledgerId
-                                                    )
-                                                },
-                                                onRedeem = {
-                                                    if (ready) flowStore.openAddRoute(
-                                                        AddRoute.SetupForm(Setup.Invite, fromHub = false), context.ledgerId
-                                                    )
-                                                },
-                                                onBatchImport = {
-                                                    if (ready && canRecord) flowStore.openAddRoute(
-                                                        AddRoute.BatchImport(fromHub = false), context.ledgerId
-                                                    )
-                                                }
+                                                onCreateLedger = { open(AddRoute.SetupForm(Setup.Ledger)) },
+                                                onAddAccount = { open(AddRoute.SetupForm(Setup.Account)) },
+                                                onAddProduct = { open(AddRoute.SetupForm(Setup.Product)) },
+                                                onRedeem = { open(AddRoute.SetupForm(Setup.Invite)) },
+                                                onBatchImport = { open(AddRoute.BatchImport()) }
                                             )
                                         }
                                     }
@@ -529,8 +462,9 @@ fun LedgerApp(
                                         context = context,
                                         repository = repository,
                                         revision = flowStore.revision,
-                                        onError = ::handleFailure,
-                                        ledgerNames = data.contexts.mapNotNull { c -> c.ledgerId?.let { it to c.name } }.toMap(),
+                                        onError = ::handleReadFailure,
+                                        ledgerNames = ledgerNames,
+                                        onTransfers = ::showTransfers,
                                         onSelect = { flowStore.selectedProduct = it },
                                         onEdit = editTrade
                                     )
@@ -564,29 +498,33 @@ fun LedgerApp(
                         if (activeAddRoute != null && data != null) {
                             CompositionLocalProvider(LocalPagePadding provides detailPadding) {
                                 when (activeAddRoute) {
-                                    is AddRoute.Trade -> key(activeAddRoute.request.requestId) {
-                                        TradeEditor(
-                                            repository = repository,
-                                            context = context,
-                                            request = activeAddRoute.request,
-                                            accounts = data.accounts.filterNot { it.archived },
-                                            products = data.products,
-                                            portfolio = data.portfolio,
-                                            hidden = hidden,
-                                            operation = operation,
-                                            onError = ::handleFailure,
-                                            onSaved = { message ->
-                                                flowStore.revision++
-                                                flowStore.navigateAddRouteTo(null, context.ledgerId)
-                                                flowStore.pendingNotice = message
-                                            }
-                                        )
+                                    is AddRoute.Trade -> RequireRows(data.accounts, data.products) {
+                                        key(activeAddRoute.request.requestId) {
+                                            TradeEditor(
+                                                repository = repository,
+                                                context = context,
+                                                request = activeAddRoute.request,
+                                                accounts = data.accounts.rows.orEmpty().filterNot { it.archived },
+                                                products = data.products.rows.orEmpty(),
+                                                portfolio = data.portfolio,
+                                                hidden = hidden,
+                                                operation = operation,
+                                                onError = ::handleFailure,
+                                                onSaved = { message ->
+                                                    flowStore.revision++
+                                                    flowStore.navigateAddRouteTo(null, context.ledgerId)
+                                                    flowStore.pendingNotice = message
+                                                }
+                                            )
+                                        }
                                     }
                                     is AddRoute.SetupForm -> {
                                         val action = activeAddRoute.action
-                                        SetupPage(
+                                        if (action == Setup.Account && data.accounts.rows == null) {
+                                            RequireRows(data.accounts) {}
+                                        } else SetupPage(
                                             action = action,
-                                            knownPlatforms = data.accounts.map { it.platform }.distinct(),
+                                            knownPlatforms = data.accounts.rows.orEmpty().map { it.platform }.distinct(),
                                             operation = operation,
                                             onError = ::handleFailure,
                                             onBack = ::goBack,
@@ -619,7 +557,7 @@ fun LedgerApp(
                                             onSaved = { target ->
                                                 flowStore.navigateAddRouteTo(null, context.ledgerId)
                                                 flowStore.revision++
-                                                target?.let { flowStore.switchTo(it, context.ledgerId) }
+                                                target?.let { nav.switchTo(it, context.ledgerId) }
                                                 flowStore.pendingNotice = when (action) {
                                                     Setup.Account -> "已添加投资账户"
                                                     Setup.Product -> "已登记标的"
@@ -660,7 +598,7 @@ fun LedgerApp(
                             canRecord = canRecord,
                             ready = ready,
                             busy = operation.busy,
-                            onSelect = { historyClosed = false; page = it },
+                            onSelect = nav::select,
                             onAdd = { if (canRecord && ready) showQuickAdd = true }
                         )
                     }
@@ -670,7 +608,7 @@ fun LedgerApp(
             if (showQuickAdd && canRecord && ready) {
                 QuickAddSheet(
                     onDismiss = { showQuickAdd = false },
-                    onSelect = { route -> flowStore.openAddRoute(route, context.ledgerId) }
+                    onSelect = ::open
                 )
             }
 
@@ -715,7 +653,7 @@ fun LedgerApp(
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        option.name,
+                                        option.displayName(contexts),
                                         style = NumericTextStyles.Amount,
                                         color = colors.onSurface
                                     )
@@ -746,7 +684,7 @@ fun LedgerApp(
                     dismissButton = {
                         LedgerTextButton(onClick = {
                             confirmLeaveUncertain = false
-                            exitCurrentAddRoute()
+                            nav.exit(activeAddRoute, context.ledgerId)
                         }) { Text("暂时离开") }
                     }
                 )

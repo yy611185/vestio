@@ -85,7 +85,8 @@ private const val STALE_ACCOUNT_SENTINEL = -1
 @Composable
 internal fun SettingsPage(
     repository: LedgerRepository, context: LedgerContext, contexts: List<LedgerContext>,
-    accounts: List<Account>, grants: List<Grant>, dark: Boolean, redUp: Boolean, hidden: Boolean,
+    selectedCategory: SettingsCategory, onCategory: (SettingsCategory) -> Unit,
+    accounts: PageRows<Account>, grants: PageRows<Grant>, dark: Boolean, redUp: Boolean, hidden: Boolean,
     onDark: (Boolean) -> Unit, onRedUp: (Boolean) -> Unit, onHidden: (Boolean) -> Unit,
     onSwitch: (LedgerContext) -> Unit, owner: LedgerContext?, onChange: () -> Unit,
     onSelectLedgerId: (Int?) -> Unit = {},
@@ -94,7 +95,6 @@ internal fun SettingsPage(
     ignoredAlertCount: Int, onRestoreAlerts: () -> Unit, onCreateLedger: () -> Unit, onAddAccount: () -> Unit,
     onAddProduct: () -> Unit, onRedeem: () -> Unit, onBatchImport: () -> Unit = {}
 ) {
-    var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.DisplayAndPrivacy) }
     var invite by remember { mutableStateOf<Invite?>(null) }
     var inviteRefresh by remember { mutableIntStateOf(0) }
     var revoke by remember { mutableStateOf<Grant?>(null) }
@@ -132,7 +132,7 @@ internal fun SettingsPage(
                             Modifier.weight(1f)
                                 .clip(MaterialTheme.shapes.small)
                                 .background(background)
-                                .selectable(selected = selected, role = Role.Tab) { selectedCategory = category }
+                                .selectable(selected = selected, role = Role.Tab) { onCategory(category) }
                                 .heightIn(min = 48.dp)
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -246,10 +246,12 @@ internal fun SettingsPage(
                                 }
                             }
                             if (caps.showAccountTools && remoteRepository != null) key(remoteRepository, context) {
-                                AccountTools(
-                                    remoteRepository.api, context, contexts, accounts, operation,
-                                    ready, notify, onError, onChange, onSelectLedgerId
-                                )
+                                RequireRows(accounts) {
+                                    AccountTools(
+                                        remoteRepository.api, context, contexts, accounts.rows.orEmpty(), operation,
+                                        ready, notify, onError, onChange, onSelectLedgerId
+                                    )
+                                }
                             }
                         } else {
                             BentoCard {
@@ -286,17 +288,19 @@ internal fun SettingsPage(
                                         accentBorder = true
                                     ) { Text("+ 邀请码", style = NumericTextStyles.Meta) }
                                 }
-                                if (grants.isEmpty()) {
+                                val members = grants.rows
+                                if (members == null) ResourceStatus(grants)
+                                else if (members.isEmpty()) {
                                     Meta("暂无已授权家人，点击右上角「+ 邀请码」可生成一次性只读授权码。")
                                 } else {
-                                    grants.forEachIndexed { idx, grant ->
+                                    members.forEachIndexed { idx, grant ->
                                         Row(
                                             Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text("${grant.username} · 只读查看${context.name}", style = NumericTextStyles.Body, color = colors.onSurface)
+                                                Text("${grant.username} · 只读查看${context.displayName(contexts)}", style = NumericTextStyles.Body, color = colors.onSurface)
                                                 Badge("已授权", extended.success, extended.successBg)
                                             }
                                             if (context.permits(LedgerAction.Revoke)) {
@@ -308,7 +312,7 @@ internal fun SettingsPage(
                                                 )
                                             }
                                         }
-                                        if (idx < grants.lastIndex) BentoDivider()
+                                        if (idx < members.lastIndex) BentoDivider()
                                     }
                                 }
                             }
@@ -338,7 +342,7 @@ internal fun SettingsPage(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(ledger.name, style = NumericTextStyles.Amount, color = colors.onSurface)
+                                            Text(ledger.displayName(contexts), style = NumericTextStyles.Amount, color = colors.onSurface)
                                             Meta("只读 · 已计入家庭总览")
                                         }
                                         Text(
@@ -364,7 +368,9 @@ internal fun SettingsPage(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = onBatchImport
                             )
-                            ExportCard(repository, context, accounts, operation, ready, onError, notify)
+                            RequireRows(accounts) {
+                                ExportCard(repository, context, accounts.rows.orEmpty(), operation, ready, onError, notify)
+                            }
                         } else {
                             BentoCard {
                                 SectionTitle("数据与导出")
@@ -566,7 +572,7 @@ private fun ExportCard(
     }
     val excel = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.Excel.mime)) { write(it) }
     val csv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.Csv.mime)) { write(it) }
-    val accountNames = accounts.associate { it.id to it.name }
+    val accountNames = remember(accounts) { accountLabels(accounts) }
     val accountState = resolveExportAccountState(accountId, accounts)
     BentoCard {
         SectionTitle("对账导出")

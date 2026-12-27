@@ -35,13 +35,13 @@ def event(t, account, splits):
                 quantity=t.quantity, price=price, amount=t.amount, fee=t.fee, ratio=t.ratio)
 
 
-def product_chart(db, ledger_ids, product, account_id=None):
+def product_chart(db, ledger_ids, product, account_id=None, *, compact=False):
     with localcontext() as ctx:
         ctx.prec = 180
-        return build_chart(db, ledger_ids, product, account_id)
+        return build_chart(db, ledger_ids, product, account_id, compact)
 
 
-def build_chart(db, ledger_ids, product, account_id):
+def build_chart(db, ledger_ids, product, account_id, compact=False):
     end = calc.today()
     groups = defaultdict(list)
     query = select(Trade, Account).join(Account).where(
@@ -58,7 +58,7 @@ def build_chart(db, ledger_ids, product, account_id):
         accounts[account.id] = info
         if account_id is None or account.id == account_id:
             selected[account] = trades
-        else:
+        elif not compact:
             result, _ = calc.replay(db, product, trades, end)
             info["closed"] = result["quantity"] == 0
 
@@ -69,14 +69,10 @@ def build_chart(db, ledger_ids, product, account_id):
     points = []
     chart = dict(product=meta, accounts=[accounts[i] for i in sorted(accounts)], points=points)
     if not selected:
-        return chart
+        return {"points": []} if compact else chart
 
     start = min(ts[0].date for ts in selected.values())
-    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     target = product_target(product)[:3]
-    prices = calc.daily_quotes(db, target, days, end)
-    rates = ({d: calc.fx(db, "CNY", d) for d in days} if product.currency == "CNY"
-             else calc.daily_quotes(db, ("FX", product.currency, "fx"), days, end))
     observed = set(db.scalars(select(Quote.business_date).distinct().where(
         Quote.market == target[0], Quote.code == target[1], Quote.kind == target[2],
         Quote.business_date.between(start, end))))
@@ -90,6 +86,13 @@ def build_chart(db, ledger_ids, product, account_id):
         for pair in db.execute(links):
             internal.update(pair)
 
+    if compact:
+        return price_preview(db, product, selected, internal, observed, target, end)
+
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    prices = calc.daily_quotes(db, target, days, end)
+    rates = ({d: calc.fx(db, "CNY", d) for d in days} if product.currency == "CNY"
+             else calc.daily_quotes(db, ("FX", product.currency, "fx"), days, end))
     totals = {d: dict(quantity=calc.ZERO, cost=calc.ZERO, adjusted=calc.ZERO,
                       total_pnl=calc.ZERO, total_pnl_cny=calc.ZERO) for d in days}
     events = defaultdict(list)
@@ -155,3 +158,34 @@ def build_chart(db, ledger_ids, product, account_id):
                            pnl=row["total_pnl"], quantity=row["quantity"], stale=stale,
                            events=sorted(events[day], key=lambda item: item["trade_id"])))
     return chart
+
+
+def price_preview(db, product, selected, internal, observed, target, end):
+    """Use the full chart's observation and event dates, without a daily P&L replay."""
+    dates = set(observed)
+    quantities = calc.ZERO
+    all_splits = Counter()
+    for trades in selected.values():
+        splits = []
+        rates = calc.historical_rates(db, product.currency, (t.date for t in trades))
+        result, _ = next(calc.calculate(db, product, trades, [end], True, rates, None, splits_out=splits))
+        quantities += result["quantity"]
+        all_splits |= Counter(splits)
+        dates.update(t.date for t in trades if t.id not in internal)
+    dates.add(min(ts[0].date for ts in selected.values()))
+    if quantities:
+        dates.add(end)
+    else:
+        exits = (t.date for ts in selected.values() for t in ts if t.kind in ("sell", "transfer_out"))
+        dates.add(max(exits, default=max(ts[-1].date for ts in selected.values())))
+    days = sorted(dates)[-90:]
+    prices = calc.daily_quotes(db, target, days, end)
+    splits = list(all_splits.elements())
+    points = []
+    for day in days:
+        quote = prices[day]
+        price = quote["value"]
+        if price is not None:
+            price = display(price / factor(splits, quote["business_date"]))
+        points.append({"price": price})
+    return {"points": points}

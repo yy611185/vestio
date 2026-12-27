@@ -138,7 +138,7 @@ internal fun buildChartSegments(values: List<BigDecimal?>): List<List<Int>> {
 @Composable
 internal fun ProductChartCard(
     api: LedgerApi, context: LedgerContext, position: Position, revision: Int,
-    ledgerNames: Map<Int, String>, onError: (Exception, (String) -> Unit) -> Unit
+    ledgerIds: List<Int>, ledgerNames: Map<Int, String>, onError: (Exception, (String) -> Unit) -> Unit
 ) {
     var accountId by remember { mutableStateOf<Int?>(null) }
     var period by remember { mutableStateOf(ChartPeriod.Holding) }
@@ -151,7 +151,7 @@ internal fun ProductChartCard(
         loading = true
         error = null
         try {
-            val next = ledgerIo { parseProductChart(api.productChart(context.ledgerId, position.product_id, selected)) }
+            val next = ledgerIo { parseProductChart(api.productChart(context.ledgerId, position.product_id, selected, ledgerIds)) }
             if (period !in availableChartPeriods(next)) period = ChartPeriod.Holding
             result = next
         } catch (e: CancellationException) {

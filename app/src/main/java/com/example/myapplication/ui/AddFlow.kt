@@ -28,8 +28,18 @@ internal fun AddRoute.title(): String = when (this) {
 }
 
 internal fun AddRoute.requiresRecord(): Boolean = when (this) {
-    is AddRoute.SetupForm -> action != Setup.Invite
+    is AddRoute.SetupForm -> action == Setup.Account || action == Setup.Product
     else -> true
+}
+
+internal fun AddRoute.allowedIn(context: LedgerContext): Boolean = when (this) {
+    is AddRoute.Trade -> context.permits(when {
+        request.trade != null -> LedgerAction.Correct
+        request.kind == TradeKind.money_update -> LedgerAction.UpdateBalance
+        else -> LedgerAction.Record
+    })
+    is AddRoute.BatchImport -> context.permits(LedgerAction.Import)
+    is AddRoute.SetupForm -> !requiresRecord() || context.permits(LedgerAction.Record)
 }
 
 internal fun AddRoute.navigateBack(importCommitted: Boolean = false): AddRoute? = null

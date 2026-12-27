@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNod
 import type { Account, Amount, AssetKind, Client, Portfolio, Position, Quote } from './api'
 import { assetLabels, Exact, money, numberText, sessionLabels, sign, sourceLabel } from './format'
 import { ActionLabel, MaskedValue, PillStrip, Segmented } from './motion-primitives'
-import { useResource } from './pages'
+import { useResource } from './resources'
 import { AssetTag, Pnl, priceDigits, Status, tags } from './portfolio'
 import { AssetTrend, PriceTrend, useCardPreview, type TrendDay, type TrendRange } from './trend'
 import { AppIcon } from './icons'
@@ -97,7 +97,7 @@ function CashPreview({ client, path, accounts }: { client: Client; path: string;
 export function Overview({ report, client, path, version, hidden, history, funds, open: openProduct, update, onboarding,
   accounts = [], restore, valuation, alertNote, fx, onAnalysis }: {
   report: Portfolio; client: Client; path: string; version: number; hidden: boolean
-  history: () => void; funds: () => void; open: (id: number) => void
+  history: () => void; funds: () => void; open: (id: number, account?: number) => void
   update?: (id: number, accountId?: number) => void; onboarding?: boolean
   accounts?: Account[]; restore?: MutableRefObject<OverviewSnapshot | null>
   valuation?: ReactNode; alertNote?: ReactNode; fx?: ReactNode; onAnalysis?: () => void
@@ -117,10 +117,10 @@ export function Overview({ report, client, path, version, hidden, history, funds
     window.scrollTo(0, saved.scroll)
     if (table.current) table.current.scrollLeft = saved.tableScroll
   }, [restore, saved])
-  const open = (id: number) => {
+  const open = (id: number, account?: number) => {
     if (restore) restore.current = { path, platform, category, compact, sort, range, expanded,
       scroll: window.scrollY, tableScroll: table.current?.scrollLeft ?? 0 }
-    openProduct(id)
+    openProduct(id, account)
   }
   const [retry, setRetry] = useState(0)
   const { totals, positions } = report
@@ -130,7 +130,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
   // A ledger may track cash before its first holding; only a truly empty one has no series to show.
   const empty = onboarding && !hasCash
   // Privacy mode must not load the series at all, matching the analysis page.
-  const analysis = useResource<{ days: TrendDay[] }>(client, hidden || empty ? null : path + '/analysis?benchmark=3', version + retry)
+  const analysis = useResource<{ days: TrendDay[] }>(client, hidden || empty ? null : path + '/analysis?benchmark=3&compact=true', version + retry)
   const days = analysis.data?.days
   const latest = days && days.length > 1 ? days[days.length - 1] : undefined
 
@@ -303,7 +303,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
               const date = (a.valuation.business_date ?? a.valuation.as_of)?.slice(5, 10)
               return <tr key={p.product_id + ':' + a.account_id}>
                 <td><div className="asset-cell"><i style={{ background: color(p.kind) }} aria-hidden="true" /><div>
-                  <button type="button" className="link asset-name" onClick={() => open(p.product_id)}>{p.name}</button>
+                  <button type="button" className="link asset-name" onClick={() => open(p.product_id, a.account_id)}>{p.name}</button>
                   <small>{p.kind === 'money' ? '货币基金' : p.code} · {a.platform} / {a.account_name}</small>
                 </div></div></td>
                 <td>{p.kind === 'money'
@@ -317,7 +317,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
                 <td className="num">{p.kind === 'money' ? <><Pnl value={a.money_income} hidden={hidden} /><small>累计收益</small></>
                   : <>{a.unrealized_cny == null ? '待估值' : <Pnl value={a.unrealized_cny} hidden={hidden} />}{rate && <small><Rate value={rate} /></small>}</>}</td>
                 <td className="num">{p.kind === 'money' && update ? updateButton(p, a.account_id)
-                  : <button type="button" className="link" onClick={() => open(p.product_id)}>核对</button>}</td>
+                  : <button type="button" className="link" onClick={() => open(p.product_id, a.account_id)}>核对</button>}</td>
               </tr>
             }))}
             {showCash && <tr className="cash-row">
@@ -340,7 +340,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
             // The API supports a whole product or one account. Never mix in other platforms.
             const preview = !hidden && !isMoney && price != null && (!activePlatform || accounts.length === 1)
               ? path + '/products/' + p.product_id + '/chart' + (activePlatform ? '?account_id=' + accounts[0].account_id : '') : null
-            return <article className="holding overview-card" key={p.product_id} onClick={() => open(p.product_id)}>
+            return <article className="holding overview-card" key={p.product_id} onClick={() => open(p.product_id, accounts.length === 1 ? accounts[0].account_id : undefined)}>
               <div className="holding-head">
                 <button type="button" className="link asset-name">
                   {isMoney ? <Coins size={16} /> : <AppIcon name={stock ? 'candlestick' : 'layers'} />}{p.name}

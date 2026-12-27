@@ -90,7 +90,10 @@ class DemoLedgerRepository(private val fixedToday: String? = null) : LedgerRepos
         evaluate(context, proposed)
         entries.removeAll { it.id == tradeId }
     }
-    override fun accounts(context: LedgerContext) = accountList.filter { it.ledger_id in ledgerIds(context) }
+    override fun accounts(context: LedgerContext, ledgerIds: List<Int>?): List<Account> {
+        val scope = this.ledgerIds(context)
+        return accountList.filter { it.ledger_id in scope && (context.ledgerId != null || ledgerIds == null || it.ledger_id in ledgerIds) }
+    }
 
     override fun addAccount(context: LedgerContext, name: String, platform: String): Account {
         val ledgerId = owner(context, LedgerAction.Record)
@@ -150,7 +153,9 @@ class DemoLedgerRepository(private val fixedToday: String? = null) : LedgerRepos
 
     override fun previewFx(currency: String, date: String) = businessFx(currency, date).value
 
-    override fun trades(context: LedgerContext) = evaluate(context, entries).flatMap { it.trades }
+    override fun trades(context: LedgerContext, ledgerIds: List<Int>?) = evaluate(context, entries)
+        .filter { context.ledgerId != null || ledgerIds == null || it.position.ledger_id in ledgerIds }
+        .flatMap { it.trades }
         .sortedWith(compareByDescending<Trade> { it.input.date }.thenByDescending { it.id })
 
     override fun requestValuation(context: LedgerContext): ValuationJob {

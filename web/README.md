@@ -41,8 +41,14 @@ Set-Location backend
 .venv/Scripts/python.exe -m scripts.web_filter_e2e
 .venv/Scripts/python.exe -m scripts.web_entry_e2e
 .venv/Scripts/python.exe -m scripts.web_hk_e2e
+.venv/Scripts/python.exe -m scripts.web_consistency_e2e
+.venv/Scripts/python.exe -m scripts.web_paging_e2e
 ```
 
 记账验收覆盖平台搜索、账户匹配、原币预览、未保存确认、资金和货基录入。总览验收覆盖持仓筛选、排序和长序列读图。收益分析验收覆盖独立导航、键盘读图、年化基准、分页、家庭只读和隐私模式。
+
+一致性验收覆盖跨会话首次买入、部分和全部清仓、删除最后一笔交易、丢失提交响应后重试、共享撤权和家庭视角切换。
+
+分页验收覆盖个人与家庭流水、总览轻量曲线、日期更正、游标失效、临时失败重试和切换后的迟到响应。财务页每页读取 16 笔，标的详情每页读取 5 笔。筛选条件或流水版本变化后从第一页重新读取。
 
 可通过 `VESTIO_BROWSER=msedge` 使用 Edge。生产部署须同时更新 API 和 Web 镜像，Nginx 仅为预检与入库路径预留 6 MB 请求空间，后端文件限额为 5 MB。

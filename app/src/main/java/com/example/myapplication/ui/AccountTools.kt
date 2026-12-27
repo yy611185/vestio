@@ -30,23 +30,23 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
             val book = requireNotNull(context.ledgerId)
             val source = selected
             val subject = if (source == null) "账本" else "账户"
+            val origin = source?.let { "${accountLabel(it.platform, it.name)} #${it.id}" } ?: "${context.name} #$book"
             val other = if (source == null) contexts.filter { it.ledgerId != book && it.role == "owner" }
-                .associate { requireNotNull(it.ledgerId) to it.name }
-            else accounts.filter { it.id != source.id && !it.archived }.associate { it.id to (it.platform + " · " + it.name) }
+                .associate { requireNotNull(it.ledgerId) to "${it.name} #${it.ledgerId}" }
+            else accounts.filter { it.id != source.id && !it.archived }.associate { it.id to "${accountLabel(it.platform, it.name)} #${it.id}" }
             var target by remember(source) { mutableStateOf<Int?>(null) }
             var name by remember(source, context) { mutableStateOf(source?.name ?: context.name) }
             var platform by remember(source) { mutableStateOf(source?.platform.orEmpty()) }
             DropdownField("管理对象", listOf(0) + accounts.map { it.id }, source?.id ?: 0, { id ->
                 accounts.find { it.id == id }?.let {
                     "${it.platform} · ${it.name} #$id" + if (it.archived) "（已归档）" else ""
-                } ?: "当前账本 · ${context.name}"
+                } ?: "当前账本 · ${context.name} #$book"
             }, { id -> selected = accounts.find { it.id == id } })
             if (source != null) InputField("平台", platform, { platform = it })
             InputField(subject + "名称", name, { name = it })
-            fun run(action: String) {
+            fun run(action: String, to: Int? = null) {
                 val nextName = name.trim()
                 val nextPlatform = platform.trim()
-                val to = if (action == "merge") target else null
                 operation.run({
                     if (source != null && action == "rename") api.updateAccount(book, source.id, nextName, nextPlatform)
                     else api.manage(book, source?.id, action, to, nextName.takeIf { action == "rename" })
@@ -65,8 +65,13 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
             PrimaryButton(enabled = ready, onClick = { run("rename") }) { Text("保存" + subject) }
             if (other.isNotEmpty()) {
                 DropdownField("合并至", other.keys.toList(), target, { other[it].orEmpty() }, { target = it })
-                LedgerTextButton(enabled = ready && target != null, onClick = {
-                    confirm = Triple("合并至「${other[target]}」后原$subject 将移除，持仓成本会重新计算。此操作无法撤销。", true) { run("merge") }
+                LedgerTextButton(enabled = ready && target?.let(other::containsKey) == true, onClick = {
+                    val destination = target ?: return@LedgerTextButton
+                    val impact = if (source == null) "将迁移 ${accounts.size} 个账户并撤销原账本的共享与邀请。"
+                        else "将合并两个账户的历史流水并重新计算持仓成本。"
+                    confirm = Triple("将「$origin」合并至「${other.getValue(destination)}」。$impact 原$subject 将移除，此操作无法撤销。", true) {
+                        run("merge", destination)
+                    }
                 }) { Text("合并" + subject, color = MaterialTheme.colorScheme.error) }
             }
             if (source?.archived == true) LedgerTextButton(enabled = ready, onClick = { run("restore") }) { Text("恢复账户") }
@@ -87,14 +92,14 @@ internal fun AccountTools(api: LedgerApi, context: LedgerContext, contexts: List
                 LedgerTextButton(enabled = ready, onClick = {
                     operation.run({ api.manage(requireNotNull(book.ledgerId), null, "restore") },
                         { refreshTick++; changed(); notify("账本已恢复") }, failure)
-                }) { Text("恢复账本 · ${book.name}") }
+                }) { Text("恢复账本 · ${book.name} #${book.ledgerId}") }
             }
         }
     }
     confirm?.let { (message, danger, action) ->
         AlertDialog(modifier = bentoDialogRim(), containerColor = bentoDialogSurface(), onDismissRequest = { confirm = null }, title = { Text("确认操作") }, text = { Text(message) },
             confirmButton = {
-                LedgerTextButton(onClick = { confirm = null; action() }) {
+                LedgerTextButton(enabled = ready, onClick = { confirm = null; action() }) {
                     Text("确认", color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer)
                 }
             },

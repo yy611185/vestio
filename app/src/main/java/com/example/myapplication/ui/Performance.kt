@@ -92,18 +92,18 @@ private fun subtractDays(date: String, days: Int): String {
 /** Keep loading outside the lazy item so scrolling back to the chart never re-fetches history. */
 @Composable
 internal fun rememberOverviewTrend(
-    repository: LedgerRepository, id: Int?, revision: Int,
+    repository: LedgerRepository, id: Int?, ledgerIds: List<Int>, revision: Int,
     onError: (Exception, (String) -> Unit) -> Unit
 ): @Composable () -> Unit {
     if (repository !is RemoteLedgerRepository) return {}
     val api = repository.api
-    var days by remember(api, id, revision) { mutableStateOf<JSONArray?>(null) }
-    var error by remember(api, id, revision) { mutableStateOf<String?>(null) }
+    var days by remember(api, id, ledgerIds, revision) { mutableStateOf<JSONArray?>(null) }
+    var error by remember(api, id, ledgerIds, revision) { mutableStateOf<String?>(null) }
     var range by rememberSaveable(id) { mutableStateOf(AnalysisRange.All) }
-    LaunchedEffect(api, id, revision) {
+    LaunchedEffect(api, id, ledgerIds, revision) {
         try {
             days = ledgerIo {
-                val history = api.analysis(id, 3).getJSONArray("days")
+                val history = api.analysis(id, 3, ledgerIds, compact = true).getJSONArray("days")
                 var valid = 0
                 for (i in 0 until history.length()) {
                     val day = history.getJSONObject(i)
@@ -142,7 +142,7 @@ private fun RangeSelector(range: AnalysisRange, onSelect: (AnalysisRange) -> Uni
 
 @Composable
 internal fun PerformancePage(
-    repository: LedgerRepository, id: Int?, revision: Int, hidden: Boolean,
+    repository: LedgerRepository, id: Int?, ledgerIds: List<Int>, revision: Int, hidden: Boolean,
     onPrivacy: () -> Unit, onError: (Exception, (String) -> Unit) -> Unit
 ) {
     Column(
@@ -164,14 +164,14 @@ internal fun PerformancePage(
                 SectionTitle("收益分析")
                 Meta("收益分析需要连接在线账本。请在设置 → 登录与安全中切换数据源。")
             }
-            else -> PerformanceContent(repository.api, id, revision, onError)
+            else -> PerformanceContent(repository.api, id, ledgerIds, revision, onError)
         }
     }
 }
 
 @Composable
 private fun PerformanceContent(
-    api: LedgerApi, id: Int?, revision: Int,
+    api: LedgerApi, id: Int?, ledgerIds: List<Int>, revision: Int,
     onError: (Exception, (String) -> Unit) -> Unit
 ) {
     var target by rememberSaveable { mutableIntStateOf(3) }
@@ -180,13 +180,13 @@ private fun PerformanceContent(
     var detailPeriod by rememberSaveable { mutableStateOf("months") }
     var detailPage by rememberSaveable { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
-    var report by remember(api, id, revision) { mutableStateOf<Pair<Int, JSONObject>?>(null) }
+    var report by remember(api, id, ledgerIds, revision) { mutableStateOf<Pair<Int, JSONObject>?>(null) }
     var error by remember(api, id, revision, target, retry) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(api, id, revision, target, retry) {
+    LaunchedEffect(api, id, ledgerIds, revision, target, retry) {
         try {
             val requested = target
-            report = requested to ledgerIo { api.analysis(id, requested) }
+            report = requested to ledgerIo { api.analysis(id, requested, ledgerIds) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

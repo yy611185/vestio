@@ -2,9 +2,37 @@
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session
 
-from .db import Account, SchemaVersion, Trade
+from .db import Account, Receipt, Reconciliation, SchemaVersion, Trade
 
-CURRENT = 2
+CURRENT = 3
+
+
+def add_reconciliation_identity(conn):
+    columns = {c["name"] for c in inspect(conn).get_columns("reconciliations")}
+    for name, kind in (("original_ledger_id", "INTEGER"), ("original_account_id", "INTEGER"),
+                       ("original_platform", "VARCHAR(120)"), ("original_account_name", "VARCHAR(120)")):
+        if name not in columns:
+            conn.execute(text(f"ALTER TABLE reconciliations ADD COLUMN {name} {kind}"))
+
+    # Only the immutable success receipt can establish the original IDs. It
+    # contains neither name nor platform, which may both have changed since.
+    originals = {}
+    for ledger, result in conn.execute(select(Receipt.ledger_id, Receipt.result)
+                                       .where(Receipt.key.like("check:%"))):
+        if not isinstance(result, dict) or type(result.get("account_id")) is not int:
+            continue
+        key = result.get("id"), result.get("recorded_at")
+        if type(key[0]) is int and isinstance(key[1], str):
+            identity = ledger, result["account_id"]
+            if originals.setdefault(key, identity) != identity:
+                originals[key] = None
+    table = Reconciliation.__table__
+    for row_id, recorded in conn.execute(select(table.c.id, table.c.recorded_at).where(
+            table.c.original_account_id.is_(None), table.c.original_ledger_id.is_(None))):
+        identity = originals.get((row_id, recorded.isoformat()))
+        if identity:
+            conn.execute(table.update().where(table.c.id == row_id).values(
+                original_ledger_id=identity[0], original_account_id=identity[1]))
 
 
 def check_version(conn):
@@ -33,6 +61,12 @@ def upgrade(conn):
             if "archived" not in {c["name"] for c in inspect(conn).get_columns(table)}:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"))
         conn.execute(SchemaVersion.__table__.insert().values(version=2))
+    if version < 3:
+        if "heartbeat_at" not in {c["name"] for c in inspect(conn).get_columns("valuation_jobs")}:
+            kind = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+            conn.execute(text(f"ALTER TABLE valuation_jobs ADD COLUMN heartbeat_at {kind}"))
+        add_reconciliation_identity(conn)
+        conn.execute(SchemaVersion.__table__.insert().values(version=3))
     # Existing collisions stay visible and editable. The API serializes account
     # writes on the owner ledger until the next init after manual cleanup.
     duplicates = select(Account.ledger_id).group_by(

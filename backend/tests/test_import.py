@@ -122,6 +122,26 @@ def test_historical_conflict_and_same_day(fx):
     assert result["rows"][0]["status"] == "error"
 
 
+def test_archive_during_workbook_parse_invalidates_import(fx, monkeypatch):
+    check(fx.call("POST", "/ledgers", json={"name": "备用"}), 201)
+    data = xlsx(stock("buy", 1, 2))
+    token = check(send(fx, data))["preview_id"]
+    original = api.import_source
+
+    def archive_while_parsing(*args):
+        result = original(*args)
+        check(fx.ledger_call("POST", "/manage", json={"action": "archive"}))
+        return result
+
+    monkeypatch.setattr(api, "import_source", archive_while_parsing)
+    check(send(fx, data), 404)
+    check(fx.ledger_call("POST", "/manage", json={"action": "restore"}))
+    check(fx.ledger_call("POST", "/import/commit", files={"file": ("a.xlsx", data)},
+                         data={"preview_id": token}), 404)
+    check(fx.ledger_call("POST", "/manage", json={"action": "restore"}))
+    assert not check(fx.ledger_call("GET", "/trades"))
+
+
 def test_rollback_after_rebuild(fx, monkeypatch):
     original = api.rebuild_positions
 

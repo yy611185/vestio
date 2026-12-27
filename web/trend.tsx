@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { Amount, Client, ProductChartResponse } from './api'
+import type { Amount, Client } from './api'
 import { Exact, money } from './format'
 import { PillStrip } from './motion-primitives'
 
@@ -121,8 +121,7 @@ export function AssetTrend({ days, loading, error, retry, range, setRange }: {
   </section>
 }
 
-// Product charts are full histories. Keep only the values needed by visible cards and
-// release queued work as soon as a card leaves the viewport, including during filtering.
+// Release queued work as soon as a card leaves the viewport, including during filtering.
 const waiting = new Set<() => void>()
 let active = 0
 function pump() {
@@ -187,10 +186,10 @@ export function useCardPreview<T, V>(client: Client, path: string, select: (data
   return { element, result }
 }
 
-const prices = (data: ProductChartResponse) => plot(data.points.slice(-90).map(p => p.price), 400, 44, 4)
+const prices = (data: { points: { price: Amount }[] }) => plot(data.points.slice(-90).map(p => p.price), 400, 44, 4)
 
 export function PriceTrend({ client, path }: { client: Client; path: string }) {
-  const { element, result } = useCardPreview(client, path, prices)
+  const { element, result } = useCardPreview(client, path + (path.includes('?') ? '&' : '?') + 'compact=true', prices)
   const gradient = useId()
   return <div ref={element} className="price-trend">
     {result && <svg viewBox="0 0 400 76" preserveAspectRatio="none" role="img" aria-label="近期价格走势">

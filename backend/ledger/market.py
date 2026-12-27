@@ -220,9 +220,11 @@ def collect(target):
 
 
 def latest(db, market, code, kind, day, *, live=False):
+    # The local business day takes precedence across providers. For example,
+    # midnight in Brussels precedes the previous day's 23:30 UTC reference.
     row = db.scalar(select(Quote).where(
         Quote.market == market, Quote.code == code, Quote.kind == kind, Quote.business_date <= day
-    ).order_by(Quote.as_of.desc(), Quote.fetched_at.desc(), Quote.id.desc()).limit(1))
+    ).order_by(Quote.business_date.desc(), Quote.as_of.desc(), Quote.fetched_at.desc(), Quote.id.desc()).limit(1))
     probe = db.get(Probe, (market, code, kind)) if live else None
     return quote_data(row, day, probe)
 

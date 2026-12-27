@@ -1,7 +1,8 @@
 import { CustomSelect, labelOptions } from './select'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ApiError, ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade, type TradeKind } from './api'
+import { useResource } from './resources'
+import { useRef, useState, type ReactNode } from 'react'
+import { ledgerPath, query, type Account, type Auth, type Client, type Grant, type Invite, type Ledger, type Portfolio, type Product, type Trade, type TradeKind } from './api'
 import { AccountSelect, field, Form, Input } from './forms'
 import { errorText, money, numberText, passwordChecks, sign, sourceLabel, tradeLabels } from './format'
 import { useTrades } from './use-trades'
@@ -9,26 +10,6 @@ import { AssetMonogram, AssetTag, Metrics, Pnl, priceDigits, Status } from './po
 import { AppIcon, BrandMark } from './icons'
 import { Banner, Collapsible, ConfirmDialog, EASE_EXIT, ExpandSection, IconSwap, Segmented, TRANSITION_ENTER, TRANSITION_EXIT, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
 import './finance.css'
-
-export function useResource<T>(client: Client, path: string | null, version = 0): { data?: T; error?: string; loading?: boolean } {
-  const [state, setState] = useState<{ path: string; version: number; data?: T; error?: string }>()
-  const current = state?.path === path ? state : undefined
-  const loading = path !== null && (!current || current.version !== version)
-  useEffect(() => {
-    if (path === null) return
-    const controller = new AbortController()
-    client.request<T>(path, 'GET', undefined, controller.signal).then(data => {
-      if (!controller.signal.aborted) setState({ path, version, data })
-    }).catch(error => {
-      if (!controller.signal.aborted) {
-        const lostAccess = error instanceof ApiError && (error.status === 403 || error.status === 404)
-        setState(prev => ({ path, version, data: !lostAccess && prev?.path === path ? prev.data : undefined, error: errorText(error) }))
-      }
-    })
-    return () => controller.abort()
-  }, [client, path, version])
-  return { data: current?.data, error: current?.error, loading }
-}
 
 export function Authentication({ client, onAuth, notice }: { client: Client; onAuth: (auth: Auth) => void; notice: string }) {
   const [register, setRegister] = useState(false)
@@ -134,7 +115,7 @@ function TradeNote({ note, longNote }: { note: string; longNote: boolean }) {
 
 function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit, remove, slip }: {
   trade: Trade; account?: Account; product?: Product; owner: boolean; hidden: boolean; slip: boolean
-  open: (id: number) => void; edit: (trade: Trade) => void; remove: (trade: Trade) => void
+  open: (id: number, account?: number) => void; edit: (trade: Trade) => void; remove: (trade: Trade) => void
 }) {
   const note = t.note?.trim() ?? ''
   const longNote = note.length > 36
@@ -177,7 +158,7 @@ function TradeCard({ trade: t, account: a, product: p, owner, hidden, open, edit
           <div style={{ minWidth: 0 }}>
             <div className="trade-title">
               <span className={tradeTone(t.kind)}>{tradeLabels[t.kind]}</span>
-              <button type="button" className="link asset-name" onClick={() => open(t.product_id)}>{p?.name ?? ('标的 #' + t.product_id)}</button>
+              <button type="button" className="link asset-name" onClick={() => open(t.product_id, t.account_id)}>{p?.name ?? ('标的 #' + t.product_id)}</button>
             </div>
             <small className="security-meta">
               {p && <AssetTag kind={p.kind} />}
@@ -258,11 +239,16 @@ const quickKinds = [
 ]
 const otherKinds = labelOptions(tradeLabels).filter(o => !quickKinds.some(q => q.value === o.value))
 
-export function Trades({ report, open, initialClosed = false, client, ledgers, accounts, products, owner, hidden, version, edit, remove, onRecord, onImport, onRefresh }: {
-  report?: Portfolio; open: (id: number) => void; initialClosed?: boolean
-  client: Client; ledgers: Ledger[]; accounts: Account[]; products: Product[]; owner: boolean; hidden: boolean; version: number
+export function Trades({ report, open, initialClosed = false, client, path, accounts: rows, ledgerNames, products, owner, hidden, version, edit, remove, onRecord, onImport, onRefresh, onTransfers }: {
+  ledgerNames?: Record<number, string>
+  onTransfers: () => void
+  report?: Portfolio; open: (id: number, account?: number) => void; initialClosed?: boolean
+  client: Client; path: string; accounts: Account[]; products: Product[]; owner: boolean; hidden: boolean; version: number
   edit: (trade: Trade) => void; remove: (trade: Trade) => void; onRecord?: () => void; onImport?: () => void; onRefresh?: () => void
 }) {
+  const accounts = ledgerNames ? rows.map(a => ({
+    ...a, name: a.name + ' #' + a.id + ' · ' + (ledgerNames[a.ledger_id] ?? '账本 #' + a.ledger_id),
+  })) : rows
   const [account, setAccount] = useState('')
   const [kind, setKind] = useState('')
   const [start, setStart] = useState('')
@@ -287,13 +273,9 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
   const expanded = !mobile || filtersOpen
   const resetFilters = () => { setAccount(''); setProduct(''); setKind(''); setStart(''); setEnd('') }
   const filters = query({ account_id: account, product_id: product, kind, start, end })
-  const paths = ledgers.filter(l => !account || accounts.some(a => a.ledger_id === l.id && String(a.id) === account)).map(l => ledgerPath(l.id) + '/trades' + filters)
-  const current = useTrades(client, paths, version)
-  // Bound DOM work even when an account has years of history.
-  const batchSize = 16
-  const [windowState, setWindowState] = useState({ filters, count: batchSize })
-  const count = filters === windowState.filters ? windowState.count : batchSize
-  const visible = current?.rows?.slice(0, count) ?? []
+  const current = useTrades(client, showClosed ? null : path + '/trades' + filters, version)
+  const visible = current.rows ?? []
+  const countLabel = current.count == null ? '已显示 ' + visible.length : '共 ' + current.count
   const renderCard = (trade: Trade) => <TradeCard key={trade.id} trade={trade}
     account={accounts.find(item => item.id === trade.account_id)}
     product={products.find(item => item.id === trade.product_id)}
@@ -352,7 +334,8 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
               <AssetMonogram kind={p.kind} size="sm" />
               <div>
                 <h3>{p.name} · {p.code}</h3>
-                <small className="security-meta">{p.accounts.map(a => a.platform + ' / ' + a.account_name).join('、')}</small>
+                <small className="security-meta">{p.accounts.map(a => a.platform + ' / ' +
+                  (accounts.find(item => item.id === a.account_id)?.name ?? a.account_name)).join('、')}</small>
               </div>
             </div>
             <span className="badge">已清仓</span>
@@ -362,7 +345,10 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
             ['累计净分红', money(p.dividends_cny, hidden)],
             ['总盈亏', <Pnl value={p.total_pnl_cny} hidden={hidden} />],
           ]} />
-          <small>{p.trade_count} 笔 · 最后交易 {p.last_trade_date}</small>
+          <small>{p.trade_count} 笔交易{p.last_trade_date && ' · 最后交易 ' + p.last_trade_date}</small>
+          {!!p.transfer_count && <button className="link" onClick={onTransfers}>
+            转仓 {p.transfer_count} 笔 · 最近 {p.last_transfer_date} · 查看资金流水
+          </button>}
           <div className="actions"><button onClick={() => {
             setProduct(String(p.product_id))
             setAccount('')
@@ -397,10 +383,10 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
         <DateFilters start={start} end={end} onStart={setStart} onEnd={setEnd} />
       </div>
     </section>
-    {current?.rows && current.rows.length > 0 && <div className="split history-count"><small role="status" className="muted">{hasFilter ? `筛选结果共 ${current.rows.length} 笔` : `共 ${current.rows.length} 笔交易 · 最新在前`}</small>
+    {current?.rows && current.rows.length > 0 && <div className="split history-count"><small role="status" className="muted">{hasFilter ? `筛选结果${countLabel} 笔` : `${countLabel} 笔交易 · 最新在前`}</small>
       {mobile && hasFilter && <button type="button" className="link" onClick={resetFilters}>重置筛选</button>}
     </div>}
-    {current?.error ? <Banner tone="error" role="alert">{current.error}</Banner> : !current?.rows ? <p role="status">正在加载流水…</p> :
+    {current.error && !current.rows ? <Banner tone="error" role="alert">{current.error} <button onClick={current.loadMore}>重试</button></Banner> : !current.rows ? <p role="status">正在加载流水…</p> :
       !current.rows.length ? <div className="panel empty">
         <p>{hasFilter ? '没有符合筛选条件的交易' : '还没有交易记录'}</p>
         <div className="actions">
@@ -410,7 +396,7 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
           </>}
         </div>
       </div> : activeLayout === 'months' ?
-      <MonthlyTrades key={filters} rows={visible} nextMonth={current.rows[count]?.date.slice(0, 7)}
+      <MonthlyTrades key={filters} rows={visible} nextMonth={current.cursor ? visible.at(-1)?.date.slice(0, 7) : undefined}
         accounts={accounts} products={products} hidden={hidden} renderCard={renderCard} />
       : activeLayout === 'table' ?
       <motion.div
@@ -448,11 +434,12 @@ export function Trades({ report, open, initialClosed = false, client, ledgers, a
       >
         {visible.map(renderCard)}
       </motion.div>}
-    {current?.rows && count < current.rows.length && (
-      <button type="button" className="link" onClick={() => setWindowState({ filters, count: count + batchSize })}>
-        查看更多交易（已显示 {count} / {current.rows.length}）
+    {current.cursor && <>
+      {current.error && <Banner tone="error" role="alert">{current.error}</Banner>}
+      <button type="button" className="link" disabled={current.loading} onClick={current.loadMore}>
+        {current.loading ? '加载中…' : current.error ? '重试加载' : '查看更多交易'}（已显示 {visible.length}{current.count != null && ' / ' + current.count}）
       </button>
-    )}
+    </>}
     </>}
   </div>
 }
