@@ -35,7 +35,7 @@ function Copy({ value, label }: { value: string; label: string }) {
       setStatus('已复制')
     } catch { setStatus('请手动复制') }
   }
-  return <button type="button" onClick={copy} onBlur={() => setStatus('')} aria-live="polite">
+  return <button className="icon-btn" type="button" onClick={copy} onBlur={() => setStatus('')} aria-live="polite">
     <AppIcon name={status === '已复制' ? 'check' : 'copy'} tier="xs" /> {status || label}
   </button>
 }
@@ -104,7 +104,7 @@ export function McpSettings({ client, ledgers, names }: Props) {
   return <section className="mcp-settings">
     <div className="split">
       <div><h3>只读令牌</h3><small>为每个客户端单独创建令牌，按需开放账本和数据。</small></div>
-      {!creating && !secret && <button className="primary" disabled={busy || !ledgers.length} onClick={() => {
+      {!creating && !secret && <button className="primary icon-btn" disabled={busy || !ledgers.length} onClick={() => {
         setError(''); setScopes(['portfolio:read']); setCreating(true)
       }}><AppIcon name="plus" tier="sm" /> 创建令牌</button>}
     </div>
@@ -140,7 +140,7 @@ export function McpSettings({ client, ledgers, names }: Props) {
     </div>}
     <a href="/mcp-guide.html" target="_blank" rel="noopener">查看 Hermes 和 Muse 接入教程 ↗</a>
     <ConnectionGuide />
-    <div className="split"><h3>授权列表</h3><button className="link" disabled={busy || grants.loading || logs.loading}
+    <div className="split"><h3>授权列表</h3><button className="link icon-btn" disabled={busy || grants.loading || logs.loading}
       onClick={refresh}><AppIcon name="refresh" tier="xs" /> 刷新列表和记录</button></div>
     {grants.error && <small role="alert">{grants.error}</small>}
     {grants.data?.length === 0 && <small>尚未创建令牌</small>}
