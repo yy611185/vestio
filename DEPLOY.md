@@ -163,11 +163,11 @@ apksigner verify --verbose --print-certs app\build\outputs\apk\release\app-relea
 
 ## MCP 与自定义连接器
 
-此版本需要数据库版本 4。按上文流程备份并运行新版 init，新增令牌和访问记录表。生产部署需要同一版本的 backend、mcp、web、backup 和 caddy 镜像。升级后不能直接回滚到只支持旧数据库版本的服务。
+此版本需要数据库版本 5。按上文流程备份并运行新版 init，版本 4 新增令牌和访问记录表，版本 5 新增交易草稿表。生产部署需要同一版本的 backend、mcp、web、backup 和 caddy 镜像。升级后不能直接回滚到只支持旧数据库版本的服务。
 
 Compose 将 mcp 限制在 application 网络中，无需映射宿主机端口或配置数据库密码。Web 的 Nginx 将精确路径 /mcp 代理到 mcp:8001。上游反代须保留 Authorization、Accept 和 MCP 协议头。默认拒绝带 Origin 的 MCP 请求。若可信客户端发送 Origin，可为 mcp 服务设置 VESTIO_MCP_ALLOWED_ORIGINS，按逗号列出完整来源。
 
-验收时先检查 `docker compose ps mcp` 显示 healthy，再检查以下两个地址。第一条不带令牌，应返回 401。第二条应返回含 10 个查询操作的 OpenAPI JSON。
+验收时先检查 `docker compose ps mcp` 显示 healthy，再检查以下两个地址。第一条不带令牌，应返回 401。第二条应返回含 13 个查询操作和 1 个草稿操作的 OpenAPI JSON。
 
 ```sh
 curl -i "https://${DOMAIN}/mcp"

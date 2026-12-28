@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Vestio read-only connector",
-    "version": "1.1.0"
+    "title": "Vestio connector",
+    "version": "1.2.0"
   },
   "servers": [
     {
@@ -23,6 +23,60 @@
     }
   },
   "paths": {
+    "/api/v1/mcp/query/get_advanced_analysis": {
+      "post": {
+        "operationId": "vestio_get_advanced_analysis",
+        "description": "查询进阶投资分析。benchmark 为年化百分比，默认 3%。省略账本编号时查询授权家庭范围。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Ledger Id"
+                  },
+                  "benchmark": {
+                    "default": 3,
+                    "maximum": 100,
+                    "minimum": 0,
+                    "title": "Benchmark",
+                    "type": "integer"
+                  }
+                },
+                "title": "get_advanced_analysisArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
     "/api/v1/mcp/query/get_analysis": {
       "post": {
         "operationId": "vestio_get_analysis",
@@ -139,6 +193,60 @@
               "schema": {
                 "properties": {},
                 "title": "get_family_portfolioArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/get_investment_report": {
+      "post": {
+        "operationId": "vestio_get_investment_report",
+        "description": "获取投资报告。benchmark 为年化百分比，默认 3%。省略账本编号时查询授权家庭范围。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Ledger Id"
+                  },
+                  "benchmark": {
+                    "default": 3,
+                    "maximum": 100,
+                    "minimum": 0,
+                    "title": "Benchmark",
+                    "type": "integer"
+                  }
+                },
+                "title": "get_investment_reportArguments",
                 "type": "object"
               }
             }
@@ -415,6 +523,55 @@
         }
       }
     },
+    "/api/v1/mcp/query/list_products": {
+      "post": {
+        "operationId": "vestio_list_products",
+        "description": "记账前按名称或代码搜索全部已登记标的，包括尚未交易的标的。需 trades:write。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "query": {
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "title": "Query",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 20,
+                    "maximum": 100,
+                    "minimum": 1,
+                    "title": "Limit",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "title": "list_productsArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
     "/api/v1/mcp/query/list_trades": {
       "post": {
         "operationId": "vestio_list_trades",
@@ -522,6 +679,204 @@
                   "ledger_id"
                 ],
                 "title": "list_tradesArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/preview_trade": {
+      "post": {
+        "operationId": "vestio_preview_trade",
+        "description": "仅创建待本人在 Web 确认的交易草稿，15 分钟有效，不直接入账。需 trades:write。\n每笔新交易使用独立 UUID，超时或重试必须复用原 request_id 和交易内容。日期 YYYY-MM-DD，数值用十进制字符串。\nbuy/sell 填 quantity 和 price，opening 填 quantity 及 price 或 amount，dividend 填 amount，\nreinvest 填 amount 和 quantity，split 填 ratio，money_update 填 balance、income 和 income_mode。\n",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "title": "Ledger Id",
+                    "type": "integer"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "title": "Request Id",
+                    "type": "string"
+                  },
+                  "trade": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "account_id": {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "title": "Account Id",
+                        "type": "integer"
+                      },
+                      "product_id": {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "title": "Product Id",
+                        "type": "integer"
+                      },
+                      "date": {
+                        "format": "date",
+                        "title": "Date",
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": [
+                          "opening",
+                          "buy",
+                          "sell",
+                          "dividend",
+                          "reinvest",
+                          "split",
+                          "money_update"
+                        ],
+                        "title": "Kind",
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "anyOf": [
+                          {
+                            "pattern": "^-?[0-9]{1,30}(?:\\.[0-9]{1,24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Quantity"
+                      },
+                      "price": {
+                        "anyOf": [
+                          {
+                            "pattern": "^-?[0-9]{1,30}(?:\\.[0-9]{1,24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Price"
+                      },
+                      "amount": {
+                        "anyOf": [
+                          {
+                            "pattern": "^-?[0-9]{1,30}(?:\\.[0-9]{1,24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Amount"
+                      },
+                      "fee": {
+                        "default": "0",
+                        "pattern": "^-?[0-9]{1,30}(?:\\.[0-9]{1,24})?$",
+                        "title": "Fee",
+                        "type": "string"
+                      },
+                      "ratio": {
+                        "anyOf": [
+                          {
+                            "pattern": "^-?[0-9]{1,30}(?:\\.[0-9]{1,24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Ratio"
+                      },
+                      "balance": {
+                        "anyOf": [
+                          {
+                            "pattern": "^-?[0-9]{1,30}(?:\\.[0-9]{1,24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Balance"
+                      },
+                      "income": {
+                        "anyOf": [
+                          {
+                            "pattern": "^-?[0-9]{1,30}(?:\\.[0-9]{1,24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Income"
+                      },
+                      "income_mode": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "incremental",
+                              "cumulative"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Income Mode"
+                      },
+                      "note": {
+                        "default": "",
+                        "maxLength": 500,
+                        "title": "Note",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "account_id",
+                      "product_id",
+                      "date",
+                      "kind"
+                    ],
+                    "title": "Trade",
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "ledger_id",
+                  "request_id",
+                  "trade"
+                ],
+                "title": "preview_tradeArguments",
                 "type": "object"
               }
             }

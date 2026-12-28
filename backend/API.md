@@ -193,13 +193,13 @@
 - `latest` 和倒序的 `history` 使用同一记录格式，历史包含当前版本。字段包括 `version`（如 v1.0.1）、`version_code`（整数）、`released_at`（UTC ISO 8601）、`notes`（多行纯文本）、`min_supported_version`、`min_supported_version_code`（未指定均为 null）、`force_update`、`apk_available`、`apk_filename`、`apk_size`（字节）和 `apk_sha256`（十六进制）。无签名包时最后三项为 null。清理旧包后保留原元数据，客户端以 `apk_available` 判断能否下载。
 - `GET /api/v1/app/releases/{version}/apk` 接受 `latest` 或 `v主.次.补丁`。版本无效、包被清理或文件不安全返回 404。成功返回 `application/vnd.android.package-archive`，带 Content-Disposition、Content-Length、X-Content-SHA256 和 Cache-Control: no-store。客户端应按清单中的具体版本下载并逐块校验摘要。
 
-## MCP 只读网关
+## MCP 查询与交易草稿
 
 下列管理接口使用普通登录会话，只能管理本人签发的令牌。数据库版本 4 通过现有 `init` 新增 `mcp_tokens` 和 `mcp_logs` 两张表。
 
 | 方法及路径 | 说明 |
 | --- | --- |
-| POST `/mcp/tokens` | 提交 `name`（1–80 字符）、`ledger_ids`（1–1000 个当前可读账本）、`scopes`（下表中的权限，至少一项，家庭汇总须搭配持仓或分析权限）、`expires_days`（整数 1–365）。201 返回 `{token, grant}`，明文仅在创建时返回，服务端存储摘要 |
+| POST `/mcp/tokens` | 提交 `name`（1–80 字符）、`ledger_ids`（1–1000 个当前可读账本）、`scopes`（下表中的权限，至少一项，家庭汇总须搭配持仓或分析权限，trades:write 须搭配 portfolio:read、trades:read 且只能选本人账本）、`expires_days`（整数 1–365）。201 返回 `{token, grant}`，明文仅在创建时返回，服务端存储摘要 |
 | GET `/mcp/tokens` | 返回授权数组，每项含 `id, name, ledger_ids, scopes, created_at, expires_at, last_used_at, revoked_at`。后两项未发生时为 null，账本列表显示签发时的选择 |
 | DELETE `/mcp/tokens/{id}` | 撤销并返回 204，重复撤销仍返回 204。未知或他人的令牌返回 404 |
 | GET `/mcp/logs` | 按记录编号倒序返回最近 100 次通过认证并进入工具分派的调用。字段为 `id, token_id, name, tool, created_at, status`，其中 status 为 HTTP 状态码。未知工具记为 unknown，不记录参数、结果或凭据 |
@@ -220,3 +220,27 @@
 | `get_snapshot` | ledger_id, date | `portfolio:read`，指定日期的账户标的快照 |
 | `get_exchange_rate` | currency, day | `portfolio:read`，CNY、USD 或 HKD 对人民币的业务日汇率 |
 | `search_products` | query, limit? | `portfolio:read`，按名称或代码查找交集账本内已交易标的，默认 20 项 |
+| `list_products` | query, limit? | `trades:write`，搜索全局已登记标的，默认 20 项，供尚无流水的标的记账 |
+| `preview_trade` | ledger_id, request_id, trade | `trades:write`，仅本人账本，新增待确认草稿 |
+| `get_advanced_analysis` | ledger_id?, benchmark? | `portfolio:read` 和 `analysis:read`，全期分析，省略账本另需 `family:read` |
+| `get_investment_report` | ledger_id?, benchmark? | 权限与高级分析相同，另附中文 `report` 文本 |
+
+### 交易草稿与本人确认
+
+数据库版本 5 新增 `mcp_drafts`。已签发的令牌不会自动增加权限。草稿使用新增交易的 `TradeInput`，金额、价格、份额等使用十进制字符串。每笔交易生成一个 UUID 作为 `request_id`。以下请求体用于 POST `/mcp/query/preview_trade`。
+
+```json
+{"ledger_id":1,"request_id":"f4a1275f-434e-4181-926d-16262c483ed5","trade":{"account_id":1,"product_id":2,"date":"2026-12-01","kind":"buy","quantity":"10","price":"180","fee":"1"}}
+```
+
+预览执行历史重算并回滚模拟写入。响应包括草稿编号、来源、交易原文、标的与账户、原币发生额 `cash`（分红再投为净再投金额，货基为录入收益，拆股为空）、折算发生额 `cash_cny`、交易日末份额 `quantity_after`、到期时间、状态和入账后的 `trade_id`。超时后使用同一令牌和原请求重试，返回同一草稿的当前状态。请求编号被复用到其他内容时返回 409。有效期为 15 分钟或令牌剩余有效期中较短者。
+
+以下接口只接受普通登录会话，MCP 令牌无法执行。两个操作的请求体均为 `{}`，不可修改已预览的交易。重复同一决定返回原结果。
+
+- GET `/mcp/drafts` 列出本人仍可见且未过期的待处理草稿。
+- POST `/mcp/drafts/{id}/confirm` 复核所有者、令牌、有效期及账本版本，复用原交易防重编号入账，返回 `confirmed`。账本变化或草稿过期返回 409，先核对流水再生成新草稿。
+- POST `/mcp/drafts/{id}/reject` 拒绝草稿，返回 `rejected`。相反决定冲突返回 409。
+
+### 高级分析与报告
+
+`benchmark` 是年化百分数整数，范围 0–100，默认 3。时间范围为首笔记录至今。返回 `currency_exposure`（计价币种，含现金）、`allocation`（资产类别）、`concentration`（最大类别和权重）、`pnl_contribution`（含清仓和现金净收入）、`twr`、`xirr`、`drawdown`、`benchmark`（同期基准收益）、`excess` 及 `stale`。权重和收益率按小数比例传输。净资产缺失或非正时权重为空，缺少估值或汇率时相关派生值保持 null。

@@ -111,7 +111,7 @@ def test_account_invites_and_audit(fx):
     assert fx.ledger_call("GET", "/export/xlsx").status_code == 200
     actions = {e["action"] for e in check(fx.ledger_call("GET", "/events"))}
     assert {"account.edit", "invite.cancel", "export.csv", "export.xlsx"} <= actions
-    assert check(fx.call("GET", "/status"))["schema_version"] == 4
+    assert check(fx.call("GET", "/status"))["schema_version"] == 5
 
 
 def test_history_batched(fx):

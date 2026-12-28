@@ -6,6 +6,10 @@
 }
 .mcp-settings fieldset { background: var(--subtle); }
 .mcp-settings article { gap: 5px; font-size: 13px; }
+.mcp-preview { display: grid; gap: 6px; overflow-wrap: anywhere; line-height: 1.55; }
+.mcp-preview > div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.mcp-preview + .actions { margin-top: 6px; }
+.confirm-body:has(.mcp-preview) { max-height: 55dvh; overflow: auto; }
 .mcp-settings .badge[data-active="true"] { color: var(--green); background: var(--green-bg); }
 .mcp-settings [role="alert"] { color: var(--red); }
 .mcp-settings pre, .mcp-secret { background: var(--info-bg); color: var(--info); }

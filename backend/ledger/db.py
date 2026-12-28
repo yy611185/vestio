@@ -76,6 +76,23 @@ class McpToken(Base):
     revoked_at = mapped_column(UTCDateTime())
 
 
+class McpDraft(Base):
+    __tablename__ = "mcp_drafts"
+    __table_args__ = (UniqueConstraint("user_id", "request_id"),)
+    id = mapped_column(Integer, primary_key=True)
+    user_id = mapped_column(ForeignKey("users.id"), nullable=False)
+    token_id = mapped_column(ForeignKey("mcp_tokens.id"), nullable=False)
+    ledger_id = mapped_column(ForeignKey("ledgers.id"), nullable=False)
+    request_id = mapped_column(String(36), nullable=False)
+    revision = mapped_column(Integer, nullable=False)
+    preview = mapped_column(JSON, nullable=False)
+    status = mapped_column(String(12), nullable=False, default="pending")
+    created_at = mapped_column(UTCDateTime(), default=now, nullable=False)
+    expires_at = mapped_column(UTCDateTime(), nullable=False)
+    # Keep the original receipt ID even if the owner subsequently deletes the trade.
+    trade_id = mapped_column(Integer)
+
+
 class McpLog(Base):
     __tablename__ = "mcp_logs"
     id = mapped_column(Integer, primary_key=True)

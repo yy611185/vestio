@@ -71,8 +71,28 @@ async def test_auth(client):
     response = await client.post("/mcp", headers=headers,
                                  json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tools = response.json()["result"]["tools"]
-    assert len(tools) == 10
-    assert all(t["name"].startswith("vestio_") and t["annotations"]["readOnlyHint"] for t in tools)
+    assert len(tools) == 14
+    assert [t["name"] for t in tools if not t["annotations"]["readOnlyHint"]] == ["vestio_preview_trade"]
+    assert all(t["annotations"]["idempotentHint"] for t in tools)
+
+
+@pytest.mark.anyio
+async def test_preview_and_reports(client):
+    async def call(name, **args):
+        response = await client.post("/mcp", headers={"Authorization": "Bearer Alice"}, json=rpc(name, **args))
+        return response.json()["result"]
+
+    trade = dict(account_id=1, product_id=2, date="2026-01-01", kind="buy",
+                 quantity="12.000000000000000001", price="0.12345")
+    params = dict(ledger_id=1, request_id="bc041115-dcee-4410-b2c5-303c88031512", trade=trade)
+    assert (await call("preview_trade", **params))["structuredContent"]["args"] == params
+    for patch in ({"price": 1.23}, {"quantity": "1e3"}, {"kind": "unknown"}, {"confirm": True}):
+        assert (await call("preview_trade", **{**params, "trade": trade | patch}))["isError"]
+    assert (await call("preview_trade", **{**params, "request_id": "bad"}))["isError"]
+    for name in ("get_advanced_analysis", "get_investment_report"):
+        assert (await call(name))["structuredContent"]["args"] == {"benchmark": 3}
+        assert (await call(name, benchmark=101))["isError"]
+    assert (await call("list_products", query="ABC"))["structuredContent"]["args"] == {"query": "ABC", "limit": 20}
 
 
 @pytest.mark.anyio

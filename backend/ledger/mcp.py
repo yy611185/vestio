@@ -1,4 +1,4 @@
-"""Read-only MCP gateway. Session credentials are only valid for management."""
+"""MCP gateway. Only a login session can approve a proposed trade."""
 import secrets
 from datetime import date as Day, timedelta
 from typing import Annotated, Literal
@@ -16,7 +16,7 @@ mcp_router = APIRouter(prefix="/api/v1/mcp")
 Id = Annotated[StrictInt, Field(gt=0, le=2147483647)]
 Limit = Annotated[StrictInt, Field(ge=1, le=100)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80, pattern=r"^[^\x00-\x1f]+$")]
-Scope = Literal["portfolio:read", "analysis:read", "trades:read", "family:read"]
+Scope = Literal["portfolio:read", "analysis:read", "trades:read", "family:read", "trades:write"]
 
 
 def parse_day(value):
@@ -35,7 +35,7 @@ class Args(BaseModel):
 class CreateToken(Args):
     name: Label
     ledger_ids: list[Id] = Field(min_length=1, max_length=1000)
-    scopes: list[Scope] = Field(min_length=1, max_length=4)
+    scopes: list[Scope] = Field(min_length=1, max_length=5)
     expires_days: StrictInt = Field(ge=1, le=365)
 
 
@@ -59,8 +59,14 @@ def create_token(data: CreateToken, uid=UID, db=DB, session=Depends(bearer)):
         # Serialize issuance with password changes and recheck the session after the lock.
         db.scalar(select(User.id).where(User.id == uid).with_for_update())
         authenticate(session, db)
-        if not set(data.ledger_ids) <= {row.id for row in accessible(db, uid)}:
+        owners = {ledger.id: ledger.owner_id for ledger in accessible(db, uid)}
+        if not set(data.ledger_ids) <= owners.keys():
             fail(403, "无权授权该账本")
+        if "trades:write" in data.scopes:
+            if not {"trades:read", "portfolio:read"} <= set(data.scopes):
+                fail(422, "辅助记账需同时授权持仓和交易流水")
+            if any(owners[key] != uid for key in data.ledger_ids):
+                fail(403, "辅助记账只能选择本人账本")
         token = "vestio_mcp_" + secrets.token_urlsafe(32)
         row = McpToken(user_id=uid, name=data.name, digest=digest(token),
                        ledger_ids=sorted(set(data.ledger_ids)), scopes=sorted(set(data.scopes)),
@@ -130,7 +136,10 @@ class SearchArgs(Args):
     limit: Limit = 20
 
 
+REPORTS = {"get_advanced_analysis", "get_investment_report"}
 TOOLS = {
+    **{name: (AnalysisArgs, "analysis:read") for name in REPORTS},
+    "list_products": (SearchArgs, "trades:write"),
     "list_ledgers": (Args, None),
     "list_accounts": (LedgerArgs, None),
     "get_portfolio": (PortfolioArgs, "portfolio:read"),
@@ -179,10 +188,16 @@ def dispatch(db, row, ledgers, tool, params):
         fail(403, "无权访问账本")
     if ledger_id is not None:
         ids = [ledger_id]
-    elif tool in {"get_analysis", "get_family_portfolio"} and "family:read" not in row.scopes:
+    elif tool in REPORTS | {"get_analysis", "get_family_portfolio"} and "family:read" not in row.scopes:
         fail(403, "缺少家庭总览权限")
     if getattr(args, "account_id", None) is not None:
         account_in(db, ledger_id, args.account_id)
+    if tool in REPORTS:
+        if "portfolio:read" not in row.scopes:
+            fail(403, "报告需要持仓与分析权限")
+        from .mcp_reports import advanced_analysis, build_report
+        handler = build_report if tool == "get_investment_report" else advanced_analysis
+        return handler(db, ids, args.benchmark)
     if tool == "list_accounts":
         return [model_data(x) for x in db.scalars(select(Account).where(
             Account.ledger_id == ledger_id).order_by(Account.id))]
@@ -203,8 +218,11 @@ def dispatch(db, row, ledgers, tool, params):
             fail(422, "请检查业务日期")
         return fx(db, args.currency, args.day, live=args.day == today())
     products = select(Trade.product_id).join(Account).where(Account.ledger_id.in_(ids))
-    if tool == "search_products":
-        return [model_data(x) for x in db.scalars(select(Product).where(Product.id.in_(products), or_(
+    if tool in {"search_products", "list_products"}:
+        catalog = select(Product)
+        if tool == "search_products":
+            catalog = catalog.where(Product.id.in_(products))
+        return [model_data(x) for x in db.scalars(catalog.where(or_(
             Product.code.icontains(args.query, autoescape=True), Product.name.icontains(args.query, autoescape=True)
         )).order_by(Product.id).limit(args.limit))]
     if tool == "get_product_performance":
@@ -219,6 +237,25 @@ def dispatch(db, row, ledgers, tool, params):
 
 @mcp_router.post("/query/{tool}")
 def query(tool: str, params: dict = Body(...), token=Depends(bearer), db=DB):
+    if tool == "preview_trade":
+        from .mcp_drafts import preview
+        with write(db):
+            row, ledgers = authorized(db, token)
+            try:
+                with db.begin_nested():
+                    if "trades:write" not in row.scopes:
+                        fail(403, "未授权辅助记账")
+                    result = wire(preview(db, row, ledgers, params))
+            except HTTPException as error:
+                failure = error
+            else:
+                failure = None
+            row.last_used_at = now()
+            db.add(McpLog(token_id=row.id, tool=tool, status=failure.status_code if failure else 200))
+        if failure:
+            raise failure
+        return result
+
     read_snapshot(db)
     row, ledgers = authorized(db, token)
     token_id = row.id

@@ -394,20 +394,25 @@ def create_trade(ledger_id: int, data: TradeInput, request_id: UUID | None = Non
         ledger_access(db, ledger_id, uid, owner=True)
         if not request_id:
             fail(428, "请更新客户端后重新录入，缺少防重复编号")
-        key = "trade:" + str(request_id)
-        fingerprint = digest(data.model_dump_json())
-        prior = db.get(Receipt, (ledger_id, key))
-        if prior:
-            if prior.fingerprint != fingerprint:
-                fail(409, "该笔交易已入账，内容与本次不同，请刷新后核对")
-            return prior.result
-        row = Trade(**trade_values(db, ledger_id, data))
-        db.add(row)
-        rebuild_positions(db, {(row.account_id, row.product_id): row.date})
-        result = trade_detail(db, row)
-        db.add(Receipt(ledger_id=ledger_id, key=key, fingerprint=fingerprint, result=result))
-        audit(db, uid, "trade.create", ledger_id, trade=row.id)
-        return result
+        return record_trade(db, ledger_id, data, request_id, uid)
+
+
+def record_trade(db, ledger_id, data, request_id, uid):
+    """Caller owns the transaction and holds the owner ledger lock."""
+    key = "trade:" + str(request_id)
+    fingerprint = digest(data.model_dump_json())
+    prior = db.get(Receipt, (ledger_id, key))
+    if prior:
+        if prior.fingerprint != fingerprint:
+            fail(409, "该笔交易已入账，内容与本次不同，请刷新后核对")
+        return prior.result
+    row = Trade(**trade_values(db, ledger_id, data))
+    db.add(row)
+    rebuild_positions(db, {(row.account_id, row.product_id): row.date})
+    result = trade_detail(db, row)
+    db.add(Receipt(ledger_id=ledger_id, key=key, fingerprint=fingerprint, result=result))
+    audit(db, uid, "trade.create", ledger_id, trade=row.id)
+    return result
 
 
 def verify_revision(row, revision):
@@ -703,6 +708,8 @@ def create_app(url=None):
 
     from .funds import funds_router
     from .mcp import mcp_router
+    from .mcp_drafts import router as drafts_router
+    app.include_router(drafts_router)
     app.include_router(mcp_router)
     app.include_router(funds_router)
     app.include_router(router)

@@ -15,7 +15,7 @@ code{overflow-wrap:anywhere}footer{margin-top:3em;font-size:.9em}
 <main>
 <a href="/">← 返回维序</a>
 <h1>让 Hermes 和 Muse 查询你的账本</h1>
-<p>连接后可以查询持仓、收益和流水。两个助手都不能改账。先创建令牌，再选择你要用的助手。</p>
+<p>连接后可以查询持仓、收益和流水。还可以让助手生成投资报告或提交交易草稿。入账需要你本人确认。先创建令牌，再选择你要用的助手。</p>
 <h2>第一步 · 在维序创建令牌</h2>
 <ol>
 <li>登录维序网页版，打开<strong>设置 → AI 与 MCP → 创建令牌</strong>。</li>
@@ -39,6 +39,19 @@ code{overflow-wrap:anywhere}footer{margin-top:3em;font-size:.9em}
 <blockquote>请调用维序工具，列出我授权的账本，查询第一个账本的持仓，按原币显示市值。没有估值的请标为待估值。</blockquote>
 <p>回到维序，点击「刷新列表和记录」，展开「最近访问记录」。看到 <code>list_ledgers</code> 和 <code>get_portfolio</code> 返回 HTTP 200 就表示成功。空账本也可以验证。</p>
 <p><strong>401</strong> 表示令牌无效、过期或已撤销。<strong>403</strong> 请检查所选账本及权限。查流水需勾选「交易流水」，查收益需勾选「收益分析」。家庭汇总还需勾选「家庭汇总」。变更权限时撤销原令牌，重新创建并更新客户端凭据。</p>
+<h2>让助手生成投资报告</h2>
+<p>创建令牌时勾选「持仓与估值」和「收益分析」。如需合并多个已选账本，再勾选「家庭汇总」。</p>
+<blockquote>请用 get_investment_report 为我的个人账本生成从首笔记录到今天的投资报告，以年化 3% 为基准。说明最大回撤、币种敞口和各类资产的盈亏贡献，指出哪些数据还缺估值。</blockquote>
+<p>币种按计价币种统计，不穿透基金底层。用 get_advanced_analysis 可以获取相同口径的结构化数据。</p>
+<h2>让助手准备一笔交易</h2>
+<ol>
+<li>只选本人账本，勾选「持仓与估值」「交易流水」「提交待确认交易草稿」，点「生成可提交草稿的令牌」。更新助手凭据。旧令牌的权限不会自动变化。</li>
+<li>按真实交易替换下面的示例。标的须已在维序登记。</li>
+</ol>
+<blockquote>请帮我准备交易草稿。今天在 IBKR 账户买入 AAPL 10 股，每股 180 美元，手续费 1 美元。请先核对账户和标的，有歧义先问我。只提交一次预览，返回草稿编号。</blockquote>
+<p>回到「设置 → AI 与 MCP → 待确认交易」，点「刷新草稿」。核对账本、账户、标的、日期、数量、成交价和费用，正确时点「确认新增 → 确认入账」。有误就拒绝，修改后重新预览。</p>
+<p>草稿最长保留 15 分钟供确认。账本变动后须重新预览。遇到网络超时，先查看待确认交易和流水，再让助手用原请求编号重试。</p>
+<p>已连接过的用户如看不到新工具，请在 Hermes 重新选择工具，或让 Muse 重新读取上面的 OpenAPI 文件。辅助记账需启用 list_products 和 preview_trade。</p>
 <footer>官方说明 · <a href="https://hermesagent.com/docs/user-guide/features/mcp">Hermes Agent</a> · <a href="https://www.meta.com/en-gb/help/superintelligence/1687253048996149/">Meta Muse</a></footer>
 </main>
 </html>
