@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from .db import Account, Receipt, Reconciliation, SchemaVersion, Trade
 
-CURRENT = 3
+CURRENT = 4
 
 
 def add_reconciliation_identity(conn):
@@ -67,6 +67,9 @@ def upgrade(conn):
             conn.execute(text(f"ALTER TABLE valuation_jobs ADD COLUMN heartbeat_at {kind}"))
         add_reconciliation_identity(conn)
         conn.execute(SchemaVersion.__table__.insert().values(version=3))
+    if version < 4:
+        # initialize() creates mcp_tokens and mcp_logs via metadata before upgrade().
+        conn.execute(SchemaVersion.__table__.insert().values(version=4))
     # Existing collisions stay visible and editable. The API serializes account
     # writes on the owner ledger until the next init after manual cleanup.
     duplicates = select(Account.ledger_id).group_by(

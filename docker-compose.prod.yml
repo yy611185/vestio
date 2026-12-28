@@ -1,7 +1,7 @@
 # 生产环境覆盖配置：复用 CI 构建并推送到 GHCR 的预构建镜像，避免在 2G RAM 云服务器上本地编译。
 # 用法：
 #   IMAGE_PREFIX=ghcr.io/<owner>/<repo> IMAGE_TAG=latest \
-#     docker compose -f docker-compose.yml -f docker-compose.prod.yml pull init api market backup web caddy
+#     docker compose -f docker-compose.yml -f docker-compose.prod.yml pull init api mcp market backup web caddy
 #   IMAGE_PREFIX=ghcr.io/<owner>/<repo> IMAGE_TAG=latest \
 #     docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
 
@@ -11,6 +11,9 @@ services:
 
   api:
     image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}-backend:${IMAGE_TAG:-latest}
+
+  mcp:
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}-mcp:${IMAGE_TAG:-latest}
 
   market:
     image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}-backend:${IMAGE_TAG:-latest}

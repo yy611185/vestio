@@ -1,6 +1,6 @@
 # 维序 Vestio REST API v1
 
-服务路径前缀为 `/api/v1`。登录和注册返回 `access_token`、`token_type`、`user_id`、`username`。除健康检查、登录和注册外，请求带 `Authorization: Bearer <access_token>`。开发服务的 `/docs` 和 `/openapi.json` 提供交互文档与请求定义。
+服务路径前缀为 `/api/v1`。登录和注册返回 `access_token`、`token_type`、`user_id`、`username`。除健康检查、登录、注册及使用独立令牌的 MCP 握手和查询外，请求带 `Authorization: Bearer <access_token>`。开发服务的 `/docs` 和 `/openapi.json` 提供交互文档与请求定义。
 
 业务日期使用 `YYYY-MM-DD`。行情时间和服务端获取时间使用带时区的 ISO 8601 字符串。金额、份额、价格、费用、比率全部以精确十进制字符串传输。待估值和缺汇率的派生值为 `null`。资源 ID 保持整数。
 
@@ -192,3 +192,31 @@
 - `GET /api/v1/app/releases` 返回 `server_version`、`latest` 和 `history`。服务版本取 `APP_VERSION`，未配置时取最新发布版本或 `dev`。清单缺失时最新版本为 null，历史为空数组。
 - `latest` 和倒序的 `history` 使用同一记录格式，历史包含当前版本。字段包括 `version`（如 v1.0.1）、`version_code`（整数）、`released_at`（UTC ISO 8601）、`notes`（多行纯文本）、`min_supported_version`、`min_supported_version_code`（未指定均为 null）、`force_update`、`apk_available`、`apk_filename`、`apk_size`（字节）和 `apk_sha256`（十六进制）。无签名包时最后三项为 null。清理旧包后保留原元数据，客户端以 `apk_available` 判断能否下载。
 - `GET /api/v1/app/releases/{version}/apk` 接受 `latest` 或 `v主.次.补丁`。版本无效、包被清理或文件不安全返回 404。成功返回 `application/vnd.android.package-archive`，带 Content-Disposition、Content-Length、X-Content-SHA256 和 Cache-Control: no-store。客户端应按清单中的具体版本下载并逐块校验摘要。
+
+## MCP 只读网关
+
+下列管理接口使用普通登录会话，只能管理本人签发的令牌。数据库版本 4 通过现有 `init` 新增 `mcp_tokens` 和 `mcp_logs` 两张表。
+
+| 方法及路径 | 说明 |
+| --- | --- |
+| POST `/mcp/tokens` | 提交 `name`（1–80 字符）、`ledger_ids`（1–1000 个当前可读账本）、`scopes`（下表中的权限，至少一项，家庭汇总须搭配持仓或分析权限）、`expires_days`（整数 1–365）。201 返回 `{token, grant}`，明文仅在创建时返回，服务端存储摘要 |
+| GET `/mcp/tokens` | 返回授权数组，每项含 `id, name, ledger_ids, scopes, created_at, expires_at, last_used_at, revoked_at`。后两项未发生时为 null，账本列表显示签发时的选择 |
+| DELETE `/mcp/tokens/{id}` | 撤销并返回 204，重复撤销仍返回 204。未知或他人的令牌返回 404 |
+| GET `/mcp/logs` | 按记录编号倒序返回最近 100 次通过认证并进入工具分派的调用。字段为 `id, token_id, name, tool, created_at, status`，其中 status 为 HTTP 状态码。未知工具记为 unknown，不记录参数、结果或凭据 |
+
+`GET /mcp/verify` 和 `POST /mcp/query/{tool}` 只接受 `Authorization: Bearer <MCP 令牌>`。普通登录凭据、无效、过期或已撤销的令牌返回 401。修改或重置密码会撤销全部 MCP 令牌。注销登录会话不影响独立签发的 MCP 令牌。握手返回 `{scopes, ledger_ids}`。每次查询重新求出授权账本与当前可读账本的交集，交集为空时仅能列出空账本列表。权限不足返回 403，未知工具返回 404，参数错误返回 422。
+
+路径中的工具名省略 MCP 客户端的 `vestio_` 前缀。请求体为下表所列参数组成的 JSON 对象，无参数传 `{}`。`?` 表示可选，分页上限为 100。
+
+| 工具 | 参数 | 所需权限与结果 |
+| --- | --- | --- |
+| `list_ledgers` | 无 | 任意有效授权，返回可读账本的 id、name、role |
+| `list_accounts` | ledger_id | 任意有效授权，返回该账本账户列表 |
+| `get_portfolio` | ledger_id, account_id?, product_id? | `portfolio:read`，持仓、已清仓标的及汇总 |
+| `get_family_portfolio` | 无 | `portfolio:read` 和 `family:read`，仅汇总交集内账本 |
+| `get_analysis` | ledger_id?, benchmark? | `analysis:read`，年化基准为 0–100 的整数，默认 3。省略账本时另需 `family:read`，返回交集内的家庭分析 |
+| `get_product_performance` | ledger_id, product_id, account_id? | `analysis:read`，已交易标的走势图，去除逐笔事件 |
+| `list_trades` | ledger_id, account_id?, product_id?, start?, end?, kind?, limit?, cursor? | `trades:read`，同交易流水分页，默认 30 笔，游标范围失效返回 409 |
+| `get_snapshot` | ledger_id, date | `portfolio:read`，指定日期的账户标的快照 |
+| `get_exchange_rate` | currency, day | `portfolio:read`，CNY、USD 或 HKD 对人民币的业务日汇率 |
+| `search_products` | query, limit? | `portfolio:read`，按名称或代码查找交集账本内已交易标的，默认 20 项 |

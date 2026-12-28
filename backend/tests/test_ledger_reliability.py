@@ -60,7 +60,7 @@ def test_upgrade_v2_only_backfills_proven_ids(fx):
         conn.execute(text("DELETE FROM write_receipts WHERE key LIKE 'check:%'"))
     post(fx, "check", metric="cash", actual="100")
     with engine.begin() as conn:
-        conn.execute(text("DELETE FROM schema_versions WHERE version=3"))
+        conn.execute(text("DELETE FROM schema_versions WHERE version>=3"))
         for column in ("original_ledger_id", "original_account_id", "original_platform", "original_account_name"):
             conn.execute(text(f"ALTER TABLE reconciliations DROP COLUMN {column}"))
         conn.execute(text("ALTER TABLE valuation_jobs DROP COLUMN heartbeat_at"))

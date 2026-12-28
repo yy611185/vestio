@@ -1,0 +1,21 @@
+.mcp-settings, .mcp-settings fieldset, .mcp-secret, .mcp-settings article {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere;
+}
+.mcp-settings fieldset, .mcp-secret, .mcp-settings article {
+  border-radius: var(--radius-sm); padding: 14px; margin: 0; border: 1px solid var(--border);
+}
+.mcp-settings fieldset { background: var(--subtle); }
+.mcp-settings article { gap: 5px; font-size: 13px; }
+.mcp-settings .badge[data-active="true"] { color: var(--green); background: var(--green-bg); }
+.mcp-settings [role="alert"] { color: var(--red); }
+.mcp-settings pre, .mcp-secret { background: var(--info-bg); color: var(--info); }
+.mcp-settings pre {
+  margin: 0; padding: 12px; border-radius: var(--radius-sm); white-space: pre-wrap; font-size: 13px; line-height: 1.6;
+}
+.mcp-settings code, .mcp-settings pre { user-select: all; }
+.mcp-fields { display: grid; grid-template-columns: minmax(0, 1fr) 145px; gap: 12px; }
+.mcp-checks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.mcp-checks label { display: flex; align-items: center; gap: 7px; font-size: 14px; cursor: pointer; }
+.mcp-checks input { margin: 0; width: 16px; height: 16px; flex: none; accent-color: var(--ink); }
+.mcp-checks label:has(:disabled) { opacity: .55; cursor: default; }
+@media (max-width: 520px) { .mcp-fields { grid-template-columns: minmax(0, 1fr); } }

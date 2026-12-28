@@ -15,6 +15,7 @@ import { Overview, type OverviewSnapshot } from './overview'
 import { errorText, money, numberText, tradeLabels } from './format'
 import { ImportTrades } from './import-trades'
 import { Security } from './security'
+import { McpSettings } from './mcp'
 import { FundsForm, MoneyDesk, MaintenanceTools } from './funds'
 import { AppIcon, BrandMark, type IconName } from './icons'
 import { ActionLabel, AnimatedDialog, Segmented, Banner, ConfirmDialog, EASE_EXIT, IconSwap, QuietSkeleton, SpinIcon, SPRING_SWITCH, TRANSITION_ENTER, TRANSITION_MICRO, TRANSITION_SWITCH, useMediaQuery } from './motion-primitives'
@@ -249,6 +250,7 @@ function Workspace({ client: baseClient, auth, hidden, toggleHidden, settings, l
     ['家庭共享', '邀请与只读权限', 'users'],
     ['数据与导出', '导入、导出与操作记录', 'spreadsheet'],
     ['系统状态', '行情、备份与恢复演练', 'activity'],
+    ['AI 与 MCP', '只读令牌与访问记录', 'layers'],
   ]
   const [group, setGroup] = useState(0)
   const [view, setView] = useState<View>('overview')
@@ -580,7 +582,8 @@ function Workspace({ client: baseClient, auth, hidden, toggleHidden, settings, l
               animate={{ opacity: 1, y: 0 }}
               transition={TRANSITION_SWITCH}
             >
-              <div className="split"><h2>{group === 0 ? '显示偏好' : groups[group][0]}</h2><small>{group < 2 ? auth.username : group === 5 ? '服务器' : family ? '家庭总览' : ledger?.name}</small></div>
+              <div className="split"><h2>{group === 0 ? '显示偏好' : groups[group][0]}</h2><small>{group < 2 || group === 6 ? auth.username : group === 5 ? '服务器' : family ? '家庭总览' : ledger?.name}</small></div>
+              {group === 6 && <McpSettings key={auth.user_id} client={client} ledgers={ledgers.data ?? []} names={ledgerNames} />}
               {group === 0 && <div className="settings display-settings">{settings}
                 <h3>隐私与提示</h3>
                 <button type="button" role="switch" aria-checked={hidden} className="privacy-setting" onClick={toggleHidden}>

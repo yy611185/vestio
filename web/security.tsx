@@ -14,6 +14,7 @@ const time = (s: string) => {
   return Number.isNaN(value.getTime()) ? '—' : value.toLocaleString('zh-CN', { hour12: false })
 }
 const actions: Record<string, string> = {
+  'mcp.create': '创建 MCP 只读令牌', 'mcp.revoke': '撤销 MCP 只读令牌',
   'ledger.manage': '账本维护', 'account.manage': '账户维护', 'movement.create': '记录资金变动',
   'movement.delete': '撤销资金变动', 'check.create': '完成对账', 'export.funds': '导出资金与对账',
   login: '登录' , logout: '退出登录', 'logout.all': '注销全部设备', 'logout.device': '注销设备',

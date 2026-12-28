@@ -1,0 +1,596 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Vestio read-only connector",
+    "version": "1.1.0"
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "security": [
+    {
+      "vestioToken": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "vestioToken": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "paths": {
+    "/api/v1/mcp/query/get_analysis": {
+      "post": {
+        "operationId": "vestio_get_analysis",
+        "description": "查询收益分析。benchmark 为年化百分比，默认 3%。省略账本编号时查询家庭分析。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Ledger Id"
+                  },
+                  "benchmark": {
+                    "default": 3,
+                    "maximum": 100,
+                    "minimum": 0,
+                    "title": "Benchmark",
+                    "type": "integer"
+                  }
+                },
+                "title": "get_analysisArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/get_exchange_rate": {
+      "post": {
+        "operationId": "vestio_get_exchange_rate",
+        "description": "按币种代码及业务日期 YYYY-MM-DD 查询汇率。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "currency": {
+                    "enum": [
+                      "CNY",
+                      "HKD",
+                      "USD"
+                    ],
+                    "title": "Currency",
+                    "type": "string"
+                  },
+                  "day": {
+                    "format": "date",
+                    "title": "Day",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "currency",
+                  "day"
+                ],
+                "title": "get_exchange_rateArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/get_family_portfolio": {
+      "post": {
+        "operationId": "vestio_get_family_portfolio",
+        "description": "查询授权范围内的家庭持仓汇总。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {},
+                "title": "get_family_portfolioArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/get_portfolio": {
+      "post": {
+        "operationId": "vestio_get_portfolio",
+        "description": "查询账本持仓及盈亏，可按账户和标的筛选。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "title": "Ledger Id",
+                    "type": "integer"
+                  },
+                  "account_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Account Id"
+                  },
+                  "product_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Product Id"
+                  }
+                },
+                "required": [
+                  "ledger_id"
+                ],
+                "title": "get_portfolioArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/get_product_performance": {
+      "post": {
+        "operationId": "vestio_get_product_performance",
+        "description": "查询指定账本中单个标的的历史表现，可按账户筛选。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "title": "Ledger Id",
+                    "type": "integer"
+                  },
+                  "product_id": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "title": "Product Id",
+                    "type": "integer"
+                  },
+                  "account_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Account Id"
+                  }
+                },
+                "required": [
+                  "ledger_id",
+                  "product_id"
+                ],
+                "title": "get_product_performanceArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/get_snapshot": {
+      "post": {
+        "operationId": "vestio_get_snapshot",
+        "description": "按业务日期 YYYY-MM-DD 查询账本历史快照。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "title": "Ledger Id",
+                    "type": "integer"
+                  },
+                  "date": {
+                    "format": "date",
+                    "title": "Date",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ledger_id",
+                  "date"
+                ],
+                "title": "get_snapshotArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/list_accounts": {
+      "post": {
+        "operationId": "vestio_list_accounts",
+        "description": "按账本编号列出账户，供后续筛选。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "title": "Ledger Id",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "ledger_id"
+                ],
+                "title": "list_accountsArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/list_ledgers": {
+      "post": {
+        "operationId": "vestio_list_ledgers",
+        "description": "列出当前令牌可读取的账本及其编号。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {},
+                "title": "list_ledgersArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/list_trades": {
+      "post": {
+        "operationId": "vestio_list_trades",
+        "description": "分页查询交易流水，日期格式 YYYY-MM-DD。翻页时沿用原筛选条件和上页返回的游标。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "ledger_id": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "title": "Ledger Id",
+                    "type": "integer"
+                  },
+                  "account_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Account Id"
+                  },
+                  "product_id": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Product Id"
+                  },
+                  "start": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Start"
+                  },
+                  "end": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "End"
+                  },
+                  "kind": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Kind"
+                  },
+                  "limit": {
+                    "default": 30,
+                    "maximum": 100,
+                    "minimum": 1,
+                    "title": "Limit",
+                    "type": "integer"
+                  },
+                  "cursor": {
+                    "anyOf": [
+                      {
+                        "maxLength": 96,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Cursor"
+                  }
+                },
+                "required": [
+                  "ledger_id"
+                ],
+                "title": "list_tradesArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/query/search_products": {
+      "post": {
+        "operationId": "vestio_search_products",
+        "description": "按名称或代码搜索授权账本中已交易的标的。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "query": {
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "title": "Query",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 20,
+                    "maximum": 100,
+                    "minimum": 1,
+                    "title": "Limit",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "title": "search_productsArguments",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vestio JSON. Decimal values are strings. Null means unavailable."
+          },
+          "401": {
+            "description": "Invalid, revoked or expired token"
+          },
+          "403": {
+            "description": "Insufficient scope or ledger access"
+          },
+          "422": {
+            "description": "Invalid query parameters"
+          }
+        }
+      }
+    }
+  }
+}

@@ -702,6 +702,8 @@ def create_app(url=None):
         return JSONResponse({"detail": issues}, status_code=422)
 
     from .funds import funds_router
+    from .mcp import mcp_router
+    app.include_router(mcp_router)
     app.include_router(funds_router)
     app.include_router(router)
 

@@ -95,7 +95,7 @@ else
 fi
 
 echo "[3/7] 拉取预构建镜像 (${IMAGE_PREFIX}-*:${IMAGE_TAG})..."
-"${COMPOSE[@]}" pull init api market backup web caddy
+"${COMPOSE[@]}" pull init api mcp market backup web caddy
 
 # Recover the baked-in version for a rollback, without publishing a new manifest.
 if [[ -z "$PUBLISH_VERSION" ]]; then
@@ -237,7 +237,7 @@ fi
 echo "[6/7] 执行初始化任务并更新服务..."
 RESTORE_WRITERS_ON_ERROR=0
 "${COMPOSE[@]}" run --rm --no-deps init
-"${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 api
+"${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 api mcp
 "${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 web
 "${COMPOSE[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 caddy
 "${COMPOSE[@]}" up -d --no-build --no-deps market backup

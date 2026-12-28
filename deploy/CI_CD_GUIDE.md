@@ -144,7 +144,7 @@ git push
 
 Web 生产发布统一走主工作流。Web 镜像的 `VITE_APP_VERSION` 来自 `deploy/release_meta.py` 生成的版本计划，站点由服务器 `.env` 的 `DOMAIN` 配置。默认同源访问 API，独立 API 地址可通过仓库变量 `VITE_API_BASE` 配置，需包含 `/api/v1` 前缀。
 
-验收成功后构建并推送 `backend`、`backup`、`web`、`caddy` 四个镜像到私有 GHCR，同步 Compose 清单和 `deploy/release.sh`。服务器校验配置、拉取镜像、升级前执行 `pg_dump` 备份，随后初始化数据库并检查 `api` 和 `web` 的健康状态，再启动 `market` 和 `backup`。脚本不会自动清理全机镜像。
+验收成功后构建并推送 `backend`、`backup`、`mcp`、`web`、`caddy` 五个镜像到私有 GHCR，同步 Compose 清单和 `deploy/release.sh`。服务器校验配置、拉取镜像、升级前执行 `pg_dump` 备份，随后初始化数据库并检查 `api`、`mcp` 和 `web` 的健康状态，再启动 `market` 和 `backup`。脚本不会自动清理全机镜像。
 
 ### 首次新装完成后的初始化邀请码
 如果是全新空库首次通过 CI 部署成功，登录服务器执行一次以下命令生成首个注册邀请码：
@@ -170,7 +170,7 @@ IMAGE_PREFIX="$IMAGE_PREFIX" IMAGE_TAG="$IMAGE_TAG" \
 
 ## 版本发布与 Android 自动更新
 
-服务器需有 Python 3 与可写的部署目录（`releases/` 目录权限为 `755`，以便非 root 的 `api` 容器只读读取清单与安装包）。确认 GitHub Actions 的部署令牌可创建 `v*` 标签，标签保护规则允许该工作流。测试门禁包含 JDK 17、SDK 37（`platforms;android-37.0`）与 Android 单元测试。部署用 SHA 镜像，四个镜像同时附加版本标签。内网健康检查通过且服务器清单更新成功后才推送 Git 标签，不提交到 main。若推标签失败，先核对已部署 SHA、`.last-release` 和清单并补齐对应标签，再发下一版，避免版本号复用。
+服务器需有 Python 3 与可写的部署目录（`releases/` 目录权限为 `755`，以便非 root 的 `api` 容器只读读取清单与安装包）。确认 GitHub Actions 的部署令牌可创建 `v*` 标签，标签保护规则允许该工作流。测试门禁包含 JDK 17、SDK 37（`platforms;android-37.0`）与 Android 单元测试。部署用 SHA 镜像，五个镜像同时附加版本标签。内网健康检查通过且服务器清单更新成功后才推送 Git 标签，不提交到 main。若推标签失败，先核对已部署 SHA、`.last-release` 和清单并补齐对应标签，再发下一版，避免版本号复用。
 
 ### 日常版本与说明
 

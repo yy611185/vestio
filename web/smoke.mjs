@@ -104,6 +104,19 @@ uvicorn.run(app, host="127.0.0.1", port=${port})
   const [{ id: defaultId }] = await owner.request('/ledgers')
   const ledger = await owner.request('/ledgers', 'POST', { name: '测试账本' })
   assert.notEqual(ledger.id, defaultId)
+  const { grant, token } = await owner.request('/mcp/tokens', 'POST', {
+    name: 'Hermes', ledger_ids: [ledger.id], scopes: ['portfolio:read'], expires_days: 30,
+  })
+  const assistant = makeClient(token, undefined, base)
+  assert.deepEqual((await assistant.request('/mcp/query/list_ledgers', 'POST', {})).map(l => l.id), [ledger.id])
+  await rejected(assistant.request('/mcp/query/list_trades', 'POST', { ledger_id: ledger.id }), 403)
+  const [saved] = await owner.request('/mcp/tokens')
+  assert.equal(saved.id, grant.id)
+  assert.ok(saved.last_used_at && !saved.token && !saved.digest)
+  assert.deepEqual((await owner.request('/mcp/logs')).map(l => [l.name, l.tool, l.status]),
+    [['Hermes', 'list_trades', 403], ['Hermes', 'list_ledgers', 200]])
+  await owner.request('/mcp/tokens/' + grant.id, 'DELETE')
+  await rejected(assistant.request('/mcp/query/list_ledgers', 'POST', {}), 401)
   const path = ledgerPath(ledger.id)
   const primary = await owner.request(path + '/accounts', 'POST', { name: '股票与基金', platform: 'IBKR' })
   const secondary = await owner.request(path + '/accounts', 'POST', { name: '现金管理', platform: '支付宝' })
@@ -262,7 +275,7 @@ uvicorn.run(app, host="127.0.0.1", port=${port})
   eq(fundOnly.totals.market_value_cny, '0')
   await owner.request('/auth/logout', 'POST')
   await rejected(owner.request('/ledgers'), 401)
-  console.log('通过真实 SQLite API 冒烟：注册登录、版本清单、手动估值与提示排序、七类交易、精确份额、FIFO、422 回滚、跨账户持仓、清仓分离及历史盈亏、单标的走势与账户筛选、家庭走势、货基拒绝、只读授权与撤销、CSV 与双工作表 Excel')
+  console.log('通过真实 SQLite API 冒烟：注册登录、MCP 令牌授权与撤销及访问记录、版本清单、手动估值与提示排序、七类交易、精确份额、FIFO、422 回滚、跨账户持仓、清仓分离及历史盈亏、单标的走势与账户筛选、家庭走势、货基拒绝、只读授权与撤销、CSV 与双工作表 Excel')
 } catch (error) {
   console.error(logs)
   throw error

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>连接 Hermes 和 Muse  ·  维序 Vestio</title>
+<style>
+:root{color-scheme:light dark;--accent:#176854;--soft:#eef5f2}
+body{max-width:680px;margin:0 auto;padding:40px 22px 80px;font:16px/1.8 system-ui,sans-serif;color:#233930;background:#fcfdfb}
+h1,h2{line-height:1.35;letter-spacing:-.025em}h1{font-size:2em}h2{font-size:1.35em;margin-top:2em}
+a,strong{color:var(--accent)}li{margin:.65em 0}ol{padding-left:1.6em}
+pre,blockquote{padding:14px 16px;border-radius:10px;background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0}
+code{overflow-wrap:anywhere}footer{margin-top:3em;font-size:.9em}
+@media(prefers-color-scheme:dark){:root{--accent:#86dac0;--soft:#1c332c}body{color:#e0ebe5;background:#11211c}}
+</style>
+<main>
+<a href="/">← 返回维序</a>
+<h1>让 Hermes 和 Muse 查询你的账本</h1>
+<p>连接后可以查询持仓、收益和流水。两个助手都不能改账。先创建令牌，再选择你要用的助手。</p>
+<h2>第一步 · 在维序创建令牌</h2>
+<ol>
+<li>登录维序网页版，打开<strong>设置 → AI 与 MCP → 创建令牌</strong>。</li>
+<li>名称填 Hermes 或 Muse。第一次建议选一个账本，保留「持仓与估值」，有效期用默认的 30 天。</li>
+<li>点「生成只读令牌」，复制以 <code>vestio_mcp_</code> 开头的完整令牌。它只显示一次。分别为两个助手创建令牌，只把令牌填在认证提示或安全凭据栏里。</li>
+</ol>
+<h2>第二步 A · 连接 Hermes Agent</h2>
+<p>在安装了 Hermes 的终端运行下面这行命令。</p>
+<pre>hermes mcp add vestio --url https://finance.0u0w0u0.com/mcp</pre>
+<ol>
+<li>询问是否需要认证时选 Yes。在 Bearer token 提示下粘贴令牌，不加 Bearer 前缀。</li>
+<li>工具列表中至少选中 <code>vestio_list_ledgers</code> 和 <code>vestio_get_portfolio</code>，按提示保存。</li>
+<li>新开一个 Hermes 对话，或在当前对话输入 <code>/reload mcp</code>。如需检查连接，在终端运行 <code>hermes mcp test vestio</code>。</li>
+</ol>
+<p>如果你的版本没有添加向导，可使用维序页面里的「Hermes 配置」手动配置。两种方式任选一种。</p>
+<h2>第二步 B · 连接 Meta Muse</h2>
+<p>在 Muse 新对话中发送下面这段话。</p>
+<blockquote>请为我创建一个名为 Vestio 的自定义连接器。读取 https://finance.0u0w0u0.com/vestio-muse.json 的 OpenAPI 定义，服务根地址是 https://finance.0u0w0u0.com 。使用 HTTP Bearer 认证，通过安全凭据栏向我索取令牌。先用空 JSON 对象调用 list_ledgers，列出授权账本。</blockquote>
+<p>按照 Muse 提示完成设置。如果没有安全凭据入口，请先检查账号是否支持自定义连接器，不要把令牌发到聊天里。</p>
+<h2>第三步 · 验证连接</h2>
+<blockquote>请调用维序工具，列出我授权的账本，查询第一个账本的持仓，按原币显示市值。没有估值的请标为待估值。</blockquote>
+<p>回到维序，点击「刷新列表和记录」，展开「最近访问记录」。看到 <code>list_ledgers</code> 和 <code>get_portfolio</code> 返回 HTTP 200 就表示成功。空账本也可以验证。</p>
+<p><strong>401</strong> 表示令牌无效、过期或已撤销。<strong>403</strong> 请检查所选账本及权限。查流水需勾选「交易流水」，查收益需勾选「收益分析」。家庭汇总还需勾选「家庭汇总」。变更权限时撤销原令牌，重新创建并更新客户端凭据。</p>
+<footer>官方说明 · <a href="https://hermesagent.com/docs/user-guide/features/mcp">Hermes Agent</a> · <a href="https://www.meta.com/en-gb/help/superintelligence/1687253048996149/">Meta Muse</a></footer>
+</main>
+</html>

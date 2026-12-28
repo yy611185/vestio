@@ -5,25 +5,29 @@ from datetime import timedelta
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import delete, func, or_, select, text, update
 
 from .calc import wire
-from .db import Account, Audit, AuthWindow, Grant, Invite, Ledger, Login, now, utc, write
+from .db import Account, Audit, AuthWindow, Grant, Invite, Ledger, Login, McpToken, now, utc, write
 
 
 bearer = HTTPBearer(auto_error=False)
 
 
+def read_snapshot(db):
+    # Start before authenticate() so grants, trades and cash share one snapshot.
+    # SQLite's legacy driver does not start a transaction on SELECT.
+    db.info["read_snapshot"] = True
+    if db.bind.dialect.name == "sqlite":
+        db.execute(text("BEGIN"))
+    elif db.bind.dialect.name == "postgresql":
+        db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+
+
 def db_session(request: Request):
     with request.app.state.sessions() as db:
         if request.method == "GET":
-            # Start before authenticate() so grants, trades and cash share one snapshot.
-            # SQLite's legacy driver does not start a transaction on SELECT.
-            db.info["read_snapshot"] = True
-            if db.bind.dialect.name == "sqlite":
-                db.execute(text("BEGIN"))
-            elif db.bind.dialect.name == "postgresql":
-                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            read_snapshot(db)
         yield db
 
 
@@ -115,6 +119,8 @@ def replace_password(db, user, new_password, action):
     salt = secrets.token_hex(16)
     user.password = salt + ":" + password_hash(new_password, salt)
     db.execute(delete(Login).where(Login.user_id == user.id))
+    db.execute(update(McpToken).where(McpToken.user_id == user.id, McpToken.revoked_at.is_(None))
+               .values(revoked_at=now()))
     audit(db, user.id, action)
 
 

@@ -64,7 +64,7 @@ docker compose config --quiet
 docker compose build --pull
 docker compose up -d
 docker compose ps -a
-docker compose logs --tail=60 init api web caddy market backup
+docker compose logs --tail=60 init api mcp web caddy market backup
 ```
 
 分别将两次随机值填入 POSTGRES_PASSWORD（数据库管理员 ledger）和 LEDGER_DB_PASSWORD（业务角色 ledger_app）。DOMAIN 只填真实域名。备份镜像使用 postgres:17-alpine 的 postgres 用户，默认 UID/GID 为 70，启用用户映射时按实际映射调整宿主目录。db 使用官方镜像内的 postgres 用户和 Docker 命名卷。若使用旧卷，须确认 postgres 对数据目录拥有读写权限。常驻服务均配置为非 root 运行。
@@ -160,3 +160,18 @@ apksigner verify --verbose --print-certs app\build\outputs\apk\release\app-relea
 ```
 
 将 SDK build-tools 所在目录加入 PATH 并核对证书指纹。Release 仅用 HTTPS。可在打包时通过环境变量 `LEDGER_SERVER_URL` 或本地不入库的 `local.properties`（`ledger.serverUrl=https://ledger.example.com`）预填默认后端地址，也可在 App 顶栏或「设置 → 登录与安全 → 切换数据源」填写 https://ledger.example.com，不加 /api/v1。离线演示记录不会上传。真机验收登录、邀请兑换、只读隔离、导出保存与主动分享。
+
+## MCP 与自定义连接器
+
+此版本需要数据库版本 4。按上文流程备份并运行新版 init，新增令牌和访问记录表。生产部署需要同一版本的 backend、mcp、web、backup 和 caddy 镜像。升级后不能直接回滚到只支持旧数据库版本的服务。
+
+Compose 将 mcp 限制在 application 网络中，无需映射宿主机端口或配置数据库密码。Web 的 Nginx 将精确路径 /mcp 代理到 mcp:8001。上游反代须保留 Authorization、Accept 和 MCP 协议头。默认拒绝带 Origin 的 MCP 请求。若可信客户端发送 Origin，可为 mcp 服务设置 VESTIO_MCP_ALLOWED_ORIGINS，按逗号列出完整来源。
+
+验收时先检查 `docker compose ps mcp` 显示 healthy，再检查以下两个地址。第一条不带令牌，应返回 401。第二条应返回含 10 个查询操作的 OpenAPI JSON。
+
+```sh
+curl -i "https://${DOMAIN}/mcp"
+curl -fsS "https://${DOMAIN}/vestio-muse.json"
+```
+
+本地联调在 backend 和 mcp-server 分别安装依赖后，从 mcp-server 目录用其虚拟环境执行 `python check_integration.py`。脚本创建临时 SQLite 账本并启动两个回环服务。工具参数变更后加 `--generate` 更新 web/public/vestio-muse.json，再构建 Web。

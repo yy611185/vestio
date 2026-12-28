@@ -62,6 +62,29 @@ class Login(Base):
     expires = mapped_column(UTCDateTime(), nullable=False)
 
 
+class McpToken(Base):
+    __tablename__ = "mcp_tokens"
+    id = mapped_column(Integer, primary_key=True)
+    user_id = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    digest = mapped_column(String(64), unique=True, nullable=False)
+    name = mapped_column(String(80), nullable=False)
+    ledger_ids = mapped_column(JSON, nullable=False)
+    scopes = mapped_column(JSON, nullable=False)
+    created_at = mapped_column(UTCDateTime(), default=now, nullable=False)
+    expires_at = mapped_column(UTCDateTime(), nullable=False)
+    last_used_at = mapped_column(UTCDateTime())
+    revoked_at = mapped_column(UTCDateTime())
+
+
+class McpLog(Base):
+    __tablename__ = "mcp_logs"
+    id = mapped_column(Integer, primary_key=True)
+    token_id = mapped_column(ForeignKey("mcp_tokens.id"), nullable=False, index=True)
+    tool = mapped_column(String(48), nullable=False)
+    status = mapped_column(Integer, nullable=False)
+    created_at = mapped_column(UTCDateTime(), default=now, nullable=False)
+
+
 class SchemaVersion(Base):
     __tablename__ = "schema_versions"
     version = mapped_column(Integer, primary_key=True)

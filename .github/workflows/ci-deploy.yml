@@ -68,6 +68,14 @@ jobs:
           backend/.venv/bin/python -m pip install -r backend/requirements.txt
           (cd backend && .venv/bin/python -m pytest -q)
 
+      - name: MCP and Muse connector
+        working-directory: mcp-server
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt pytest
+          .venv/bin/python -m pytest -q
+          .venv/bin/python check_integration.py
+
       - name: PostgreSQL migrations, concurrent reads and writes, and valuation recovery
         env:
           VESTIO_TEST_POSTGRES: postgresql+psycopg://postgres:ephemeral-test@127.0.0.1:5432/postgres
@@ -77,7 +85,7 @@ jobs:
             tests/test_read_snapshot.py tests/test_read_models.py tests/test_snapshot_layout.py tests/test_integrity.py \
             tests/test_ledger_reliability.py tests/test_manual_valuation.py tests/test_market_history.py \
             tests/test_analysis.py tests/test_funds.py tests/test_product_chart.py tests/test_query_budget.py \
-            tests/test_ledger.py tests/test_import.py tests/test_closed_positions.py tests/test_hk.py
+            tests/test_ledger.py tests/test_import.py tests/test_closed_positions.py tests/test_hk.py tests/test_mcp.py
 
       - name: Isolated restore and encrypted backup test
         run: |
@@ -215,6 +223,9 @@ jobs:
           - name: backup
             context: ./backend
             file: ./backend/Dockerfile.backup
+          - name: mcp
+            context: ./mcp-server
+            file: ./mcp-server/Dockerfile
           - name: web
             context: ./web
             file: ./web/Dockerfile
