@@ -61,6 +61,29 @@ class LedgerApi(private val transport: LedgerApiTransport) {
             LedgerSession(getString("access_token"), getInt("user_id"), getString("username"))
         }
 
+    internal val serverOrigin get() = (transport as? HttpLedgerApiTransport)?.base
+
+    fun mcpTokens() = array("${LedgerPaths.ROOT}/mcp/tokens") { this }
+    fun mcpLogs() = array("${LedgerPaths.ROOT}/mcp/logs") { this }
+    fun mcpDrafts() = array("${LedgerPaths.ROOT}/mcp/drafts") { this }
+
+    fun createMcpToken(name: String, ledgerIds: List<Int>, scopes: List<String>, days: Int) =
+        obj("POST", "${LedgerPaths.ROOT}/mcp/tokens", JSONObject().apply {
+            put("name", name.trim())
+            put("ledger_ids", JSONArray(ledgerIds))
+            put("scopes", JSONArray(scopes))
+            put("expires_days", days)
+        })
+
+    fun revokeMcpToken(id: Int) {
+        transport.request("DELETE", "${LedgerPaths.ROOT}/mcp/tokens/$id", null)
+    }
+
+    fun resolveMcpDraft(id: Int, confirm: Boolean) {
+        val action = if (confirm) "confirm" else "reject"
+        transport.request("POST", "${LedgerPaths.ROOT}/mcp/drafts/$id/$action", JSONObject())
+    }
+
     fun devices() = array("${LedgerPaths.ROOT}/auth/sessions") {
         LoginDevice(getString("id"), getBoolean("current"), getString("device"), getString("created_at"))
     }

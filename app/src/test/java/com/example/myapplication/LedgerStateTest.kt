@@ -332,7 +332,7 @@ class LedgerStateTest {
 
     @Test fun settingsCategoriesOrderMatchesExpectedVerticalLayout() {
         assertEquals(
-            listOf("显示与隐私", "登录与安全", "账本与账户", "家庭共享", "数据与导出", "系统状态"),
+            listOf("显示与隐私", "登录与安全", "账本与账户", "家庭共享", "数据与导出", "系统状态", "AI 与 MCP"),
             SettingsCategory.entries.map { it.title }
         )
     }

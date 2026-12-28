@@ -16,7 +16,7 @@ class LedgerHttpException(
 ) : IOException(detail)
 
 class HttpLedgerApiTransport(address: String, private val token: String? = null) : LedgerApiTransport {
-    private val base = serverAddress(address)
+    internal val base = serverAddress(address)
 
     override fun downloadApk(version: String, targetFile: java.io.File, expectedSha256: String, onProgress: (Long, Long) -> Unit) {
         require(versionCodeOf(version) != null) { "无效的版本号" }

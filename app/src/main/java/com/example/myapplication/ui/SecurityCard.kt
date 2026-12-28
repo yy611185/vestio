@@ -59,6 +59,7 @@ internal fun SecurityCard(
             val hasLen = trimmedNext.length in 8..128
             val hasLower = trimmedNext.any { it in 'a'..'z' }
             val hasDigit = trimmedNext.any { it in '0'..'9' }
+            Meta("修改密码会注销全部设备，并撤销所有 MCP 令牌。")
             PasswordField("当前密码", old, { old = it })
             PasswordField("新密码（8–128 位，含小写字母和数字）", next, { next = it })
             Meta("${if (hasLen) "✓" else "·"} 至少 8 位   ${if (hasLower) "✓" else "·"} 含小写字母   ${if (hasDigit) "✓" else "·"} 含数字")

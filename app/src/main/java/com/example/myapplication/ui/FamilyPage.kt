@@ -41,7 +41,8 @@ internal enum class SettingsCategory(val title: String, val icon: VestioIcon) {
     LedgersAndAccounts("账本与账户", VestioIcon.Landmark),
     FamilySharing("家庭共享", VestioIcon.Users),
     DataAndExport("数据与导出", VestioIcon.Spreadsheet),
-    SystemStatus("系统状态", VestioIcon.Activity)
+    SystemStatus("系统状态", VestioIcon.Activity),
+    Mcp("AI 与 MCP", VestioIcon.Layers)
 }
 
 internal data class SettingsCapabilities(
@@ -217,6 +218,18 @@ internal fun SettingsPage(
                             key(remoteRepository) {
                                 StatusTools(remoteRepository.api, context, StatusScope.AuthEvents, ready, onError)
                             }
+                        }
+                    }
+
+                    SettingsCategory.Mcp -> {
+                        if (remoteRepository == null) {
+                            LedgerCard {
+                                SectionTitle("AI 与 MCP")
+                                Meta("登录后可管理访问令牌、审核交易草稿并查看访问记录。")
+                                LedgerTextButton(onClick = onConnection) { Text("连接服务器") }
+                            }
+                        } else key(remoteRepository) {
+                            McpSettings(remoteRepository.api, contexts, hidden, operation, ready, onError, notify, onChange)
                         }
                     }
 

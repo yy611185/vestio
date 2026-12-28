@@ -5,5 +5,6 @@ min_supported_version: v1.0.0
 force_update: false
 ---
 -->
-- 每次云端发版自动同步创建 GitHub Release 并附带签名 APK 与 SHA-256 校验信息。
-- 验证 Android 端跟随云端升级至 v1.0.2 的全自动检测、下载校验与安装流程。
+- Android「设置 → AI 与 MCP」支持创建和撤销令牌，选择账本、权限和有效期，查看最近 100 条访问记录。
+- 可在手机上核对、确认或拒绝 AI 提交的交易草稿。隐藏金额时需先显示明细才能确认入账。
+- 支持复制 MCP 地址、Hermes 配置和 Meta Muse 接入指令。

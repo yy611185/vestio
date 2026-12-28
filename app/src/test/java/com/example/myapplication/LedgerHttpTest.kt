@@ -264,6 +264,30 @@ class LedgerHttpTest {
         // Idempotent retry with the same preview_id, bytes, and option returns the exact same result without double-writing
         assertEquals(firstCommit, fundsApi.importCommit(ledgerId, "联调导入.xlsx", importWorkbook, false, realPreview.previewId))
 
+        val access = owner.api.createMcpToken("Assistant", listOf(ledgerId),
+            listOf("portfolio:read", "trades:read", "trades:write"), 30)
+        val assistant = HttpLedgerApiTransport(endpoint, access.getString("token"))
+        val tokenId = access.getJSONObject("grant").getInt("id")
+        assertEquals(tokenId, owner.api.mcpTokens().single().getInt("id"))
+        val beforeDrafts = owner.trades(context).size
+        for (confirm in listOf(false, true)) {
+            val trade = JSONObject().put("account_id", account.id).put("product_id", stock.id)
+                .put("date", date).put("kind", "buy").put("quantity", "2").put("price", "10.123456789")
+            val payload = JSONObject().put("ledger_id", ledgerId)
+                .put("request_id", UUID.randomUUID().toString()).put("trade", trade)
+            repeat(2) { assistant.request("POST", "/api/v1/mcp/query/preview_trade", payload) }
+            val draft = owner.api.mcpDrafts().single()
+            assertEquals("10.123456789", draft.getJSONObject("trade").getString("price"))
+            assertEquals(beforeDrafts, owner.trades(context).size)
+            owner.api.resolveMcpDraft(draft.getInt("id"), confirm)
+            assertTrue(owner.api.mcpDrafts().isEmpty())
+            assertEquals(beforeDrafts + if (confirm) 1 else 0, owner.trades(context).size)
+        }
+        assertTrue(owner.api.mcpLogs().any { it.getString("tool") == "preview_trade" })
+        owner.api.revokeMcpToken(tokenId)
+        assertFalse(owner.api.mcpTokens().single().isNull("revoked_at"))
+        httpError(401) { assistant.request("POST", "/api/v1/mcp/query/list_ledgers", JSONObject()) }
+
         owner.changePassword(password, "changed123")
         httpError(401) { owner.devices() }
         val afterPassword = remote(endpoint, api.login(username, "changed123"))
