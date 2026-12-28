@@ -8,6 +8,36 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { runValuation, valuationAlerts } from './valuation.ts'
 import Decimal from 'decimal.js'
 import { normalizeDecimal, exactPattern } from './format.ts'
+import { compareHoldings, latestTrade, parseOrder } from './holding-order.ts'
+
+{
+  const row = (product_id, name, value, date, code = 'A') => ({
+    p: { product_id, name, code }, value, date, pnl: value, rate: value,
+  })
+  const rows = [
+    row(1, '中国', null, null), row(2, '安信', '-0.01', '2026-04-09'),
+    row(3, '百利', '2.00000000000000000000001', '2026-03-01'), row(4, '长城', '2', '2026-02-01'),
+  ]
+  const ids = (key, ascending, pins = [], hidden = false, input = rows) =>
+    [...input].sort(compareHoldings({ key, ascending }, new Set(pins), hidden)).map(r => r.p.product_id)
+  assert.deepEqual(ids('name', true), [2, 3, 4, 1])
+  const tied = [row(7, 'alpha', '1', null, 'B'), row(6, 'Alpha', '1', null), row(5, 'ALPHA', '1', null)]
+  assert.deepEqual(ids('name', false, [], false, tied), [5, 6, 7])
+  assert.deepEqual(ids('value', false, [], false, tied), [5, 6, 7])
+  for (const key of ['value', 'rate', 'pnl']) {
+    assert.deepEqual(ids(key, false), [3, 4, 2, 1])
+    assert.deepEqual(ids(key, true), [2, 4, 3, 1])
+    assert.deepEqual(ids(key, false, [1, 2]), [2, 1, 3, 4])
+    assert.deepEqual(ids(key, true, [1, 2], true), [1, 2, 3, 4])
+  }
+  assert.deepEqual(ids('date', false), [2, 3, 4, 1])
+  assert.deepEqual(ids('date', true), [4, 3, 2, 1])
+  assert.equal(latestTrade(rows.map(r => ({ last_trade_date: r.date }))), '2026-04-09')
+  assert.equal(latestTrade([{}, { last_trade_date: null }]), null)
+  assert.deepEqual(parseOrder('bad'), { sort: { key: 'value', ascending: false }, pins: [] })
+  assert.deepEqual(parseOrder('{"pins":[null,2,-1,"3"],"sort":{"key":"constructor","ascending":true}}'),
+    { sort: { key: 'value', ascending: false }, pins: [2] })
+}
 
 const precise = '123,456,789,012,345,678,901,234,567,890.123456789012345678901234'
 assert.equal(normalizeDecimal(precise), precise.replaceAll(',', ''))

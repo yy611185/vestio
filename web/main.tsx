@@ -537,7 +537,7 @@ function Workspace({ client: baseClient, auth, hidden, toggleHidden, settings, l
               <button type="button" className="link" onClick={() => { setGroup(3); go('settings') }}>想查看家人账本？填写家人邀请码</button>
             </div>
           </section>}
-          {view === 'overview' && report.data && <Overview key={context} report={report.data} client={client} path={path} version={version} hidden={hidden}
+          {view === 'overview' && report.data && <Overview key={context} userId={auth.user_id} report={report.data} client={client} path={path} version={version} hidden={hidden}
             accounts={accounts} restore={overviewRef} valuation={valuation} alertNote={alertNote} fx={fxStrip} onAnalysis={() => go('analysis')}
             history={() => go('history', true)} funds={() => go('funds')} open={openProduct} update={canRecord ? record : undefined} onboarding={showOnboarding} />}
           {view === 'analysis' && report.data && (hidden

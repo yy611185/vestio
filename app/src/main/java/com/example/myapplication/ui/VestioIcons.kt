@@ -116,6 +116,11 @@ internal enum class VestioIcon(val paths: List<String>) {
     )),
     Back(listOf("M20 12H4", "m11 5-7 7 7 7")),
     ChevronDown(listOf("m6 9 6 6 6-6")),
+    Pin(listOf("M8 3h8l-1 8 4 4v1H5v-1l4-4z", "M12 16v6")),
+    Sort(listOf("M3 5h10M3 11h7M3 17h4", "M17 4v16m-4-4 4 4 4-4")),
+    Alphabet(listOf("M2 19 8 5l6 14M4 14h8", "M16 11q6-3 6 2v6m0-5q-7-1-6 3t6 0")),
+    Banknote(listOf("M2 5H22V19H2Z", "M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0")),
+    Percent(listOf("M4 20 20 4", "M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0", "M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0")),
     ChevronRight(listOf("m9 18 6-6-6-6")),
     Upload(listOf(
         "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",

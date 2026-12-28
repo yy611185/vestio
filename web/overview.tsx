@@ -6,11 +6,12 @@ import { useResource } from './resources'
 import { AssetTag, Pnl, priceDigits, Status, tags } from './portfolio'
 import { AssetTrend, PriceTrend, useCardPreview, type TrendDay, type TrendRange } from './trend'
 import { AppIcon } from './icons'
-import { ArrowUpDown, ArrowUpRight, ChevronRight, Coins, Wallet } from 'lucide-react'
+import { Pin, ArrowUpRight, ChevronRight, Coins, Wallet } from 'lucide-react'
+import { compareHoldings, latestTrade, parseOrder, type HoldingOrder, type HoldingSort } from './holding-order'
+import { HoldingSortPicker } from './holding-sort'
 import './overview.css'
 
 type Category = AssetKind | 'cash'
-type SortKey = 'value' | 'pnl'
 type Decimalish = InstanceType<typeof Exact>
 const kinds = Object.keys(assetLabels) as AssetKind[]
 const categoryLabel = (key: Category) => key === 'cash' ? '现金' : tags[key]
@@ -73,7 +74,7 @@ function quoteNote(quote: Quote) {
 
 export type OverviewSnapshot = {
   path: string; category: Category | ''; platform: string; compact: boolean; range: TrendRange
-  sort: { key: SortKey; ascending: boolean }; scroll: number; expanded: boolean; tableScroll: number
+  scroll: number; expanded: boolean; tableScroll: number
 }
 
 type CashBalance = { account_id: number; currency: string; amount: string; fx: Quote }
@@ -94,9 +95,9 @@ function CashPreview({ client, path, accounts }: { client: Client; path: string;
   </div>
 }
 
-export function Overview({ report, client, path, version, hidden, history, funds, open: openProduct, update, onboarding,
+export function Overview({ userId, report, client, path, version, hidden, history, funds, open: openProduct, update, onboarding,
   accounts = [], restore, valuation, alertNote, fx, onAnalysis }: {
-  report: Portfolio; client: Client; path: string; version: number; hidden: boolean
+  userId: number; report: Portfolio; client: Client; path: string; version: number; hidden: boolean
   history: () => void; funds: () => void; open: (id: number, account?: number) => void
   update?: (id: number, accountId?: number) => void; onboarding?: boolean
   accounts?: Account[]; restore?: MutableRefObject<OverviewSnapshot | null>
@@ -107,7 +108,26 @@ export function Overview({ report, client, path, version, hidden, history, funds
   const [category, setCategory] = useState<Category | ''>(saved?.category ?? '')
   const [compact, setCompact] = useState(() => saved?.compact ??
     (!window.matchMedia('(max-width: 767px)').matches && localStorage.getItem('wealth.layout') === 'table'))
-  const [sort, setSort] = useState<OverviewSnapshot['sort']>(saved?.sort ?? { key: 'value', ascending: false })
+  const orderKey = 'wealth.holdings.' + userId + ':' + path
+  const [order, setOrder] = useState(() => {
+    try { return parseOrder(localStorage.getItem(orderKey)) } catch { return parseOrder(null) }
+  })
+  const { sort, pins } = order
+  const pinned = new Set(pins)
+  const saveOrder = (next: HoldingOrder) => {
+    setOrder(next)
+    try { localStorage.setItem(orderKey, JSON.stringify(next)) } catch { /* Keep in-memory preferences. */ }
+  }
+  const setSort = (sort: HoldingSort) => saveOrder({ sort, pins })
+  const pinButton = ({ product_id: id, name }: Position) => {
+    const active = pinned.has(id)
+    const label = active ? '取消置顶' : '置顶'
+    return <button type="button" className="holding-pin" title={label} aria-label={label + ' ' + name}
+      aria-pressed={active} onClick={event => {
+        event.stopPropagation()
+        saveOrder({ sort, pins: active ? pins.filter(pin => pin !== id) : [...pins, id] })
+      }}><Pin size={16} fill={active ? 'currentColor' : 'none'} /></button>
+  }
   const [range, setRange] = useState<TrendRange>(saved?.range ?? 'all')
   const [expanded, setExpanded] = useState(saved?.expanded ?? false)
   const table = useRef<HTMLDivElement>(null)
@@ -118,7 +138,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
     if (table.current) table.current.scrollLeft = saved.tableScroll
   }, [restore, saved])
   const open = (id: number, account?: number) => {
-    if (restore) restore.current = { path, platform, category, compact, sort, range, expanded,
+    if (restore) restore.current = { path, platform, category, compact, range, expanded,
       scroll: window.scrollY, tableScroll: table.current?.scrollLeft ?? 0 }
     openProduct(id, account)
   }
@@ -160,22 +180,20 @@ export function Overview({ report, client, path, version, hidden, history, funds
       const accounts = p.accounts.filter(a => !activePlatform || a.platform === activePlatform)
       const whole = accounts.length === p.accounts.length
       const pick = (field: 'market_value_cny' | 'quantity' | 'cost_cny' | 'unrealized_cny') => whole ? p[field] : sumExact(accounts.map(a => a[field]))
+      const pnl = p.kind === 'money' ? sumExact(accounts.map(a => a.money_income)) : pick('unrealized_cny')
       return {
-        p, accounts, value: pick('market_value_cny'), quantity: pick('quantity'), cost: pick('cost_cny'),
-        pnl: p.kind === 'money' ? sumExact(accounts.map(a => a.money_income)) : pick('unrealized_cny'),
+        p, accounts, value: pick('market_value_cny'), quantity: pick('quantity'), pnl,
+        rate: hidden || p.kind === 'money' ? null : returnRate(pick('cost_cny'), pnl),
+        date: latestTrade(accounts),
       }
     })
     .filter(row => row.accounts.length)
-  if (!hidden) rows.sort((a, b) => {
-    const [x, y] = [a[sort.key], b[sort.key]]
-    if (x == null || y == null) return x === y ? 0 : x == null ? 1 : -1
-    return new Exact(x).comparedTo(y) * (sort.ascending ? 1 : -1)
-  })
+    .sort(compareHoldings(sort, pinned, hidden))
   // Cash is only reported for the whole ledger, so it cannot be attributed to one platform here.
   const showCash = hasCash && !activePlatform && (!activeCategory || activeCategory === 'cash')
   const heldRate = hidden ? null : heldReturn(positions)
 
-  const sortHeader = (key: SortKey, label: string) => {
+  const sortHeader = (key: HoldingSort['key'], label: string) => {
     const active = !hidden && sort.key === key
     return <th className="num" aria-sort={active ? sort.ascending ? 'ascending' : 'descending' : undefined}>
       {hidden ? label : <button type="button" className="sort" aria-label={'按' + label + '排序'}
@@ -270,14 +288,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
           options={['', ...platforms].map(value => ({ value, label: value || '全部' }))} />}
         <div className="holdings-tools">
           {closedCount > 0 && <button type="button" className="link" onClick={history}>已清仓 {closedCount}</button>}
-          {!hidden && !compact && positions.length > 1 && <label className="card-sort" title="持仓排序">
-            <ArrowUpDown size={16} />
-            <select aria-label="持仓排序" value={sort.key + (sort.ascending ? '-asc' : '-desc')}
-              onChange={e => setSort({ key: e.target.value.startsWith('value') ? 'value' : 'pnl', ascending: e.target.value.endsWith('asc') })}>
-              <option value="value-desc">市值从高到低</option><option value="value-asc">市值从低到高</option>
-              <option value="pnl-desc">盈亏从高到低</option><option value="pnl-asc">盈亏从低到高</option>
-            </select>
-          </label>}
+          {!hidden && positions.length > 1 && <HoldingSortPicker sort={sort} onChange={setSort} />}
           {positions.length > 0 && <Segmented ariaLabel="持仓布局" value={compact}
             onChange={value => {
               setCompact(value)
@@ -316,7 +327,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
                 <td className="num"><strong>{a.market_value_cny == null ? '待估值' : money(a.market_value_cny, hidden)}</strong></td>
                 <td className="num">{p.kind === 'money' ? <><Pnl value={a.money_income} hidden={hidden} /><small>累计收益</small></>
                   : <>{a.unrealized_cny == null ? '待估值' : <Pnl value={a.unrealized_cny} hidden={hidden} />}{rate && <small><Rate value={rate} /></small>}</>}</td>
-                <td className="num">{p.kind === 'money' && update ? updateButton(p, a.account_id)
+                <td className="num">{pinButton(p)}{p.kind === 'money' && update ? updateButton(p, a.account_id)
                   : <button type="button" className="link" onClick={() => open(p.product_id, a.account_id)}>核对</button>}</td>
               </tr>
             }))}
@@ -330,12 +341,11 @@ export function Overview({ report, client, path, version, hidden, history, funds
           </tbody>
         </table>
       </div> : <div className="holding-grid">
-          {rows.map(({ p, accounts, value, quantity, cost, pnl }) => {
+          {rows.map(({ p, accounts, value, quantity, rate, pnl }) => {
             const isMoney = p.kind === 'money'
             const lead = (accounts.find(a => a.valuation.status !== 'fresh') ?? accounts[0]).valuation
             const price = accounts.find(a => a.valuation.value != null)?.valuation.value
             const fx = p.currency === 'CNY' ? undefined : accounts.find(a => a.fx.status !== 'fresh')?.fx
-            const rate = hidden || isMoney ? null : returnRate(cost, pnl)
             const stock = p.kind.endsWith('_stock')
             // The API supports a whole product or one account. Never mix in other platforms.
             const preview = !hidden && !isMoney && price != null && (!activePlatform || accounts.length === 1)
@@ -345,7 +355,7 @@ export function Overview({ report, client, path, version, hidden, history, funds
                 <button type="button" className="link asset-name">
                   {isMoney ? <Coins size={16} /> : <AppIcon name={stock ? 'candlestick' : 'layers'} />}{p.name}
                 </button>
-                {rate && <Rate value={rate} />}
+                <div className="holding-actions">{rate && <Rate value={rate} />}{pinButton(p)}</div>
               </div>
               <div className="holding-meta"><AssetTag kind={p.kind} />{!isMoney && ' · ' + p.code} · {[...new Set(accounts.map(a => a.platform))].join('、')}{accounts.length > 1 && ` · ${accounts.length} 个账户`}</div>
               <strong className="holding-value">{value == null ? '待估值' : money(value, hidden)}</strong>

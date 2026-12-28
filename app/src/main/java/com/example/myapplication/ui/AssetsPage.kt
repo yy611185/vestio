@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
@@ -47,7 +48,7 @@ import java.math.RoundingMode
 
 @Composable
 internal fun AssetsPage(
-    context: LedgerContext, portfolio: Portfolio, accounts: PageRows<Account>,
+    context: LedgerContext, sessionKey: String, portfolio: Portfolio, accounts: PageRows<Account>,
     hidden: Boolean, compact: Boolean, remote: Boolean, valuing: Boolean, onValue: (() -> Unit)?,
     trend: (@Composable () -> Unit)?,
     onHistory: () -> Unit, onPrivacy: () -> Unit, onInspect: (Int) -> Unit, onEdit: (Editor) -> Unit,
@@ -56,6 +57,15 @@ internal fun AssetsPage(
     var platform by rememberSaveable { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf<AssetKind?>(null) }
     var showCategorySheet by rememberSaveable { mutableStateOf(false) }
+    var showSortSheet by rememberSaveable { mutableStateOf(false) }
+    val settings = LocalContext.current.getSharedPreferences("ledger_display", 0)
+    val scope = "holdings_${sessionKey}_${context.ledgerId ?: "family"}"
+    var sort by remember(scope) {
+        mutableStateOf(HoldingSort.restore(settings.getString("${scope}_sort", null)))
+    }
+    var pinned by remember(scope) {
+        mutableStateOf(settings.getStringSet("${scope}_pins", null).orEmpty().mapNotNull { it.toIntOrNull() }.toSet())
+    }
 
     val activePlatforms = remember(portfolio) {
         portfolio.positions.flatMap { it.accounts }.map { it.platform }.distinct()
@@ -67,13 +77,9 @@ internal fun AssetsPage(
     val effectivePlatform = platform?.takeIf { it in activePlatforms }
     val effectiveCategory = category?.takeIf { it in activeKinds }
 
-    val visible = remember(portfolio, effectivePlatform, effectiveCategory) {
-        val positions = portfolio.positions.filter { effectiveCategory == null || effectiveCategory == it.kind }
-        val selected = effectivePlatform
-        if (selected == null) positions else positions.mapNotNull { position ->
-            val slices = position.accounts.filter { it.platform == selected }
-            if (slices.isEmpty()) null else position.copy(accounts = slices, metrics = sumMetrics(slices.map { it.metrics }))
-        }
+    val activeSort = sort.takeUnless { hidden }
+    val visible = remember(portfolio, effectivePlatform, effectiveCategory, activeSort, pinned) {
+        portfolio.positions.visibleHoldings(effectivePlatform, effectiveCategory, activeSort, pinned)
     }
 
     val colors = MaterialTheme.colorScheme
@@ -133,10 +139,10 @@ internal fun AssetsPage(
                         }
                     }
 
-                    Row(
+                    FlowRow(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        itemVerticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -164,6 +170,7 @@ internal fun AssetsPage(
                                 modifier = Modifier.tapTarget(onClick = onHistory)
                             )
                         }
+                        if (!hidden) HoldingSortButton(sort) { showSortSheet = true }
                     }
                 }
             }
@@ -235,6 +242,12 @@ internal fun AssetsPage(
             ) else Modifier
             HoldingBentoCard(
                 position = position,
+                pinned = position.product_id in pinned,
+                onTogglePin = {
+                    val id = position.product_id
+                    pinned = if (id in pinned) pinned - id else pinned + id
+                    settings.edit().putStringSet("${scope}_pins", pinned.map { it.toString() }.toSet()).apply()
+                },
                 context = context,
                 hidden = hidden,
                 compact = compact,
@@ -251,6 +264,14 @@ internal fun AssetsPage(
                         holdingAccounts = position.accounts.map { it.account_id }))
                 }
             )
+        }
+    }
+
+    if (showSortSheet && !hidden) {
+        HoldingSortSheet(sort, onDismiss = { showSortSheet = false }) {
+            sort = it
+            settings.edit().putString("${scope}_sort", it.key).apply()
+            showSortSheet = false
         }
     }
 
@@ -565,6 +586,8 @@ private fun PnlSummaryRow(label: String, value: String?, hidden: Boolean, signed
 @Composable
 private fun HoldingBentoCard(
     position: Position,
+    pinned: Boolean,
+    onTogglePin: () -> Unit,
     context: LedgerContext,
     hidden: Boolean,
     compact: Boolean,
@@ -577,9 +600,7 @@ private fun HoldingBentoCard(
     val view = position.accounts.firstOrNull { it.valuation.status == "pending_valuation" }
         ?: position.accounts.firstOrNull { it.valuation.status == "stale_fallback" } ?: first
     val values = position.metrics
-    val pending = position.accounts.any {
-        it.valuation.status == "pending_valuation" || it.fx.status == "pending_valuation"
-    }
+    val pending = position.pendingValuation
     val rate = if (hidden || pending || position.kind == AssetKind.money) null else pnlPercent(values)
     val platformSummary = remember(position) {
         val names = position.accounts.map { it.platform }.distinct().joinToString("+")
@@ -656,6 +677,19 @@ private fun HoldingBentoCard(
                 }
                 else -> Badge(view.valuation.label, colors.onSurfaceVariant, colors.background)
             }
+            IconToggleButton(
+                checked = pinned,
+                onCheckedChange = { onTogglePin() },
+                colors = IconButtonDefaults.iconToggleButtonColors(
+                    checkedContainerColor = colors.secondaryContainer, checkedContentColor = colors.secondary
+                )
+            ) {
+                AppIcon(
+                    VestioIcon.Pin, tier = IconTier.Md,
+                    modifier = Modifier.rotate(if (pinned) 0f else 40f),
+                    contentDescription = (if (pinned) "取消置顶" else "置顶") + position.name
+                )
+            }
         }
 
 
@@ -671,7 +705,7 @@ private fun HoldingBentoCard(
             }
         }
         val rightLabel = if (position.kind == AssetKind.money) "累计收益" else "未实现盈亏"
-        val rightRaw = if (position.kind == AssetKind.money) values.realized else values.unrealized_cny
+        val rightRaw = position.holdingProfit
         val rightColor = if (hidden) colors.onSurfaceVariant
         else pnlColor(rightRaw).takeOrElse { colors.onSurface }
 

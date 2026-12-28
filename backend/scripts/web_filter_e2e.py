@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 
 from ledger.calc import today
 from ledger.market import daily, record
-from scripts.web_import_e2e import main
+from scripts.web_import_e2e import choose, main
 
 
 def seed(db):
@@ -34,12 +34,13 @@ def exercise(browser, origin, root, invite):
         return response.json()["id"]
 
     accounts = [post("accounts", platform=name, name=name) for name in ("平台甲", "平台乙")]
+    names = ["中证债券", "沪深精选", "安信成长", "博时稳健", "国债指数", "华夏红利", "易方达精选", "海外指数"]
     for i in range(8):
         code = str(200000 + i)
         product = post("products", kind="qdii" if i == 7 else "fund",
-                       code=code, name=code, market="FUND", currency="CNY")
+                       code=code, name=names[i], market="FUND", currency="CNY")
         post("trades?request_id=" + str(uuid4()), account_id=accounts[int(i == 7)],
-             product_id=product, kind="buy", quantity="10", price="1",
+             product_id=product, kind="buy", quantity=str(10 + i), price={1: "0.99", 2: "1.2"}.get(i, "1"),
              date=str(today() - timedelta(days=1100 if i == 0 else 0)))
     page.goto(origin)
     page.evaluate("a => sessionStorage.setItem('wealth.auth', JSON.stringify(a))", auth)
@@ -72,10 +73,46 @@ def exercise(browser, origin, root, invite):
     values = page.locator(".holding-value")
     platforms.get_by_text("全部", exact=True).click()
     expect(values).to_have_count(8)
-    sort = page.get_by_label("持仓排序")
-    sort.select_option("value-asc")
-    expect(sort).to_have_value("value-asc")
-    sort.select_option("value-desc")
+    sort = page.get_by_role("button", name="持仓排序", exact=True)
+    first = page.locator(".holding .asset-name").first
+
+    def order(label, index):
+        sort.click()
+        panel = page.get_by_role("dialog", name="持仓排序")
+        panel.get_by_role("button", name=label, exact=True).click()
+        expect(panel).not_to_be_visible()
+        expect(first).to_have_text(names[index])
+
+    expect(first).to_have_text(names[7])
+    sort.click()
+    selected = page.get_by_role("dialog", name="持仓排序").get_by_role("button", pressed=True)
+    expect(selected).to_have_accessible_name("持仓金额 从高到低")
+    page.keyboard.press("Escape")
+    expect(sort).to_be_focused()
+    order("持仓金额 从低到高", 0)
+    order("标的名称 A → Z", 2)
+    order("标的名称 Z → A", 0)
+    order("收益率 从高到低", 1)
+    order("收益率 从低到高", 2)
+    order("收益金额 从高到低", 7)
+    order("收益金额 从低到高", 2)
+    order("最近交易日期 从新到旧", 2)
+    order("最近交易日期 从旧到新", 0)
+    page.get_by_role("button", name="置顶 " + names[3], exact=True).click()
+    expect(first).to_have_text(names[3])
+    page.reload(wait_until="networkidle")
+    expect(first).to_have_text(names[3])
+    expect(page.locator(".holding .asset-name").nth(1)).to_have_text(names[0])
+    choose(page.get_by_label("切换账本"), "family")
+    expect(first).to_have_text(names[7])
+    choose(page.get_by_label("切换账本"), "1")
+    expect(first).to_have_text(names[3])
+    page.get_by_role("button", name="取消置顶 " + names[3], exact=True).click()
+    expect(first).to_have_text(names[0])
+    page.set_viewport_size({"width": 360, "height": 800})
+    order("持仓金额 从高到低", 7)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.set_viewport_size({"width": 1440, "height": 1080})
     page.get_by_role("button", name="对账表", exact=True).click()
     header = page.get_by_role("columnheader", name="人民币市值")
     expect(header).to_have_attribute("aria-sort", "descending")

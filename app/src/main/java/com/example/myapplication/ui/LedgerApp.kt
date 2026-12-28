@@ -336,6 +336,7 @@ fun LedgerApp(
                                         when (page) {
                                             Page.Assets -> AssetsPage(
                                                 context = context,
+                                                sessionKey = sessionKey,
                                                 portfolio = data.portfolio,
                                                 accounts = data.accounts,
                                                 hidden = hidden,
